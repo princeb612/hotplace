@@ -69,7 +69,7 @@ return_t trial_tls_server_socket::tls_accept(socket_context_t** handle, socket_t
                 }
                 return errorcode_t::success;
             };
-            auto lambda = [&lambda_send](tls_session* sess, uint32 status) -> return_t {
+            auto lambda = [lambda_send](tls_session* sess, uint32 status) -> return_t {
                 return sess->get_tls_composer()->session_status_changed(status, from_server, 1000, lambda_send);
             };
 
