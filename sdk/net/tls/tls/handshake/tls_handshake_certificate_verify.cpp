@@ -40,6 +40,13 @@ return_t tls_handshake_certificate_verify::do_preprocess(tls_direction_t dir, tl
     return_t ret = errorcode_t::success;
     __try2 {
         auto session = get_session();
+        auto& protection = session->get_tls_protection();
+        if (protection.is_kindof_tls1_3() && (from_client == dir) && session->is_pha_certificate_response_active() &&
+            (false == session->pha_certificate_response_has_certificate())) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
         auto session_status = session->get_session_status();
         uint32 session_status_prerequisite = 0;
         if (from_client == dir) {
@@ -69,6 +76,9 @@ return_t tls_handshake_certificate_verify::do_postprocess(tls_direction_t dir, t
 
         if (from_client == dir) {
             session->update_session_status(session_status_client_cert_verified);
+            if (protection.is_kindof_tls1_3() && session->is_pha_certificate_response_active()) {
+                session->mark_pha_certificate_response_certificate_verified();
+            }
         } else {
             session->update_session_status(session_status_server_cert_verified);
         }
@@ -88,16 +98,31 @@ return_t tls_handshake_certificate_verify::sign_certverify(const EVP_PKEY* pkey,
 
         auto session = get_session();
         tls_protection& protection = session->get_tls_protection();
-        auto& protection_context = protection.get_protection_context();
+        auto& base_context = protection.get_protection_context();
+        protection_context response_context = base_context;
+        protection_context* selected_context = &base_context;
+        if ((from_client == dir) && protection.is_kindof_tls1_3() && session->is_pha_certificate_response_active()) {
+            std::vector<tls_sigscheme_t> algorithms;
+            if (false == session->get_pha_certificate_response_signature_algorithms(algorithms)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                ret = errorcode_t::internal_error;
+                __leave2;
+            }
+            response_context.clear_certificate_request_signature_algorithms();
+            for (const auto& algorithm : algorithms) {
+                response_context.add_certificate_request_signature_algorithm(algorithm);
+            }
+            selected_context = &response_context;
+        }
         // tls_advisor* tlsadvisor = tls_advisor::get_instance();
 
         auto advisor = crypto_advisor::get_instance();
         hint_advisor_t key_hint;
         advisor->hintof_pkey(pkey, key_hint);
         if (from_client == dir) {
-            scheme = protection_context.select_certificate_request_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
+            scheme = selected_context->select_certificate_request_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
         } else {
-            scheme = protection_context.select_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
+            scheme = selected_context->select_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
         }
         if (tls_sigscheme_t::unknown == scheme) {
             ret = errorcode_t::not_supported;
@@ -133,10 +158,27 @@ return_t tls_handshake_certificate_verify::verify_certverify(const EVP_PKEY* pke
 
         auto session = get_session();
         auto& protection = session->get_tls_protection();
-        auto& protection_context = protection.get_protection_context();
+        auto& base_context = protection.get_protection_context();
+        protection_context response_context = base_context;
+        protection_context* selected_context = &base_context;
+        if ((from_client == dir) && protection.is_kindof_tls1_3() && session->is_pha_certificate_response_active()) {
+            std::vector<tls_sigscheme_t> algorithms;
+            if (false == session->get_pha_certificate_response_signature_algorithms(algorithms)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::missing_extension);
+                // Preserve TLS 1.3 record protection until the socket layer flushes
+                // the protected fatal alert and retires the PHA/session state.
+                ret = errorcode_t::bad_format;
+                __leave2;
+            }
+            response_context.clear_certificate_request_signature_algorithms();
+            for (const auto& algorithm : algorithms) {
+                response_context.add_certificate_request_signature_algorithm(algorithm);
+            }
+            selected_context = &response_context;
+        }
 
         if (protection.is_kindof_tls1_3()) {
-            bool has_offer = (from_client == dir) ? protection_context.has_certificate_request_signature_algorithms() : protection_context.has_signature_algorithms();
+            bool has_offer = (from_client == dir) ? selected_context->has_certificate_request_signature_algorithms() : selected_context->has_signature_algorithms();
             if (false == has_offer) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::missing_extension);
                 ret = errorcode_t::bad_format;
@@ -148,16 +190,18 @@ return_t tls_handshake_certificate_verify::verify_certverify(const EVP_PKEY* pke
             advisor->hintof_pkey(pkey, key_hint);
             bool scheme_valid = false;
             if (from_client == dir) {
-                // A client CertificateVerify MUST use a scheme in the server's CertificateRequest.
-                scheme_valid = protection_context.is_certificate_request_signature_algorithm_allowed(scheme, key_hint.kty, key_hint.nid, true);
+                // A client CertificateVerify MUST use a scheme in the CertificateRequest correlated to this PHA response.
+                scheme_valid = selected_context->is_certificate_request_signature_algorithm_allowed(scheme, key_hint.kty, key_hint.nid, true);
             } else {
                 // The client cannot establish the §4.4.3 certificate-chain exception here because
                 // chain validation is external. Accept an unoffered server scheme only if it is
                 // locally supported, TLS 1.3-valid, and compatible with the certificate key.
-                scheme_valid = protection_context.is_signature_algorithm_compatible(scheme, key_hint.kty, key_hint.nid, true);
+                scheme_valid = selected_context->is_signature_algorithm_compatible(scheme, key_hint.kty, key_hint.nid, true);
             }
             if (false == scheme_valid) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                // Keep the TLS 1.3 record-protection state intact until the socket layer
+                // flushes the protected fatal alert; it retires the PHA/session state afterward.
                 ret = errorcode_t::bad_format;
                 __leave2;
             }

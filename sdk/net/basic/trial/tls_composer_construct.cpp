@@ -220,6 +220,12 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
                 }
             }
 
+            if ((tls1_3 == maxspec) && session->get_keyvalue().get(session_conf_enable_post_handshake_auth)) {
+                // RFC 8446 4.2.6: this empty extension opts the client into PHA.
+                // The PSK extension, when present, is appended after the hook below.
+                hs->get_extensions().add(tls_extension_type_t::post_handshake_auth, dir, hs, nullptr);
+            }
+
             hs->get_extensions()
                 .add(tls_extension_type_t::session_ticket, dir, hs, nullptr)
                 .add(tls_extension_type_t::renegotiation_info, dir, hs, nullptr)
@@ -227,6 +233,14 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
 
             if (hook) {
                 ret = hook(hs, from_client);
+            }
+            if ((errorcode_t::success == ret) && (tls1_3 == maxspec) && (false == session->get_resumption_tickets().empty()) &&
+                (nullptr == hs->get_extensions().get(tls_extension_type_t::pre_shared_key))) {
+                // A fresh TLS 1.3 session may carry cached tickets copied from
+                // an earlier connection. Add the PSK extension last, as
+                // required by RFC 8446, so ClientHello preprocessing can
+                // validate the ticket and the writer can compute its binder.
+                hs->get_extensions().add(tls_extension_type_t::pre_shared_key, dir, hs, nullptr);
             }
 
             return ret;

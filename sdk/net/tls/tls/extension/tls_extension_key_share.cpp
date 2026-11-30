@@ -538,7 +538,7 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
         }
 
         binary_t pubkey;
-        uint16 pubkeylen = 0;
+        // uint16 pubkeylen = 0;
         if (correct_group) {
             crypto_keyexchange keyexchange;
             binary_t share;
@@ -563,7 +563,7 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
                 // move
                 pubkey = std::move(share);
             }
-            pubkeylen = t_narrow_cast(pubkey.size());
+            // pubkeylen = t_narrow_cast(pubkey.size());
         }
 
         // Persist the selected_group on the server when this extension is

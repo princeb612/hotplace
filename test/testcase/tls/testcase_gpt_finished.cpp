@@ -638,6 +638,451 @@ static void test_tls13_finished_requires_cipher_suite() {
                       "queue exactly one fatal internal_error for the missing local cipher suite");
 }
 
+static void test_tls13_pha_finished_uses_client_application_traffic_secret() {
+    // Scenario under test: client Finished completing an active TLS 1.3 PHA response.
+    // Inputs: independently initialized TLS 1.3 PSK sessions with distinct handshake and application secrets.
+    // Expected: PHA Finished uses client_application_traffic_secret_0 and is verified by the peer.
+    _test_case.begin("TLS 1.3 PHA Finished uses the client application traffic secret");
+
+    const binary_t completed_context{0x01};
+    const binary_t outstanding_context{0x02};
+    const std::vector<tls_sigscheme_t> completed_algorithms{tls_sigscheme_t::rsa_pss_rsae_sha256};
+    const std::vector<tls_sigscheme_t> outstanding_algorithms{tls_sigscheme_t::rsa_pss_rsae_sha384};
+    auto configure_pha_response = [&](tls_session& session) -> void {
+        configure_tls13_psk_finished(session, true);
+        auto& protection = session.get_tls_protection();
+        protection.reset_transcript_hash(&session);
+        session.update_session_status(session_status_server_finished);
+        session.update_session_status(session_status_client_finished);
+        _test_case.assert(session.register_certificate_request_context(completed_context, true), __FUNCTION__, "register the request completed by this response");
+        _test_case.assert(session.register_certificate_request_context(outstanding_context, true), __FUNCTION__, "register a separate outstanding request");
+        _test_case.assert(session.set_certificate_request_signature_algorithms(completed_context, completed_algorithms), __FUNCTION__,
+                          "store the completed request's signature policy");
+        _test_case.assert(session.set_certificate_request_signature_algorithms(outstanding_context, outstanding_algorithms), __FUNCTION__,
+                          "store the other request's independent signature policy");
+        session.set_pha_certificate_response(completed_context, true);
+        session.mark_pha_certificate_response_certificate();
+        session.mark_pha_certificate_response_certificate_verified();
+        auto& secrets = protection.get_secrets();
+        secrets.assign(tls_secret_t::client_hello_random, binary_t(32, 0xa1));
+        secrets.assign(tls_secret_t::server_hello_random, binary_t(32, 0xb2));
+        secrets.assign(tls_secret_t::client_verifydata, binary_t(32, 0xc3));
+        session.get_keyvalue().set(session_handshake_finished, 1);
+        session.set_recordno(from_client, 13);
+        session.set_recordno(from_server, 17);
+    };
+
+    tls_session writer;
+    tls_session reader;
+    tls_session expected;
+    configure_pha_response(writer);
+    configure_pha_response(reader);
+    configure_tls13_psk_finished(expected, true);
+    expected.get_tls_protection().reset_transcript_hash(&expected);
+
+    auto& expected_protection = expected.get_tls_protection();
+    tls_secret_t expected_secret{};
+    binary_t expected_verify_data;
+    hash_algorithm_t hash_algorithm = tls_advisor::get_instance()->algof_hash(0x1301);
+    return_t ret = expected_protection.calc_finished(from_client, hash_algorithm, 32, expected_secret, expected_verify_data, tls_secret_t::c_ap_traffic);
+    _test_case.test(ret, __FUNCTION__, "calculate the expected PHA Finished with client application traffic secret");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(tls_secret_t::c_ap_traffic == expected_secret, __FUNCTION__, "identify client application traffic secret as the expected Finished key source");
+
+    tls_handshake_finished outgoing_finished(&writer);
+    binary_t finished_wire;
+    ret = outgoing_finished.write(from_client, finished_wire);
+    _test_case.test(ret, __FUNCTION__, "write Client Finished for the active PHA response");
+    if (errorcode_t::success != ret || finished_wire.size() < expected_verify_data.size()) {
+        return;
+    }
+
+    binary_t actual_verify_data(finished_wire.end() - expected_verify_data.size(), finished_wire.end());
+    _test_case.assert(expected_verify_data == actual_verify_data, __FUNCTION__,
+                      "generate PHA verify_data from client_application_traffic_secret_0 rather than client_handshake_traffic_secret");
+    {
+        const auto& secrets = writer.get_tls_protection().get_secrets();
+        _test_case.assert(binary_t(32, 0x44) == secrets.get(tls_secret_t::c_ap_traffic), __FUNCTION__,
+                          "preserve the client application traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0x33) == secrets.get(tls_secret_t::s_ap_traffic), __FUNCTION__,
+                          "preserve the server application traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0x22) == secrets.get(tls_secret_t::c_hs_traffic), __FUNCTION__, "preserve the client handshake traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0x11) == secrets.get(tls_secret_t::s_hs_traffic), __FUNCTION__, "preserve the server handshake traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0xa1) == secrets.get(tls_secret_t::client_hello_random), __FUNCTION__, "retain ClientHello random across PHA Finished");
+        _test_case.assert(binary_t(32, 0xb2) == secrets.get(tls_secret_t::server_hello_random), __FUNCTION__, "retain ServerHello random across PHA Finished");
+        _test_case.assert(binary_t(32, 0xc3) == secrets.get(tls_secret_t::client_verifydata), __FUNCTION__,
+                          "preserve initial-handshake client verify_data across PHA Finished");
+        _test_case.assert(1 == writer.get_keyvalue().get(session_handshake_finished), __FUNCTION__, "preserve initial-handshake completion state");
+        _test_case.assert(13 == writer.get_recordno(from_client), __FUNCTION__, "preserve client application record number after PHA Finished write");
+        _test_case.assert(17 == writer.get_recordno(from_server), __FUNCTION__, "preserve server application record number after PHA Finished write");
+        _test_case.assert(false == writer.is_pha_certificate_response_active(), __FUNCTION__, "retire the active PHA response after successful Finished serialization");
+        _test_case.assert(false == writer.has_pending_certificate_request_context(completed_context), __FUNCTION__,
+                          "complete only the request context answered by this Finished");
+        _test_case.assert(true == writer.has_pending_certificate_request_context(outstanding_context), __FUNCTION__, "preserve another outstanding PHA request");
+        writer.get_session_info(from_client).set_status(tls_handshake_type_t::certificate_verify);
+        outgoing_finished.run_scheduled(from_client);
+        _test_case.assert(13 == writer.get_recordno(from_client), __FUNCTION__, "do not reset the client record number if PHA Finished scheduling is invoked");
+        _test_case.assert(tls_handshake_type_t::certificate_verify == writer.get_session_info(from_client).get_status(), __FUNCTION__,
+                          "do not replace the initial client Finished status in the PHA scheduling path");
+        _test_case.assert((session_status_client_finished | session_status_server_finished) ==
+                              (writer.get_session_status() & (session_status_client_finished | session_status_server_finished)),
+                          __FUNCTION__, "preserve both initial-handshake Finished status bits");
+        _test_case.assert(true == writer.is_expected_pha_certificate_response_message(tls_handshake_type_t::key_update), __FUNCTION__,
+                          "allow later handshake messages after completing this PHA response");
+        writer.set_pha_certificate_response(completed_context, true);
+        std::vector<tls_sigscheme_t> completed_policy;
+        _test_case.assert(false == writer.get_pha_certificate_response_signature_algorithms(completed_policy), __FUNCTION__,
+                          "retire the completed request's signature policy");
+        writer.set_pha_certificate_response(outstanding_context, true);
+        std::vector<tls_sigscheme_t> outstanding_policy;
+        _test_case.assert(true == writer.get_pha_certificate_response_signature_algorithms(outstanding_policy) && (outstanding_algorithms == outstanding_policy),
+                          __FUNCTION__, "preserve the other outstanding request's signature policy");
+    }
+
+    tls_handshake_finished incoming_finished(&reader);
+    size_t pos = 0;
+    ret = incoming_finished.read(from_client, finished_wire.data(), finished_wire.size(), pos);
+    _test_case.test(ret, __FUNCTION__, "verify the peer Client Finished for the independently initialized PHA response");
+    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept PHA Finished authenticated with the client application traffic secret");
+    {
+        const auto& secrets = reader.get_tls_protection().get_secrets();
+        _test_case.assert(binary_t(32, 0x44) == secrets.get(tls_secret_t::c_ap_traffic), __FUNCTION__,
+                          "preserve the peer client application traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0x33) == secrets.get(tls_secret_t::s_ap_traffic), __FUNCTION__,
+                          "preserve the peer server application traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0x22) == secrets.get(tls_secret_t::c_hs_traffic), __FUNCTION__,
+                          "preserve the peer client handshake traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0x11) == secrets.get(tls_secret_t::s_hs_traffic), __FUNCTION__,
+                          "preserve the peer server handshake traffic secret after PHA Finished");
+        _test_case.assert(binary_t(32, 0xa1) == secrets.get(tls_secret_t::client_hello_random), __FUNCTION__, "retain peer ClientHello random across PHA Finished");
+        _test_case.assert(binary_t(32, 0xb2) == secrets.get(tls_secret_t::server_hello_random), __FUNCTION__, "retain peer ServerHello random across PHA Finished");
+        _test_case.assert(binary_t(32, 0xc3) == secrets.get(tls_secret_t::client_verifydata), __FUNCTION__,
+                          "preserve initial-handshake client verify_data across PHA Finished");
+        _test_case.assert(1 == reader.get_keyvalue().get(session_handshake_finished), __FUNCTION__, "preserve peer initial-handshake completion state");
+        _test_case.assert(13 == reader.get_recordno(from_client), __FUNCTION__, "preserve peer client application record number after PHA Finished read");
+        _test_case.assert(17 == reader.get_recordno(from_server), __FUNCTION__, "preserve peer server application record number after PHA Finished read");
+        _test_case.assert(false == reader.is_pha_certificate_response_active(), __FUNCTION__, "retire the peer PHA response after successful Finished verification");
+        _test_case.assert(false == reader.has_pending_certificate_request_context(completed_context), __FUNCTION__,
+                          "complete the peer request context authenticated by this Finished");
+        _test_case.assert(true == reader.has_pending_certificate_request_context(outstanding_context), __FUNCTION__, "preserve the peer's other outstanding PHA request");
+        reader.get_session_info(from_client).set_status(tls_handshake_type_t::certificate_verify);
+        incoming_finished.run_scheduled(from_client);
+        _test_case.assert(13 == reader.get_recordno(from_client), __FUNCTION__, "do not reset the peer client record number if PHA Finished scheduling is invoked");
+        _test_case.assert(tls_handshake_type_t::certificate_verify == reader.get_session_info(from_client).get_status(), __FUNCTION__,
+                          "do not replace the peer initial client Finished status in the PHA scheduling path");
+        _test_case.assert((session_status_client_finished | session_status_server_finished) ==
+                              (reader.get_session_status() & (session_status_client_finished | session_status_server_finished)),
+                          __FUNCTION__, "preserve both peer initial-handshake Finished status bits");
+        _test_case.assert(true == reader.is_expected_pha_certificate_response_message(tls_handshake_type_t::key_update), __FUNCTION__,
+                          "allow later peer handshake messages after completing this PHA response");
+        reader.set_pha_certificate_response(completed_context, true);
+        std::vector<tls_sigscheme_t> completed_policy;
+        _test_case.assert(false == reader.get_pha_certificate_response_signature_algorithms(completed_policy), __FUNCTION__,
+                          "retire the completed peer request's signature policy");
+        reader.set_pha_certificate_response(outstanding_context, true);
+        std::vector<tls_sigscheme_t> outstanding_policy;
+        _test_case.assert(true == reader.get_pha_certificate_response_signature_algorithms(outstanding_policy) && (outstanding_algorithms == outstanding_policy),
+                          __FUNCTION__, "preserve the other peer request's signature policy");
+    }
+}
+
+static void test_tls13_pha_finished_failure_keeps_request_pending() {
+    // Objective: keep a PHA request pending when peer Finished authentication fails.
+    // Inputs/preconditions: independent TLS 1.3 sessions with one pending request and an active, verified Certificate response.
+    // Execution: serialize a valid PHA Finished, corrupt only verify_data, and process it at the peer.
+    // Expected: reject Finished and retain the active response, pending request, and correlated signature policy.
+    // Exclusions: successful response retirement, multiple outstanding requests, and protected-record orchestration.
+    _test_case.begin("TLS 1.3 failed PHA Finished keeps its request pending");
+
+    const binary_t request_context{0x31, 0x32};
+    const std::vector<tls_sigscheme_t> signature_algorithms{tls_sigscheme_t::rsa_pss_rsae_sha256};
+    auto configure = [&](tls_session& session) -> void {
+        configure_tls13_psk_finished(session, true);
+        auto& protection = session.get_tls_protection();
+        protection.reset_transcript_hash(&session);
+        session.update_session_status(session_status_server_finished);
+        session.update_session_status(session_status_client_finished);
+        _test_case.assert(session.register_certificate_request_context(request_context, true), __FUNCTION__, "register the pending PHA request");
+        _test_case.assert(session.set_certificate_request_signature_algorithms(request_context, signature_algorithms), __FUNCTION__,
+                          "store the pending request's signature policy");
+        session.set_pha_certificate_response(request_context, true);
+        session.mark_pha_certificate_response_certificate();
+        session.mark_pha_certificate_response_certificate_verified();
+    };
+
+    tls_session writer;
+    tls_session reader;
+    configure(writer);
+    configure(reader);
+
+    tls_handshake_finished outgoing_finished(&writer);
+    binary_t finished_wire;
+    return_t ret = outgoing_finished.write(from_client, finished_wire);
+    _test_case.test(ret, __FUNCTION__, "serialize a valid PHA Finished for the negative-path fixture");
+    if (errorcode_t::success != ret || finished_wire.empty()) {
+        return;
+    }
+
+    finished_wire.back() ^= 0x01;
+    tls_handshake_finished incoming_finished(&reader);
+    size_t pos = 0;
+    ret = incoming_finished.read(from_client, finished_wire.data(), finished_wire.size(), pos);
+    _test_case.assert(errorcode_t::verification_failure == ret, __FUNCTION__, "reject PHA Finished with corrupted verify_data");
+    _test_case.assert(true == reader.is_pha_certificate_response_active(), __FUNCTION__, "retain the active response after Finished verification failure");
+    _test_case.assert(true == reader.has_pending_certificate_request_context(request_context), __FUNCTION__,
+                      "do not retire the request before Finished authentication succeeds");
+    std::vector<tls_sigscheme_t> retained_algorithms;
+    _test_case.assert(true == reader.get_pha_certificate_response_signature_algorithms(retained_algorithms) && (signature_algorithms == retained_algorithms),
+                      __FUNCTION__, "retain the request-correlated signature policy after Finished failure");
+    _test_case.assert(1 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::decrypt_error), __FUNCTION__,
+                      "queue exactly one fatal decrypt_error for invalid PHA Finished verify_data");
+}
+
+static void test_tls13_pha_finished_requires_certificate_verify_after_nonempty_certificate() {
+    // Objective: reject PHA Finished when the active response supplied a certificate but omitted CertificateVerify.
+    // Inputs/preconditions: independently initialized TLS 1.3 sessions, both main-handshake Finished states set,
+    // and an active PHA response whose Certificate list was non-empty.
+    // Execution: attempt to write and read Client Finished without marking the PHA CertificateVerify complete.
+    // Expected: both paths return handshake_failure, emit no Finished bytes on write, and queue fatal unexpected_message.
+    // Exclusions: empty-Certificate decline, invalid CertificateVerify signatures, and PHA request completion.
+    _test_case.begin("TLS 1.3 PHA Finished requires CertificateVerify after a non-empty Certificate");
+
+    auto configure_missing_certificate_verify = [](tls_session& session) -> void {
+        configure_tls13_psk_finished(session, true);
+        session.get_tls_protection().reset_transcript_hash(&session);
+        session.update_session_status(session_status_server_finished);
+        session.update_session_status(session_status_client_finished);
+        session.set_pha_certificate_response(binary_t{0x41, 0x42}, true);
+        session.mark_pha_certificate_response_certificate();
+    };
+
+    {
+        tls_session writer;
+        configure_missing_certificate_verify(writer);
+
+        tls_handshake_finished outgoing_finished(&writer);
+        binary_t finished_wire;
+        return_t ret = outgoing_finished.write(from_client, finished_wire);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "refuse to serialize Client Finished before PHA CertificateVerify");
+        _test_case.assert(finished_wire.empty(), __FUNCTION__, "emit no Finished bytes when PHA CertificateVerify is missing");
+        _test_case.assert(1 == test_count_fatal_alert(writer, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message on the writer");
+    }
+
+    {
+        tls_session reader;
+        configure_missing_certificate_verify(reader);
+
+        binary_t finished_wire(4 + 32, 0x00);
+        finished_wire[0] = static_cast<byte_t>(tls_handshake_type_t::finished);
+        finished_wire[1] = 0x00;
+        finished_wire[2] = 0x00;
+        finished_wire[3] = 0x20;
+
+        tls_handshake_finished incoming_finished(&reader);
+        size_t pos = 0;
+        return_t ret = incoming_finished.read(from_client, finished_wire.data(), finished_wire.size(), pos);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject peer Client Finished before PHA CertificateVerify");
+        _test_case.assert(1 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message on the reader");
+    }
+}
+
+static void test_tls13_pha_response_rejects_interleaved_handshake_messages() {
+    // Objective: reject a client handshake message inserted inside a PHA Certificate response.
+    // Inputs/preconditions: TLS 1.3 sessions with both main-handshake Finished states set and an active PHA response.
+    // Execution: attempt to write and read KeyUpdate before the required CertificateVerify or Finished.
+    // Expected: both paths return handshake_failure, emit no writer bytes, and queue one fatal unexpected_message.
+    // Exclusions: application-data interleaving, response-context retirement, and KeyUpdate processing itself.
+    _test_case.begin("TLS 1.3 PHA response rejects interleaved handshake messages");
+
+    auto configure_active_response = [](tls_session& session, bool certificate_present, bool certificate_verified) -> void {
+        configure_tls13_psk_finished(session, true);
+        session.get_tls_protection().reset_transcript_hash(&session);
+        session.update_session_status(session_status_server_finished);
+        session.update_session_status(session_status_client_finished);
+        session.set_pha_certificate_response(binary_t{0x51, 0x52}, certificate_present);
+        session.mark_pha_certificate_response_certificate();
+        if (certificate_verified) {
+            session.mark_pha_certificate_response_certificate_verified();
+        }
+    };
+
+    {
+        tls_session writer;
+        configure_active_response(writer, true, false);
+
+        tls_handshake_unknown interleaved(tls_handshake_type_t::key_update, &writer);
+        binary_t wire;
+        return_t ret = interleaved.write(from_client, wire);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "refuse KeyUpdate between a non-empty PHA Certificate and CertificateVerify");
+        _test_case.assert(wire.empty(), __FUNCTION__, "emit no bytes for an interleaved writer message");
+        _test_case.assert(1 == test_count_fatal_alert(writer, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for the writer");
+    }
+
+    {
+        tls_session reader;
+        configure_active_response(reader, true, false);
+
+        binary_t wire{static_cast<byte_t>(tls_handshake_type_t::key_update), 0x00, 0x00, 0x01, 0x00};
+        size_t pos = 0;
+        tls_handshake_unknown interleaved(tls_handshake_type_t::key_update, &reader);
+        return_t ret = interleaved.read(from_client, wire.data(), wire.size(), pos);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject KeyUpdate between a non-empty PHA Certificate and CertificateVerify");
+        _test_case.assert(1 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for the reader");
+    }
+
+    {
+        tls_session writer;
+        configure_active_response(writer, true, true);
+
+        tls_handshake_unknown interleaved(tls_handshake_type_t::key_update, &writer);
+        binary_t wire;
+        return_t ret = interleaved.write(from_client, wire);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "refuse KeyUpdate between CertificateVerify and PHA Finished");
+        _test_case.assert(wire.empty(), __FUNCTION__, "emit no bytes after the PHA CertificateVerify phase");
+        _test_case.assert(1 == test_count_fatal_alert(writer, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message after CertificateVerify");
+    }
+
+    {
+        tls_session reader;
+        configure_active_response(reader, true, true);
+
+        binary_t wire{static_cast<byte_t>(tls_handshake_type_t::key_update), 0x00, 0x00, 0x01, 0x00};
+        size_t pos = 0;
+        tls_handshake_unknown interleaved(tls_handshake_type_t::key_update, &reader);
+        return_t ret = interleaved.read(from_client, wire.data(), wire.size(), pos);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject KeyUpdate between CertificateVerify and PHA Finished");
+        _test_case.assert(1 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message after CertificateVerify");
+    }
+
+    {
+        tls_session writer;
+        configure_active_response(writer, false, false);
+
+        tls_handshake_unknown interleaved(tls_handshake_type_t::key_update, &writer);
+        binary_t wire;
+        return_t ret = interleaved.write(from_client, wire);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "refuse KeyUpdate between an empty PHA Certificate and Finished");
+        _test_case.assert(wire.empty(), __FUNCTION__, "emit no bytes in an empty-Certificate response");
+        _test_case.assert(1 == test_count_fatal_alert(writer, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for an empty-Certificate response");
+    }
+
+    {
+        tls_session reader;
+        configure_active_response(reader, false, false);
+
+        binary_t wire{static_cast<byte_t>(tls_handshake_type_t::key_update), 0x00, 0x00, 0x01, 0x00};
+        size_t pos = 0;
+        tls_handshake_unknown interleaved(tls_handshake_type_t::key_update, &reader);
+        return_t ret = interleaved.read(from_client, wire.data(), wire.size(), pos);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject KeyUpdate between an empty PHA Certificate and Finished");
+        _test_case.assert(1 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for an empty-Certificate response");
+    }
+}
+
+static void test_tls13_finished_rejects_invalid_verify_data_with_decrypt_error() {
+    // Action: corrupt only the verify_data of an otherwise valid TLS 1.3 Server Finished.
+    // Scenario under test: peer Finished authentication failure.
+    // Expected: return verification_failure and queue exactly one fatal decrypt_error.
+    _test_case.begin("TLS 1.3 invalid Finished verify_data produces fatal decrypt_error");
+
+    tls_session writer;
+    tls_session reader;
+    configure_tls13_psk_finished(writer, true);
+    configure_tls13_psk_finished(reader, true);
+
+    tls_handshake_finished outgoing_finished(&writer);
+    binary_t finished_wire;
+    return_t ret = outgoing_finished.write(from_server, finished_wire);
+    _test_case.test(ret, __FUNCTION__, "write a valid TLS 1.3 Server Finished for the negative-path fixture");
+    if (errorcode_t::success != ret || finished_wire.empty()) {
+        return;
+    }
+
+    // Preserve the handshake framing and mutate only the peer-authenticated value.
+    finished_wire.back() ^= 0x01;
+
+    tls_handshake_finished incoming_finished(&reader);
+    size_t pos = 0;
+    ret = incoming_finished.read(from_server, finished_wire.data(), finished_wire.size(), pos);
+    _test_case.assert(errorcode_t::verification_failure == ret, __FUNCTION__, "return verification_failure for incorrect peer verify_data");
+    _test_case.assert(0 == (reader.get_session_status() & session_status_server_finished), __FUNCTION__,
+                      "do not commit Server Finished status after verify_data mismatch");
+    _test_case.assert(0 == reader.get_keyvalue().get(session_handshake_finished), __FUNCTION__, "do not commit the handshake-finished state after verify_data mismatch");
+
+    _test_case.assert(1 == test_count_fatal_alert(reader, from_server, tls_alertdesc_t::decrypt_error), __FUNCTION__,
+                      "queue exactly one fatal decrypt_error for incorrect TLS 1.3 Finished verify_data");
+    _test_case.assert(0 == test_count_fatal_alert(reader, from_server, tls_alertdesc_t::handshake_failure), __FUNCTION__,
+                      "do not use the TLS 1.2 handshake_failure alert for TLS 1.3 Finished verification");
+}
+
+static void test_tls13_alert_flush_uses_opposite_protected_direction() {
+    // Scenario under test: flush a locally generated TLS 1.3 fatal alert after a peer Finished failure.
+    // Action: drain an alert queued for each inbound direction and serialize it in the opposite direction.
+    // Expected: emit a protected TLS 1.3 alert and leave the alert queue drained.
+    _test_case.begin("TLS 1.3 fatal alert flush uses the opposite protected direction");
+
+    auto verify_direction = [](tls_direction_t inbound_dir, tls_direction_t outbound_dir) -> void {
+        tls_session writer;
+        tls_session reader;
+        configure_tls13_finished_application_epoch(writer);
+        configure_tls13_finished_application_epoch(reader);
+
+        writer.push_alert(inbound_dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decrypt_error);
+        binary_t wire;
+        return_t ret = tls_flush_alerts(&writer, inbound_dir, outbound_dir, [&](binary_t& data) -> return_t {
+            wire = data;
+            return errorcode_t::success;
+        });
+        _test_case.test(ret, __FUNCTION__, "serialize and send the queued TLS 1.3 fatal alert");
+        _test_case.assert(false == wire.empty(), __FUNCTION__, "emit a protected TLS 1.3 alert record");
+        if (false == wire.empty()) {
+            _test_case.assert(static_cast<uint8>(tls_content_type_t::application_data) == wire[0], __FUNCTION__,
+                              "use the TLS 1.3 protected application_data outer content type");
+        }
+        _test_case.assert(false == writer.has_alert(inbound_dir, tls_alertlevel_t::fatal), __FUNCTION__, "drain the local alert queue before transport retirement");
+        if (wire.empty()) {
+            return;
+        }
+
+        tls_records decoded;
+        ret = decoded.read(&reader, outbound_dir, wire);
+        _test_case.test(ret, __FUNCTION__, "authenticate the protected TLS 1.3 fatal alert at the peer");
+        _test_case.assert(reader.is_terminal(), __FUNCTION__, "make the receiving peer terminal after the fatal alert");
+
+        size_t decrypt_error_count = 0;
+        reader.get_alert(
+            outbound_dir,
+            [&](tls_alertlevel_t level, tls_alertdesc_t desc) -> void {
+                if ((tls_alertlevel_t::fatal == level) && (tls_alertdesc_t::decrypt_error == desc)) {
+                    ++decrypt_error_count;
+                }
+            },
+            session_alert_peek);
+        _test_case.assert(1 == decrypt_error_count, __FUNCTION__, "deliver exactly one fatal decrypt_error in the opposite direction");
+    };
+
+    verify_direction(from_server, from_client);
+    verify_direction(from_client, from_server);
+
+    tls_session failed_writer;
+    configure_tls13_finished_application_epoch(failed_writer);
+    failed_writer.push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::decrypt_error);
+    return_t send_ret = tls_flush_alerts(&failed_writer, from_server, from_client, [](binary_t&) -> return_t { return errorcode_t::send_failure; });
+    _test_case.assert(errorcode_t::send_failure == send_ret, __FUNCTION__, "surface a transport failure while sending the fatal alert");
+    _test_case.assert(false == failed_writer.has_alert(from_server, tls_alertlevel_t::fatal), __FUNCTION__,
+                      "do not retain a drained alert after an unsuccessful terminal send attempt");
+}
+
 static void test_tls12_finished_rejects_invalid_verify_data_without_ticket_activation() {
     // Action: send an invalid Server Finished while a newly issued session ticket is pending confirmation.
     // Scenario under test: TLS 1.2 Server Finished verification failure with a pending session ticket.
@@ -800,7 +1245,13 @@ void testcase_gpt_finished() {
     test_finished_record_sequence_transition();
     test_tls13_finished_record_boundary();
     test_tls13_finished_application_epoch_integration();
+    test_tls13_pha_finished_uses_client_application_traffic_secret();
+    test_tls13_pha_finished_failure_keeps_request_pending();
+    test_tls13_pha_finished_requires_certificate_verify_after_nonempty_certificate();
+    test_tls13_pha_response_rejects_interleaved_handshake_messages();
     test_tls13_psk_finished_without_certificate_authentication();
+    test_tls13_finished_rejects_invalid_verify_data_with_decrypt_error();
+    test_tls13_alert_flush_uses_opposite_protected_direction();
     test_tls12_finished_record_sequence_integration();
     test_tls12_finished_rejects_invalid_verify_data_without_ticket_activation();
     test_tls12_abbreviated_finished_rejects_invalid_client_verify_data_without_ticket_activation();

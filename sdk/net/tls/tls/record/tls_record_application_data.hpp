@@ -47,6 +47,7 @@ class HOTPLACE_NET_API tls_record_application_data : public tls_record {
     virtual return_t do_preprocess(tls_direction_t dir);
     virtual return_t do_read_body(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
     virtual return_t do_write_body(tls_direction_t dir, binary_t& bin);
+    virtual return_t do_write_header(tls_direction_t dir, binary_t& bin, const binary_t& body);
     virtual bool apply_protection() const;
 
     return_t get_application_data(binary_t& message, bool untag);

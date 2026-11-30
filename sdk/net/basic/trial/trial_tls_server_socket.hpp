@@ -11,6 +11,7 @@
 #ifndef __HOTPLACE_SDK_NET_BASIC_TRIAL_TRIALTLSSERVERSOCKET__
 #define __HOTPLACE_SDK_NET_BASIC_TRIAL_TRIALTLSSERVERSOCKET__
 
+#include <functional>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/net/basic/naive/naive_tcp_server_socket.hpp>  // naive_tcp_server_socket
 #include <hotplace/sdk/net/basic/trial/secure_prosumer.hpp>
@@ -20,6 +21,8 @@
 
 namespace hotplace {
 namespace net {
+
+class tls_handshake_certificate_request;
 
 /**
  * @brief   TLS server socket
@@ -58,6 +61,13 @@ class HOTPLACE_NET_API trial_tls_server_socket : public naive_tcp_server_socket 
      */
     virtual return_t send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbsent);
 
+    // Issue and send a protected TLS 1.3 NewSessionTicket after the handshake completes.
+    return_t issue_new_session_ticket(socket_context_t* handle);
+
+    // Send a protected TLS 1.3 post-handshake CertificateRequest over this connection.
+    return_t request_post_handshake_auth(socket_context_t* handle, const binary_t& request_context,
+                                         std::function<return_t(tls_handshake_certificate_request*)> configure);
+
     /**
      * @override
      * @return  return true
@@ -74,6 +84,7 @@ class HOTPLACE_NET_API trial_tls_server_socket : public naive_tcp_server_socket 
     secure_prosumer _secure;
     tls_version_t _minspec;
     tls_version_t _maxspec;
+    std::shared_ptr<tls_resumption_ticket_store> _tls13_ticket_store;
     std::shared_ptr<tls1_2_resumption_ticket_store> _tls12_ticket_store;
     return_t retire_transport(socket_context_t* handle);
 };

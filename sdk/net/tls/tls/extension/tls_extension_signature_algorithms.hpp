@@ -29,6 +29,7 @@ class HOTPLACE_NET_API tls_extension_signature_algorithms : public tls_extension
     tls_extension_signature_algorithms& add(const std::string& name);
 
     void clear();
+    const std::list<tls_sigscheme_t>& get_algorithms() const;
 
    protected:
     virtual return_t do_postprocess(tls_direction_t dir);

@@ -9,6 +9,7 @@
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/io/basic/payload.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_request.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
@@ -20,6 +21,22 @@ constexpr char constexpr_request_context_len[] = "request context len";
 constexpr char constexpr_request_context[] = "request context";
 constexpr char constexpr_extensions_len[] = "extensions len";
 constexpr char constexpr_extensions[] = "extensions";
+
+static bool tls13_main_handshake_certificate_request_in_order(tls_session* session) {
+    uint32 session_status = session->get_session_status();
+    uint32 session_status_prerequisite = session_status_client_hello | session_status_server_hello | session_status_encrypted_extensions;
+    uint32 session_status_finished = session_status_server_finished | session_status_client_finished;
+    uint32 session_status_server_certificate = session_status_server_cert | session_status_server_cert_verified;
+    return (session_status_prerequisite == (session_status_prerequisite & session_status)) && (0 == (session_status_finished & session_status)) &&
+           (0 == (session_status_server_certificate & session_status));
+}
+
+static bool tls13_psk_identity_selected(tls_session* session) {
+    auto& keyvalue = session->get_keyvalue();
+    uint16 offered_identity_count = keyvalue.get(session_client_psk_identity_count);
+    uint16 selected_identity = keyvalue.get(session_server_psk_selected_identity);
+    return (0 != offered_identity_count) && (selected_identity < offered_identity_count);
+}
 
 tls_handshake_certificate_request::tls_handshake_certificate_request(tls_session* session) : tls_handshake(tls_handshake_type_t::certificate_request, session) {}
 
@@ -33,7 +50,31 @@ return_t tls_handshake_certificate_request::do_postprocess(tls_direction_t dir, 
     auto session = get_session();
     auto& protection = session->get_tls_protection();
 
-    return protection.update_transcript_hash(session, stream + offsetof_header(), get_size());
+    return_t ret = protection.update_transcript_hash(session, stream + offsetof_header(), get_size());
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3() && (from_server == dir)) {
+        uint32 session_status = session->get_session_status();
+        bool server_finished = (0 != (session_status_server_finished & session_status));
+        bool client_finished = (0 != (session_status_client_finished & session_status));
+        if (server_finished && client_finished) {
+            auto extension = get_extensions().get(tls_extension_type_t::signature_algorithms);
+            if (nullptr == extension) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::missing_extension);
+                return errorcode_t::bad_format;
+            }
+
+            auto signature_algorithms = static_cast<tls_extension_signature_algorithms*>(extension)->get_algorithms();
+            std::vector<tls_sigscheme_t> algorithms(signature_algorithms.begin(), signature_algorithms.end());
+            if (false == session->set_certificate_request_signature_algorithms(_request_context, algorithms)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                return errorcode_t::internal_error;
+            }
+        }
+    }
+    return ret;
 }
 
 return_t tls_handshake_certificate_request::do_read_body(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos) {
@@ -58,19 +99,34 @@ return_t tls_handshake_certificate_request::do_read_body(tls_direction_t dir, co
         // A CertificateRequest received under the server application traffic
         // keys is post-handshake. The client must have offered post_handshake_auth.
         if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3() && (from_server == dir)) {
+            // Preserve TLS 1.3 traffic-protection state on receive-side fatal
+            // paths; secure_client_socket flushes the queued alert before reset.
             uint32 session_status = session->get_session_status();
             bool server_finished = (0 != (session_status_server_finished & session_status));
             bool client_finished = (0 != (session_status_client_finished & session_status));
             if (server_finished && (false == client_finished)) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
-                session->reset_session_status();
                 ret = errorcode_t::handshake_failure;
                 __leave2_trace(ret);
             }
             post_handshake_certificate_request = server_finished && client_finished;
+            // RFC 8446 4.3.2: a main-handshake CertificateRequest is only
+            // valid after the server's EncryptedExtensions message.
+            if ((false == post_handshake_certificate_request) && (false == tls13_main_handshake_certificate_request_in_order(session))) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+            // RFC 8446 4.3.2: PSK authentication excludes CertificateRequest
+            // from the main handshake, but does not prohibit a separately
+            // authorized post-handshake authentication exchange.
+            if ((false == post_handshake_certificate_request) && tls13_psk_identity_selected(session)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
             if (post_handshake_certificate_request && (0 == session->get_keyvalue().get(session_client_post_handshake_auth))) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
-                session->reset_session_status();
                 ret = errorcode_t::handshake_failure;
                 __leave2_trace(ret);
             }
@@ -135,7 +191,7 @@ return_t tls_handshake_certificate_request::do_read_body(tls_direction_t dir, co
 
         // RFC 9846 4.4.2: request_context values are unique within a connection.
         if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3() && (from_server == dir) &&
-            (false == session->register_certificate_request_context(_request_context))) {
+            (false == session->register_certificate_request_context(_request_context, post_handshake_certificate_request))) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
             ret = errorcode_t::bad_format;
             __leave2;
@@ -178,6 +234,18 @@ return_t tls_handshake_certificate_request::do_write_body(tls_direction_t dir, b
                 __leave2;
             }
             bool post_handshake_certificate_request = server_finished && client_finished;
+            // RFC 8446 4.3.2: a main-handshake CertificateRequest must follow
+            // EncryptedExtensions. Refuse an out-of-order message before output.
+            if ((false == post_handshake_certificate_request) && (false == tls13_main_handshake_certificate_request_in_order(session))) {
+                ret = errorcode_t::invalid_parameter;
+                __leave2;
+            }
+            // RFC 8446 4.3.2: do not serialize CertificateRequest in a
+            // PSK-authenticated main handshake.
+            if ((false == post_handshake_certificate_request) && tls13_psk_identity_selected(session)) {
+                ret = errorcode_t::invalid_parameter;
+                __leave2;
+            }
             if (post_handshake_certificate_request && (0 == session->get_keyvalue().get(session_client_post_handshake_auth))) {
                 ret = errorcode_t::invalid_parameter;
                 __leave2;
@@ -186,7 +254,7 @@ return_t tls_handshake_certificate_request::do_write_body(tls_direction_t dir, b
                 ret = errorcode_t::invalid_parameter;
                 __leave2;
             }
-            if (false == session->register_certificate_request_context(_request_context)) {
+            if (false == session->register_certificate_request_context(_request_context, post_handshake_certificate_request)) {
                 ret = errorcode_t::invalid_parameter;
                 __leave2;
             }

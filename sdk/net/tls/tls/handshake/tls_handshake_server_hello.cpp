@@ -99,6 +99,7 @@ static void rollback_server_hello_psk_state(tls_session* session, tls_flow_t ori
     session_kv.set(session_server_psk_selected_identity, 0xffff);
     session_kv.set(session_server_psk_key_exchange_mode, 0xffff);
     session_kv.set(session_server_psk_ticket_cipher_suite, 0);
+    session_kv.set(session_server_psk_is_resumption, 0);
     secrets.assign(tls_secret_t::resumption_early, binary_t());
     secrets.erase(tls_secret_t::resumption_binder_hash);
     secrets.erase(tls_secret_t::resumption_binder_key);
@@ -469,6 +470,11 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                         secrets.assign(tls_secret_t::resumption_early, std::move(selected_early_secret));
                     }
 
+                    // On the client, retain the locally verified PSK provenance
+                    // for the later PHA eligibility check. An external PSK has
+                    // no matching offered resumption-ticket entry.
+                    kv.set(session_server_psk_is_resumption, selected_ticket ? 1 : 0);
+
                     // Commit both peer-selected values only after the
                     // offered mode, suite/hash, and selected ticket are valid
                     // and the selected ticket's Early Secret is available.
@@ -490,6 +496,7 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                     kv.set(session_server_psk_selected_identity, 0xffff);
                     kv.set(session_server_psk_key_exchange_mode, 0xffff);
                     kv.set(session_server_psk_ticket_cipher_suite, 0);
+                    kv.set(session_server_psk_is_resumption, 0);
                     session->clear_early_data_ticket();
                     auto& early_data_state = session->get_session_info(from_server).get_keyvalue();
                     early_data_state.set(session_early_data_limit, 0);
@@ -525,6 +532,7 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
             kv.set(session_server_psk_selected_identity, 0xffff);
             kv.set(session_server_psk_key_exchange_mode, 0xffff);
             kv.set(session_server_psk_ticket_cipher_suite, 0);
+            kv.set(session_server_psk_is_resumption, 0);
             session->clear_early_data_ticket();
             auto& early_data_state = session->get_session_info(from_server).get_keyvalue();
             early_data_state.set(session_early_data_limit, 0);

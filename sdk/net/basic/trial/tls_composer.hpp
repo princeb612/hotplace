@@ -25,6 +25,8 @@ namespace net {
  * @brief   TLS
  * @sa      trial_tls_client_socket, trial_tls_server_socket
  */
+class tls_handshake_certificate_request;
+
 class HOTPLACE_NET_API tls_composer {
    public:
     tls_composer(tls_session* session);
@@ -38,6 +40,17 @@ class HOTPLACE_NET_API tls_composer {
         typename std::enable_if<std::is_same<decltype(func(std::declval<tls_session*>(), std::declval<binary_t&>())), return_t>::value, return_t>::type {
         return handshake(dir, wto, std::function<return_t(tls_session*, binary_t&)>(std::forward<F>(func)));
     }
+    // TLS 1.3 post-handshake authentication (server -> client)
+    // The caller supplies a unique, unpredictable request_context and configures the CertificateRequest extensions.
+    return_t request_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_handshake_certificate_request*)> configure,
+                                         std::function<return_t(tls_session*, binary_t&)> send);
+    // Client-side empty Certificate + Finished response (authentication decline).
+    // The session must not have a configured client certificate.
+    return_t decline_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_session*, binary_t&)> send);
+    // Client-side non-empty Certificate + CertificateVerify + Finished PHA response.
+    // The session must have a configured client certificate/private key and a matching pending request.
+    return_t authenticate_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_session*, binary_t&)> send);
+
     // from_server
     return_t session_status_changed(uint32 session_status, tls_direction_t dir, uint32 wto, std::function<return_t(tls_session*, binary_t&)> func);
 

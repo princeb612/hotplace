@@ -14,6 +14,37 @@
 
 namespace hotplace {
 
+#if defined DEBUG
+std::vector<uint32> return_t::_assignment_watch_codes;
+return_t_assignment_hook_t return_t::_assignment_hook = nullptr;
+
+void set_return_t_assignment_hook(const std::vector<return_t>& watched, return_t_assignment_hook_t hook) noexcept {
+    std::vector<uint32> codes;
+    codes.reserve(watched.size());
+    for (std::vector<return_t>::const_iterator i = watched.begin(); i != watched.end(); ++i) {
+        codes.push_back(i->code);
+    }
+
+    return_t::_assignment_hook = nullptr;
+    return_t::_assignment_watch_codes.swap(codes);
+    return_t::_assignment_hook = hook;
+}
+
+void clear_return_t_assignment_hook() noexcept {
+    return_t::_assignment_hook = nullptr;
+    return_t::_assignment_watch_codes.clear();
+}
+
+void detail::return_t_assignment_notify(return_t_assignment_hook_t hook, const return_t* target, uint32 previous, uint32 assigned) noexcept {
+    static thread_local bool invoking = false;
+    if (invoking) return;
+
+    invoking = true;
+    hook(target, previous, assigned);
+    invoking = false;
+}
+#endif
+
 std::string return_t::error_code() const {
     std::string res;
     error_advisor::get_instance()->error_code(*this, res);

@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
 
     testcase_string();
 
+    testcase_error();
     testcase_bignumber();
     testcase_testvector_bignumber();
     testcase_capacity();

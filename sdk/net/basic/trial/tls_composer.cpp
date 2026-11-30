@@ -14,6 +14,10 @@
 #include <hotplace/sdk/net/basic/trial/tls_composer.hpp>
 #include <hotplace/sdk/net/tls/dtls_record_publisher.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_builder.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_request.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_verify.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_finished.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_records.hpp>
@@ -23,6 +27,35 @@
 
 namespace hotplace {
 namespace net {
+
+namespace {
+
+bool tls13_pha_server_authentication_is_eligible(tls_session* session) {
+    if (nullptr == session) {
+        return false;
+    }
+
+    const uint32 current_status = session->get_session_status();
+    const auto& session_values = session->get_keyvalue();
+    const uint16 offered_psk_count = session_values.get(session_client_psk_identity_count);
+    const uint16 selected_psk_identity = session_values.get(session_server_psk_selected_identity);
+    const bool selected_psk = (0 != offered_psk_count) && (selected_psk_identity < offered_psk_count);
+    const bool selected_ticket_resumption = (0 != session_values.get(session_server_psk_is_resumption));
+
+    // A selected PSK is eligible only when the client-side ServerHello parser
+    // confirmed that the selected identity came from an offered resumption
+    // ticket. A selected external PSK must not authorize PHA.
+    if (selected_psk != selected_ticket_resumption) {
+        return false;
+    }
+    if (selected_psk) {
+        return true;
+    }
+
+    return (0 != (session_status_server_cert_verified & current_status));
+}
+
+}  // namespace
 
 tls_composer::tls_composer(tls_session* session) : _session(session), _minspec(tls1_2), _maxspec(tls1_3) {
     auto session_type = session->get_type();
@@ -78,6 +111,277 @@ return_t tls_composer::handshake(tls_direction_t dir, unsigned wto, std::functio
         return do_tls_server_handshake(wto, func);
     }
     return errorcode_t::not_supported;
+}
+
+return_t tls_composer::request_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_handshake_certificate_request*)> configure,
+                                                   std::function<return_t(tls_session*, binary_t&)> send) {
+    return_t ret = errorcode_t::success;
+    tls_record* record = nullptr;
+    tls_handshake_certificate_request* request = nullptr;
+    __try2 {
+        auto session = get_session();
+        if (nullptr == session || nullptr == configure || nullptr == send) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (request_context.size() > 255) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& protection = session->get_tls_protection();
+        if ((session_type_t::tls != session->get_type()) || (false == protection.is_kindof_tls1_3())) {
+            ret = errorcode_t::not_supported;
+            __leave2_trace(ret);
+        }
+        if (session->is_terminal()) {
+            ret = errorcode_t::disconnect;
+            __leave2;
+        }
+
+        critical_section_guard io_guard(session->get_tls_io_lock());
+
+        // A selected PSK is eligible for PHA only when the server-side parser
+        // positively recorded that the validated identity came from a resumption ticket.
+        // This deliberately fails closed for external PSKs and inconsistent session state.
+        const auto& session_values = session->get_keyvalue();
+        const uint16 offered_psk_count = session_values.get(session_client_psk_identity_count);
+        const uint16 selected_psk_identity = session_values.get(session_server_psk_selected_identity);
+        const bool selected_psk = (0 != offered_psk_count) && (selected_psk_identity < offered_psk_count);
+        const bool selected_ticket_resumption = (0 != session_values.get(session_server_psk_is_resumption));
+        if (selected_psk != selected_ticket_resumption) {
+            ret = errorcode_t::not_supported;
+            __leave2_trace(ret);
+        }
+
+        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+        const uint32 current_status = session->get_session_status();
+        if ((tls_flow_t::one_rtt != protection.get_flow()) || (finished_status != (current_status & finished_status)) ||
+            (0 == session_values.get(session_client_post_handshake_auth))) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        tls_record_builder builder;
+        record = builder.set(from_server).construct().set_protected(true).build(tls_content_type_t::handshake, session);
+        if (nullptr == record) {
+            ret = errorcode_t::internal_error;
+            __leave2;
+        }
+
+        request = new tls_handshake_certificate_request(session);
+        request->set_request_context(request_context);
+        ret = configure(request);
+        if (errorcode_t::success != ret) {
+            __leave2_trace(ret);
+        }
+
+        *record << request;
+        request = nullptr;  // ownership is now held by the record's Handshake collection
+
+        bool send_attempted = false;
+        ret = do_tls_compose(record, from_server, [&](tls_session* current, binary_t& wire) -> return_t {
+            send_attempted = true;
+            return send(current, wire);
+        });
+        if ((errorcode_t::success != ret) && (send_attempted || (errorcode_t::invalid_parameter != ret))) {
+            // The CertificateRequest writer updates the transcript and registers
+            // its request_context before the transport callback. Do not reuse a
+            // session after a partial send or a post-serialization failure.
+            session->mark_terminal();
+        }
+    }
+    __finally2 {
+        if (request) {
+            request->release();
+        }
+        if (record) {
+            record->release();
+        }
+    }
+    return ret;
+}
+
+return_t tls_composer::decline_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_session*, binary_t&)> send) {
+    return_t ret = errorcode_t::success;
+    tls_record* record = nullptr;
+    tls_handshake_certificate* certificate = nullptr;
+    tls_handshake_finished* finished = nullptr;
+    __try2 {
+        auto session = get_session();
+        if (nullptr == session || nullptr == send) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (request_context.size() > 255) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& protection = session->get_tls_protection();
+        if ((session_type_t::tls != session->get_type()) || (false == protection.is_kindof_tls1_3())) {
+            ret = errorcode_t::not_supported;
+            __leave2_trace(ret);
+        }
+        if (session->is_terminal()) {
+            ret = errorcode_t::disconnect;
+            __leave2;
+        }
+
+        critical_section_guard io_guard(session->get_tls_io_lock());
+        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+        const uint32 current_status = session->get_session_status();
+        if ((tls_flow_t::one_rtt != protection.get_flow()) || (finished_status != (current_status & finished_status)) ||
+            (false == tls13_pha_server_authentication_is_eligible(session)) || (false == session->has_pending_certificate_request_context(request_context))) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        // This operation explicitly declines authentication. A locally configured
+        // identity does not require the client to use it for this request.
+
+        // Arm the expected Certificate -> Finished sequence before the first
+        // PHA response message is serialized.
+        session->set_pha_certificate_response(request_context, false);
+
+        tls_record_builder builder;
+        record = builder.set(from_client).construct().set_protected(true).build(tls_content_type_t::handshake, session);
+        if (nullptr == record) {
+            ret = errorcode_t::internal_error;
+            __leave2;
+        }
+
+        certificate = new tls_handshake_certificate(session);
+        certificate->set_request_context(request_context);
+        certificate->set_empty_certificate();
+        *record << certificate;
+        certificate = nullptr;
+
+        finished = new tls_handshake_finished(session);
+        *record << finished;
+        finished = nullptr;
+
+        bool send_attempted = false;
+        ret = do_tls_compose(record, from_client, [&](tls_session* current, binary_t& wire) -> return_t {
+            send_attempted = true;
+            return send(current, wire);
+        });
+        if ((errorcode_t::success != ret) && (send_attempted || (errorcode_t::invalid_parameter != ret))) {
+            // Certificate/Finished serialization changes the transcript and
+            // retires the matched request; never reuse a partially composed response.
+            session->mark_terminal();
+        }
+    }
+    __finally2 {
+        if (certificate) {
+            certificate->release();
+        }
+        if (finished) {
+            finished->release();
+        }
+        if (record) {
+            record->release();
+        }
+    }
+    return ret;
+}
+
+return_t tls_composer::authenticate_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_session*, binary_t&)> send) {
+    return_t ret = errorcode_t::success;
+    tls_record* record = nullptr;
+    tls_handshake_certificate* certificate = nullptr;
+    tls_handshake_certificate_verify* certificate_verify = nullptr;
+    tls_handshake_finished* finished = nullptr;
+    __try2 {
+        auto session = get_session();
+        if (nullptr == session || nullptr == send) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (request_context.size() > 255) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& protection = session->get_tls_protection();
+        if ((session_type_t::tls != session->get_type()) || (false == protection.is_kindof_tls1_3())) {
+            ret = errorcode_t::not_supported;
+            __leave2_trace(ret);
+        }
+        if (session->is_terminal()) {
+            ret = errorcode_t::disconnect;
+            __leave2;
+        }
+
+        critical_section_guard io_guard(session->get_tls_io_lock());
+        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+        const uint32 current_status = session->get_session_status();
+        if ((tls_flow_t::one_rtt != protection.get_flow()) || (finished_status != (current_status & finished_status)) ||
+            (false == tls13_pha_server_authentication_is_eligible(session)) || (false == session->has_pending_certificate_request_context(request_context))) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        std::vector<tls_sigscheme_t> requested_algorithms;
+        if ((false == session->get_certificate_request_signature_algorithms(request_context, requested_algorithms)) || requested_algorithms.empty()) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        // The authenticated response requires both halves of the configured client identity.
+        // Resolve them before activating response state or changing the transcript.
+        tls_advisor* tlsadvisor = tls_advisor::get_instance();
+        if ((nullptr == tlsadvisor->get_cert(session, KID_TLS_CLIENT_CERTIFICATE_PUBLIC)) ||
+            (nullptr == tlsadvisor->get_key(session, KID_TLS_CLIENT_CERTIFICATE_PRIVATE))) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        tls_record_builder builder;
+        record = builder.set(from_client).construct().set_protected(true).build(tls_content_type_t::handshake, session);
+        if (nullptr == record) {
+            ret = errorcode_t::internal_error;
+            __leave2;
+        }
+
+        // Arm Certificate -> CertificateVerify -> Finished before serialization.
+        session->set_pha_certificate_response(request_context, true);
+
+        certificate = new tls_handshake_certificate(session);
+        certificate->set_request_context(request_context);
+        *record << certificate;
+        certificate = nullptr;
+
+        certificate_verify = new tls_handshake_certificate_verify(session);
+        *record << certificate_verify;
+        certificate_verify = nullptr;
+
+        finished = new tls_handshake_finished(session);
+        *record << finished;
+        finished = nullptr;
+
+        ret = do_tls_compose(record, from_client, [&](tls_session* current, binary_t& wire) -> return_t { return send(current, wire); });
+        if (errorcode_t::success != ret) {
+            // Serialization may already have appended Certificate/CV to the transcript.
+            // A failed composed response cannot safely be retried on this session.
+            session->mark_terminal();
+        }
+    }
+    __finally2 {
+        if (certificate) {
+            certificate->release();
+        }
+        if (certificate_verify) {
+            certificate_verify->release();
+        }
+        if (finished) {
+            finished->release();
+        }
+        if (record) {
+            record->release();
+        }
+    }
+    return ret;
 }
 
 return_t tls_composer::session_status_changed(uint32 session_status, tls_direction_t dir, uint32 wto, std::function<return_t(tls_session*, binary_t&)> func) {

@@ -28,7 +28,8 @@
 namespace hotplace {
 namespace net {
 
-return_t tls_protection::calc_finished(tls_direction_t dir, hash_algorithm_t alg, uint16 dlen, tls_secret_t& typeof_secret, binary_t& maced) {
+return_t tls_protection::calc_finished(tls_direction_t dir, hash_algorithm_t alg, uint16 dlen, tls_secret_t& typeof_secret, binary_t& maced,
+                                       tls_secret_t secret_override) {
     return_t ret = errorcode_t::success;
     __try2 {
         if (hash_algorithm_t{} == alg) {
@@ -54,7 +55,9 @@ return_t tls_protection::calc_finished(tls_direction_t dir, hash_algorithm_t alg
 
         binary_t fin_key;
         if (is_kindof_tls1_3()) {
-            if (is_serverinitiated(dir)) {
+            if (tls_secret_t::unknown != secret_override) {
+                typeof_secret = secret_override;
+            } else if (is_serverinitiated(dir)) {
                 typeof_secret = tls_secret_t::s_hs_traffic;
             } else if (is_clientinitiated(dir)) {
                 typeof_secret = tls_secret_t::c_hs_traffic;

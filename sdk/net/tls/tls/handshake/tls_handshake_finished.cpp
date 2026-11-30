@@ -37,6 +37,12 @@ tls_handshake_finished::~tls_handshake_finished() {}
 
 void tls_handshake_finished::run_scheduled(tls_direction_t dir) {
     auto session = get_session();
+    if (session->get_tls_protection().is_kindof_tls1_3() && (from_client == dir) && _pha_finished) {
+        // This Finished instance completed PHA inside the existing application epoch.
+        // It must not reset the application record sequence or replace the initial Finished status.
+        _pha_finished = false;
+        return;
+    }
     auto& session_info = session->get_session_info(dir);
     session_info.set_status(get_type());
 
@@ -59,8 +65,15 @@ return_t tls_handshake_finished::do_preprocess(tls_direction_t dir, tls_io_opera
         auto session_status = session->get_session_status();
         uint32 session_status_prerequisite = 0;
         auto flow = protection.get_flow();
+        const bool pha_finished = tlsadvisor->is_kindof_tls1_3(tlsver) && (from_client == dir) && session->is_pha_certificate_response_active();
+        if (pha_finished && session->pha_certificate_response_has_certificate() && (false == session->pha_certificate_response_certificate_verified())) {
+            // RFC 8446 4.4.2: a non-empty PHA Certificate must be followed by CertificateVerify before Finished.
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
         if (true == tlsadvisor->is_kindof_tls1_3(tlsver)) {
-            if (tls_flow_t::one_rtt == flow) {
+            if ((false == pha_finished) && (tls_flow_t::one_rtt == flow)) {
                 // RFC 8446 4.4.2 / 4.4.4: Finished follows EncryptedExtensions.
                 // Certificate authentication is absent for a PSK-authenticated
                 // handshake, so require certificate verification only when no
@@ -75,7 +88,7 @@ return_t tls_handshake_finished::do_preprocess(tls_direction_t dir, tls_io_opera
                 if (from_client == dir) {
                     session_status_prerequisite |= session_status_server_finished;
                 }
-            } else if (tls_flow_t::zero_rtt == flow) {
+            } else if ((false == pha_finished) && (tls_flow_t::zero_rtt == flow)) {
                 session_status_prerequisite = session_status_client_hello | session_status_server_hello | session_status_encrypted_extensions;
             }
         } else {
@@ -130,6 +143,7 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
         auto hspos = offsetof_header();
         auto& protection = session->get_tls_protection();
         auto& secrets = protection.get_secrets();
+        const bool pha_finished = protection.is_kindof_tls1_3() && (from_client == dir) && session->is_pha_certificate_response_active();
 
         {
             ret = protection.update_transcript_hash(session, stream + hspos, get_size());
@@ -144,6 +158,18 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
                     ret = errorcode_t::internal_error;
                 }
                 __leave2_trace(ret);
+            }
+
+            if (pha_finished) {
+                // RFC 8446 4.4.4: PHA Finished authenticates the current application-epoch
+                // transcript. Retire only its matching request after Finished succeeds.
+                if (false == session->mark_pha_certificate_response_finished()) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                    ret = errorcode_t::internal_error;
+                    __leave2_trace(ret);
+                }
+                _pha_finished = true;
+                __leave2;
             }
 
             // from_server : application, exporter related
@@ -282,10 +308,16 @@ return_t tls_handshake_finished::do_read_body(tls_direction_t dir, const byte_t*
         crypto_advisor* advisor = crypto_advisor::get_instance();
         tls_advisor* tlsadvisor = tls_advisor::get_instance();
         auto session = get_session();
+        const bool pha_finished = session->get_tls_protection().is_kindof_tls1_3() && (from_client == dir) && session->is_pha_certificate_response_active();
+        const auto reset_session_status_on_failure = [&]() -> void {
+            if (false == pha_finished) {
+                session->reset_session_status();
+            }
+        };
         const size_t body_end = offsetof_body() + get_body_size();
         if ((body_end > size) || (pos > body_end)) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
-            session->reset_session_status();
+            reset_session_status_on_failure();
             ret = errorcode_t::bad_format;
             __leave2_trace(ret);
         }
@@ -321,7 +353,7 @@ return_t tls_handshake_finished::do_read_body(tls_direction_t dir, const byte_t*
             ret = pl.read(stream, body_end, pos);
             if ((errorcode_t::success != ret) || (pos != body_end)) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
-                session->reset_session_status();
+                reset_session_status_on_failure();
                 ret = errorcode_t::bad_format;
                 __leave2_trace(ret);
             }
@@ -332,15 +364,26 @@ return_t tls_handshake_finished::do_read_body(tls_direction_t dir, const byte_t*
         {
             tls_secret_t typeof_secret;
             binary_t maced;
-            ret = protection.calc_finished(dir, hmacalg, dlen, typeof_secret, maced);
+            tls_secret_t secret_override = tls_secret_t::unknown;
+            if (tlsadvisor->is_kindof_tls1_3(tlsversion) && (from_client == dir) && session->is_pha_certificate_response_active()) {
+                secret_override = tls_secret_t::c_ap_traffic;
+            }
+            ret = protection.calc_finished(dir, hmacalg, dlen, typeof_secret, maced, secret_override);
             if (errorcode_t::success != ret) {
                 __leave2_trace(ret);
             }
 
             verify_data.resize(maced.size());
             if (maced.empty() || (verify_data != maced)) {
-                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
-                session->reset_session_status();
+                const bool tls13 = tlsadvisor->is_kindof_tls1_3(tlsversion);
+                const tls_alertdesc_t alert = tls13 ? tls_alertdesc_t::decrypt_error : tls_alertdesc_t::handshake_failure;
+                session->push_alert(dir, tls_alertlevel_t::fatal, alert);
+                // Preserve the TLS 1.3 handshake status until the socket layer
+                // serializes the protected fatal alert. The caller terminalizes
+                // the session and resets its status after the alert flush.
+                if (false == tls13) {
+                    session->reset_session_status();
+                }
                 ret = errorcode_t::verification_failure;
             }
 
@@ -409,7 +452,11 @@ return_t tls_handshake_finished::do_write_body(tls_direction_t dir, binary_t& bi
 
         tls_secret_t typeof_secret;
         binary_t verify_data;
-        ret = protection.calc_finished(dir, hmacalg, dlen, typeof_secret, verify_data);
+        tls_secret_t secret_override = tls_secret_t::unknown;
+        if (tlsadvisor->is_kindof_tls1_3(tlsversion) && (from_client == dir) && session->is_pha_certificate_response_active()) {
+            secret_override = tls_secret_t::c_ap_traffic;
+        }
+        ret = protection.calc_finished(dir, hmacalg, dlen, typeof_secret, verify_data, secret_override);
         if (errorcode_t::success != ret) {
             __leave2_trace(ret);
         }

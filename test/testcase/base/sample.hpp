@@ -77,6 +77,7 @@ void testcase_stream();
 
 void testcase_string();
 
+void testcase_error();
 void testcase_bignumber();
 void testcase_testvector_bignumber();
 void testcase_capacity();

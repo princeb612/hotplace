@@ -103,8 +103,10 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
             __leave2_trace(ret);
         }
         auto flow = protection.get_flow();
+        const bool tls13_handshake = protection.is_kindof_tls1_3();
+        const bool provisional_tls13_psk_flow = tls13_handshake && (tls_flow_t::zero_rtt == flow);
         const bool accepted_tls12_renegotiation = tls12_renegotiation && (tls_flow_t::renegotiation == flow);
-        if (tls_flow_t::one_rtt != flow && tls_flow_t::hello_retry_request != flow && (false == accepted_tls12_renegotiation)) {
+        if (tls_flow_t::one_rtt != flow && tls_flow_t::hello_retry_request != flow && (false == provisional_tls13_psk_flow) && (false == accepted_tls12_renegotiation)) {
             ret = errorcode_t::handshake_failure;
             __leave2_trace(ret);
         }
@@ -114,8 +116,17 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
         uint32 session_status_finished = 0;
 
         if (protection.is_kindof_tls1_3()) {
-            uint32 session_status_prerequisite =
-                session_status_server_hello | session_status_server_cert | session_status_server_cert_verified | session_status_server_finished;
+            // A ClientHello with an eligible cached TLS 1.3 PSK provisionally
+            // enters zero_rtt even when it does not offer early_data. Wait until EncryptedExtensions
+            // decides whether the server accepted or declined 0-RTT before
+            // validating the flow or composing the client's handshake flight.
+            uint32 session_status_prerequisite = session_status_server_hello | session_status_encrypted_extensions | session_status_server_finished;
+            const bool ticket_backed_psk_resumption = (0 != session->get_keyvalue().get(session_server_psk_is_resumption));
+            if (false == ticket_backed_psk_resumption) {
+                // RFC 8446 4.4.2: certificate authentication is omitted when
+                // the server authenticates the handshake with a selected PSK.
+                session_status_prerequisite |= session_status_server_cert | session_status_server_cert_verified;
+            }
             ret = session->wait_change_session_status(session_status_prerequisite, wto);
             session_status = session->get_session_status();
 
@@ -127,15 +138,26 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
             }
             ret = errorcode_t::success;
 
-            builder.set(dir)
-                .construct()
-                .add(&records, tls_content_type_t::change_cipher_spec, session)
-                .set_protected(true)
-                .add(&records, tls_content_type_t::handshake, session,  //
-                     [&](tls_record* record) -> return_t {
-                         record->add(tls_handshake_type_t::finished, session);
-                         return errorcode_t::success;
-                     });
+            const bool early_data_accepted = (0 != session->get_session_info(from_server).get_keyvalue().get(session_early_data_accepted));
+            const bool zero_rtt_active = (tls_flow_t::zero_rtt == protection.get_flow());
+            if ((zero_rtt_active != early_data_accepted) || (false == zero_rtt_active && (tls_flow_t::one_rtt != protection.get_flow()))) {
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+
+            builder.set(dir).construct().add(&records, tls_content_type_t::change_cipher_spec, session).set_protected(true);
+            if (early_data_accepted) {
+                // RFC 8446 4.2.10 / 4.5: after accepted 0-RTT, EndOfEarlyData
+                // closes the early-data protection epoch before client Finished.
+                builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                    record->add(tls_handshake_type_t::end_of_early_data, session);
+                    return errorcode_t::success;
+                });
+            }
+            builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                record->add(tls_handshake_type_t::finished, session);
+                return errorcode_t::success;
+            });
 
             session_status_finished = session_status_client_finished;
         } else if (protection.is_kindof_tls1_2()) {
@@ -460,29 +482,36 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
 
             auto tlsver = protection.get_protection_context().get0_supported_version();
             if (tlsadvisor->is_kindof_tls1_3(tlsver)) {
-                builder  //
-                    .add(&records, tls_content_type_t::change_cipher_spec, session)
-                    .set_protected(true)
-                    .add(&records, tls_content_type_t::handshake, session,
-                         [&](tls_record* record) -> return_t {
-                             record->add(tls_handshake_type_t::encrypted_extensions, session);
-                             return errorcode_t::success;
-                         })
-                    .add(&records, tls_content_type_t::handshake, session,
-                         [&](tls_record* record) -> return_t {
-                             record->add(tls_handshake_type_t::certificate, session);
-                             return errorcode_t::success;
-                         })
-                    .add(&records, tls_content_type_t::handshake, session,
-                         [&](tls_record* record) -> return_t {
-                             record->add(tls_handshake_type_t::certificate_verify, session);
-                             return errorcode_t::success;
-                         })
-                    .add(&records, tls_content_type_t::handshake, session,  //
-                         [&](tls_record* record) -> return_t {
-                             record->add(tls_handshake_type_t::finished, session);
-                             return errorcode_t::success;
-                         });
+                auto& flight = builder.add(&records, tls_content_type_t::change_cipher_spec, session)
+                                   .set_protected(true)
+                                   .add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                                       record->add(tls_handshake_type_t::encrypted_extensions, session);
+                                       return errorcode_t::success;
+                                   });
+
+                const auto& session_values = session->get_keyvalue();
+                const uint16 offered_psk_count = t_narrow_cast(session_values.get(session_client_psk_identity_count));
+                const uint16 selected_psk_identity = t_narrow_cast(session_values.get(session_server_psk_selected_identity));
+                const bool psk_selected = (0 != offered_psk_count) && (selected_psk_identity < offered_psk_count);
+                if (false == psk_selected) {
+                    // RFC 8446 4.4.2: certificate authentication is omitted
+                    // when the server authenticates the handshake with PSK.
+                    flight
+                        .add(&records, tls_content_type_t::handshake, session,
+                             [&](tls_record* record) -> return_t {
+                                 record->add(tls_handshake_type_t::certificate, session);
+                                 return errorcode_t::success;
+                             })
+                        .add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                            record->add(tls_handshake_type_t::certificate_verify, session);
+                            return errorcode_t::success;
+                        });
+                }
+
+                flight.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                    record->add(tls_handshake_type_t::finished, session);
+                    return errorcode_t::success;
+                });
             } else if (0 != session->get_keyvalue().get(session_tls1_2_ticket_resumed)) {
                 // RFC 5077 abbreviated flow: optional ticket renewal, then
                 // server CCS and Finished before the client sends Finished.

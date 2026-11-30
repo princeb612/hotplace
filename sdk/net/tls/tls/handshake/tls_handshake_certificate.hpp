@@ -31,11 +31,22 @@ class HOTPLACE_NET_API tls_handshake_certificate : public tls_handshake {
     tls_handshake_certificate(tls_session* session);
     virtual ~tls_handshake_certificate();
 
+    const binary_t& get_request_context() const;
+    void set_request_context(const binary_t& context);
+
+    // Explicitly encode an empty client Certificate for TLS 1.3 PHA decline.
+    void set_empty_certificate(bool empty = true);
+
    protected:
     virtual return_t do_preprocess(tls_direction_t dir, tls_io_operation_t opdir);
     virtual return_t do_postprocess(tls_direction_t dir, tls_io_operation_t opdir, const byte_t* stream, size_t size);
     virtual return_t do_read_body(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
     virtual return_t do_write_body(tls_direction_t dir, binary_t& bin);
+
+   private:
+    binary_t _request_context;
+    bool _certificate_present = false;
+    bool _empty_certificate = false;
 };
 
 }  // namespace net

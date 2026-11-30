@@ -150,6 +150,7 @@ return_t test_build_tls12_serverhello(tls_session& client, tls_session& server, 
                                       bool tls12_only_supported_versions = false);
 bool test_set_tls_serverhello_random_suffix(binary_t& wire, const byte_t suffix[8]);
 void test_configure_tls13_inner_plaintext_session(tls_session& session, bool server_finished = false, bool client_finished = true);
+bool test_install_tls13_client_identity(tls_session& session);
 return_t test_read_tls13_inner_plaintext(const binary_t& plaintext, tls_direction_t dir, tls_session& reader, tls_records& records);
 return_t test_read_tls13_application_data_with_finished_status(tls_direction_t dir, bool server_finished, bool client_finished, tls_session& reader,
                                                                tls_records& records);

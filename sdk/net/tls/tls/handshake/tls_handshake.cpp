@@ -112,6 +112,13 @@ return_t tls_handshake::read(tls_direction_t dir, const byte_t* stream, size_t s
     return_t ret = errorcode_t::success;
     __try2 {
         auto session = get_session();
+        if ((from_client == dir) && session->get_tls_protection().is_kindof_tls1_3() && (false == session->is_expected_pha_certificate_response_message(get_type()))) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            // Keep TLS 1.3 one-RTT protection and PHA state until the socket
+            // layer flushes the protected fatal alert and retires the session.
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
         if (session->get_tls_protection().is_kindof_tls1_2() && (0 != session->get_keyvalue().get(session_tls1_2_ticket_resumed)) &&
             (0 != (session->get_session_status() & session_status_server_hello)) && tls1_2_abbreviated_forbidden_message(get_type())) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
@@ -210,6 +217,12 @@ return_t tls_handshake::write(tls_direction_t dir, binary_t& bin) {
     return_t ret = errorcode_t::success;
     __try2 {
         auto session = get_session();
+        if ((from_client == dir) && session->get_tls_protection().is_kindof_tls1_3() && (false == session->is_expected_pha_certificate_response_message(get_type()))) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            session->reset_session_status();
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
         if (session->get_tls_protection().is_kindof_tls1_2() && (0 != session->get_keyvalue().get(session_tls1_2_ticket_resumed)) &&
             (0 != (session->get_session_status() & session_status_server_hello)) && tls1_2_abbreviated_forbidden_message(get_type())) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);

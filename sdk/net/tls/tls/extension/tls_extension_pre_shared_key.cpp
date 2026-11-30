@@ -147,6 +147,7 @@ return_t tls_extension_client_psk::do_read_body(tls_direction_t dir, const byte_
         auto& secrets = protection.get_secrets();
         session->get_keyvalue().set(session_server_psk_selected_identity, 0xffff);
         session->get_keyvalue().set(session_server_psk_ticket_cipher_suite, 0);
+        session->get_keyvalue().set(session_server_psk_is_resumption, 0);
         auto& server_ticket_state = session->get_session_info(from_server).get_keyvalue();
         bool after_hrr = (tls_flow_t::hello_retry_request == protection.get_flow());
         uint64 early_data_offered = ((false == after_hrr) && (nullptr != get_handshake()->get_extensions().get(tls_extension_type_t::early_data))) ? 1 : 0;
@@ -525,6 +526,11 @@ return_t tls_extension_client_psk::do_read_body(tls_direction_t dir, const byte_
                 __leave2;
             }
             binder_verified = true;
+            // This parser selects only server-issued resumption tickets: either
+            // a record in the ticket store or the legacy singleton ticket.
+            // Keep the authentication provenance separate from selected_identity,
+            // which is only an index into the ClientHello identity vector.
+            session->get_keyvalue().set(session_server_psk_is_resumption, 1);
             session->get_keyvalue().set(session_server_psk_selected_identity, t_narrow_cast(selected_index));
             // RFC 8446 4.2.10: early data can only use the first offered PSK identity.
             // Tickets without an advertised allowance remain valid for 1-RTT resumption.
@@ -609,6 +615,7 @@ return_t tls_extension_client_psk::do_read_body(tls_direction_t dir, const byte_
             session_kv.set(session_server_psk_selected_identity, 0xffff);
             session_kv.set(session_server_psk_key_exchange_mode, 0xffff);
             session_kv.set(session_server_psk_ticket_cipher_suite, 0);
+            session_kv.set(session_server_psk_is_resumption, 0);
             secrets.assign(tls_secret_t::resumption_early, binary_t());
             secrets.erase(tls_secret_t::resumption_binder_hash);
             secrets.erase(tls_secret_t::resumption_binder_key);

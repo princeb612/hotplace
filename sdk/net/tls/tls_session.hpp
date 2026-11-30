@@ -24,6 +24,7 @@
 #include <hotplace/sdk/net/basic/types.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
 #include <hotplace/sdk/net/tls/types.hpp>
+#include <map>
 #include <memory>
 #include <queue>
 #include <vector>
@@ -45,6 +46,22 @@ struct tls_resumption_ticket {
     uint32 max_early_data_size;
 
     tls_resumption_ticket() : lifetime(0), age_add(0), timestamp(0), version(0), cipher_suite(0), max_early_data_size(0) {}
+};
+
+/**
+ * Shared in-memory store for TLS 1.3 resumption tickets. Server sessions that
+ * belong to one listener can share this store across accepted connections.
+ */
+class HOTPLACE_NET_API tls_resumption_ticket_store {
+   public:
+    void store(const tls_resumption_ticket& ticket);
+    std::vector<tls_resumption_ticket> get();
+    bool find(const binary_t& identity, tls_resumption_ticket& ticket);
+    void remove(const binary_t& identity);
+
+   private:
+    critical_section _lock;
+    std::vector<tls_resumption_ticket> _tickets;
 };
 
 /**
@@ -128,6 +145,7 @@ enum session_conf_t : uint16 {
     session_conf_enforce_key_share_group = 0x1002,        // TLS 1.3 key share group
     session_conf_enable_tls12_renegotiation = 0x1003,     // TLS 1.2 renegotiation
     session_conf_enable_extended_master_secret = 0x1004,  // extended master secret
+    session_conf_enable_post_handshake_auth = 0x1005,     // TLS 1.3 client post-handshake authentication offer
     // status
     session_tls_version = 0x2001,                           // TLS version
     session_encrypt_then_mac = 0x2002,                      // TLS 1.2 EtM
@@ -153,6 +171,7 @@ enum session_conf_t : uint16 {
     session_client_session_ticket_offer_enabled = 0x2017,   // Client is prepared to receive TLS 1.2 tickets
     session_tls12_secure_renegotiation_offered = 0x2018,    // RFC 5746: initial ClientHello signaled secure renegotiation
     session_tls12_secure_renegotiation = 0x2019,            // RFC 5746: secure renegotiation was established
+    session_server_psk_is_resumption = 0x201A,              // TLS 1.3: selected server PSK came from a resumption ticket
     // debug
     session_debug_deprecated_ciphersuite = 0x3001,  // to test unsupported cipher suite
 };
@@ -197,6 +216,7 @@ class HOTPLACE_NET_API tls_session {
     std::vector<tls_resumption_ticket> get_resumption_tickets() const;
     bool find_resumption_ticket(const binary_t& identity, tls_resumption_ticket& ticket);
     void remove_resumption_ticket(const binary_t& identity);
+    void set_tls13_resumption_ticket_store(const std::shared_ptr<tls_resumption_ticket_store>& store);
     void set_tls1_2_resumption_ticket_store(const std::shared_ptr<tls1_2_resumption_ticket_store>& store);
     void stage_tls1_2_resumption_ticket(const tls1_2_resumption_ticket& ticket);
     bool confirm_tls1_2_resumption_ticket(const binary_t& identity);
@@ -269,6 +289,9 @@ class HOTPLACE_NET_API tls_session {
         bool has_alert(tls_alertlevel_t level = tls_alertlevel_t::fatal);
 
         t_key_value<uint8, uint64>& get_keyvalue();
+        binary_t get_handshake_fragment();
+        void set_handshake_fragment(const binary_t& fragment);
+        void clear_handshake_fragment();
 
        private:
         std::atomic<tls_handshake_type_t> _hstype;
@@ -279,10 +302,25 @@ class HOTPLACE_NET_API tls_session {
 
         critical_section _info_lock;
         std::list<alert> _alerts;
+        binary_t _handshake_fragment;
         t_key_value<uint8, uint64> _kv;  // sessioninfo_conf_t
     };
 
-    bool register_certificate_request_context(const binary_t& context);
+    bool register_certificate_request_context(const binary_t& context, bool pending = false);
+    std::vector<binary_t> get_pending_certificate_request_contexts();
+    bool has_pending_certificate_request_context(const binary_t& context);
+    bool complete_pending_certificate_request_context(const binary_t& context);
+    bool set_certificate_request_signature_algorithms(const binary_t& context, const std::vector<tls_sigscheme_t>& algorithms);
+    bool get_certificate_request_signature_algorithms(const binary_t& context, std::vector<tls_sigscheme_t>& algorithms);
+    bool get_pha_certificate_response_signature_algorithms(std::vector<tls_sigscheme_t>& algorithms);
+    void set_pha_certificate_response(const binary_t& context, bool certificate_present);
+    bool is_pha_certificate_response_active();
+    bool pha_certificate_response_has_certificate();
+    void mark_pha_certificate_response_certificate();
+    void mark_pha_certificate_response_certificate_verified();
+    bool pha_certificate_response_certificate_verified();
+    bool is_expected_pha_certificate_response_message(tls_handshake_type_t type);
+    bool mark_pha_certificate_response_finished();
     void reset_certificate_request_contexts();
 
     session_info& get_session_info(tls_direction_t dir);
@@ -350,13 +388,21 @@ class HOTPLACE_NET_API tls_session {
     std::map<tls_direction_t, session_info> _direction;
     critical_section _certificate_request_context_lock;
     std::vector<binary_t> _certificate_request_contexts;
+    std::vector<binary_t> _pending_certificate_request_contexts;
+    std::map<binary_t, std::vector<tls_sigscheme_t>> _certificate_request_signature_algorithms;
+    binary_t _pha_certificate_response_context;
+    bool _pha_certificate_response_active = false;
+    bool _pha_certificate_response_has_certificate = false;
+    bool _pha_certificate_response_certificate_seen = false;
+    bool _pha_certificate_response_certificate_verified = false;
+    bool _pha_certificate_response_sequence_complete = false;
     std::queue<tls_handshake*> _handshake_que;
     std::list<tls_extension*> _extension_list;
     tls_protection _tls_protection;
     session_type_t _type;
     std::atomic<uint32> _status;
     std::atomic<bool> _terminal;
-    std::vector<tls_resumption_ticket> _resumption_tickets;  // TLS 1.3 PSK tickets
+    std::shared_ptr<tls_resumption_ticket_store> _tls13_ticket_store;
     std::shared_ptr<tls1_2_resumption_ticket_store> _tls12_ticket_store;
     std::vector<tls1_2_resumption_ticket> _pending_tls1_2_resumption_tickets;
     std::vector<tls_resumption_ticket> _offered_resumption_tickets;

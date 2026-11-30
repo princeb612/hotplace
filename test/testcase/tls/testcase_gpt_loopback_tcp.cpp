@@ -9,7 +9,9 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <thread>
+#include <utility>
 
 #include "testcase_gpt_common.hpp"
 
@@ -74,6 +76,8 @@ struct test_tls12_network_server_retirement_state {
     semaphore connected;
     semaphore disconnected;
     semaphore accepted_context_closed;
+    semaphore tls_read_completed;
+    std::atomic<uint32> tls_read_result;
     std::atomic<socket_context_t*> transport;
     std::atomic<tls_session*> session;
     std::atomic<socket_t> accepted_fd;
@@ -82,7 +86,13 @@ struct test_tls12_network_server_retirement_state {
     std::atomic<uint32> accepted_context_close_count;
 
     test_tls12_network_server_retirement_state()
-        : transport(nullptr), session(nullptr), accepted_fd(INVALID_SOCKET), listen_port(0), disconnect_count(0), accepted_context_close_count(0) {}
+        : tls_read_result(static_cast<uint32>(errorcode_t::unexpected)),
+          transport(nullptr),
+          session(nullptr),
+          accepted_fd(INVALID_SOCKET),
+          listen_port(0),
+          disconnect_count(0),
+          accepted_context_close_count(0) {}
 };
 
 class test_tls12_network_server_socket : public trial_tls_server_socket {
@@ -107,6 +117,15 @@ class test_tls12_network_server_socket : public trial_tls_server_socket {
         if (true == accepted_context) {
             _state->accepted_context_close_count.fetch_add(1, std::memory_order_acq_rel);
             _state->accepted_context_closed.signal();
+        }
+        return ret;
+    }
+
+    virtual return_t read(socket_context_t* handle, int mode, char* ptr_data, size_t size_data, size_t* cbread) override {
+        return_t ret = trial_tls_server_socket::read(handle, mode, ptr_data, size_data, cbread);
+        if ((nullptr != _state) && (read_bio_write & mode)) {
+            _state->tls_read_result.store(static_cast<uint32>(ret), std::memory_order_release);
+            _state->tls_read_completed.signal();
         }
         return ret;
     }
@@ -163,6 +182,1059 @@ class test_live_tls12_client_socket : public trial_tls_client_socket {
    private:
     semaphore _hello_request_processed;
 };
+
+static return_t test_configure_tls13_live_finished_session(tls_session& session) {
+    session.set_type(session_type_t::tls);
+    auto& protection = session.get_tls_protection();
+    protection.set_tls_version(tls1_3);
+    protection.set_cipher_suite(0x1301);
+    protection.set_flow(tls_flow_t::one_rtt);
+    protection.use_pre_master_secret(true);
+    auto& secrets = protection.get_secrets();
+    secrets.assign(tls_secret_t::s_hs_traffic, binary_t(32, 0x11));
+    secrets.assign(tls_secret_t::c_hs_traffic, binary_t(32, 0x22));
+    secrets.assign(tls_secret_t::s_ap_traffic, binary_t(32, 0x33));
+    secrets.assign(tls_secret_t::c_ap_traffic, binary_t(32, 0x44));
+    secrets.assign(tls_secret_t::application, binary_t(32, 0x99));
+    secrets.assign(tls_secret_t::handshake_server_key, binary_t(16, 0x55));
+    secrets.assign(tls_secret_t::handshake_server_iv, binary_t(12, 0x66));
+    secrets.assign(tls_secret_t::handshake_client_key, binary_t(16, 0x77));
+    secrets.assign(tls_secret_t::handshake_client_iv, binary_t(12, 0x88));
+    session.update_session_status(session_status_server_hello);
+    session.update_session_status(session_status_encrypted_extensions);
+    session.get_keyvalue().set(session_client_psk_identity_count, 1);
+    session.get_keyvalue().set(session_server_psk_selected_identity, 0);
+    session.get_session_info(from_server).set_status(tls_handshake_type_t::encrypted_extensions);
+    session.get_session_info(from_server).begin_protection();
+    session.get_session_info(from_client).set_status(tls_handshake_type_t::client_hello);
+    session.get_session_info(from_client).begin_protection();
+    session.set_recordno(from_server, 0);
+    session.set_recordno(from_client, 0);
+    return errorcode_t::success;
+}
+
+class test_tls13_corrupt_finished : public tls_handshake_finished {
+   public:
+    explicit test_tls13_corrupt_finished(tls_session* session) : tls_handshake_finished(session) {}
+
+   protected:
+    virtual return_t do_write_body(tls_direction_t dir, binary_t& bin) override {
+        return_t ret = tls_handshake_finished::do_write_body(dir, bin);
+        if ((errorcode_t::success == ret) && (false == bin.empty())) {
+            bin.back() ^= 0x01;
+        }
+        return ret;
+    }
+};
+
+static return_t test_write_tls13_corrupt_finished_record(tls_session& session, tls_direction_t dir, binary_t& wire) {
+    tls_record_builder builder;
+    auto record = builder.set(&session).set(tls_content_type_t::handshake).set(dir).construct().build();
+    if (nullptr == record) {
+        return errorcode_t::internal_error;
+    }
+    *record << new test_tls13_corrupt_finished(&session);
+    return_t ret = record->write(dir, wire);
+    record->release();
+    return ret;
+}
+
+static return_t test_write_tls13_finished_record(tls_session& session, tls_direction_t dir, binary_t& wire) {
+    tls_record_builder builder;
+    auto record = builder.set(&session).set(tls_content_type_t::handshake).set(dir).construct().build();
+    if (nullptr == record) {
+        return errorcode_t::internal_error;
+    }
+    *record << new tls_handshake_finished(&session);
+    return_t ret = record->write(dir, wire);
+    record->release();
+    return ret;
+}
+
+class test_tls13_corrupt_certificate_verify : public tls_handshake_certificate_verify {
+   public:
+    explicit test_tls13_corrupt_certificate_verify(tls_session* session) : tls_handshake_certificate_verify(session) {}
+
+   protected:
+    virtual return_t do_write_body(tls_direction_t dir, binary_t& bin) override {
+        return_t ret = tls_handshake_certificate_verify::do_write_body(dir, bin);
+        if ((errorcode_t::success == ret) && (false == bin.empty())) {
+            bin.back() ^= 0x01;
+        }
+        return ret;
+    }
+};
+
+static return_t test_write_tls13_corrupt_pha_response_record(tls_session& session, const binary_t& request_context, binary_t& wire) {
+    tls_record_builder builder;
+    auto record = builder.set(&session).set(tls_content_type_t::handshake).set(from_client).construct().set_protected(true).build();
+    if (nullptr == record) {
+        return errorcode_t::internal_error;
+    }
+
+    auto certificate = new tls_handshake_certificate(&session);
+    certificate->set_request_context(request_context);
+    *record << certificate;
+    *record << new test_tls13_corrupt_certificate_verify(&session);
+    *record << new tls_handshake_finished(&session);
+
+    return_t ret = record->write(from_client, wire);
+    record->release();
+    return ret;
+}
+
+class test_tls13_corrupt_pha_finished : public tls_handshake_finished {
+   public:
+    explicit test_tls13_corrupt_pha_finished(tls_session* session) : tls_handshake_finished(session) {}
+
+   protected:
+    virtual return_t do_write_body(tls_direction_t dir, binary_t& bin) override {
+        return_t ret = tls_handshake_finished::do_write_body(dir, bin);
+        if ((errorcode_t::success == ret) && (false == bin.empty())) {
+            bin.back() ^= 0x01;
+        }
+        return ret;
+    }
+};
+
+static return_t test_write_tls13_corrupt_pha_finished_response_record(tls_session& session, const binary_t& request_context, binary_t& wire) {
+    tls_record_builder builder;
+    auto record = builder.set(&session).set(tls_content_type_t::handshake).set(from_client).construct().set_protected(true).build();
+    if (nullptr == record) {
+        return errorcode_t::internal_error;
+    }
+
+    auto certificate = new tls_handshake_certificate(&session);
+    certificate->set_request_context(request_context);
+    *record << certificate;
+    *record << new tls_handshake_certificate_verify(&session);
+    *record << new test_tls13_corrupt_pha_finished(&session);
+
+    return_t ret = record->write(from_client, wire);
+    record->release();
+    return ret;
+}
+
+class test_live_tls13_finished_client_socket : public trial_tls_client_socket {
+   public:
+    test_live_tls13_finished_client_socket() : trial_tls_client_socket(tls1_3), _secure_result(static_cast<uint32>(errorcode_t::unexpected)) {}
+
+    return_t wait_for_secure_result(uint32 wto = 3000) { return _secure_completed.wait(wto); }
+    return_t secure_result() const { return static_cast<return_t>(_secure_result.load(std::memory_order_acquire)); }
+
+   protected:
+    virtual return_t do_handshake() override { return test_configure_tls13_live_finished_session(*get_session()); }
+
+    virtual return_t do_secure() override {
+        return_t ret = secure_client_socket::do_secure();
+        _secure_result.store(static_cast<uint32>(ret), std::memory_order_release);
+        _secure_completed.signal();
+        return ret;
+    }
+
+   private:
+    semaphore _secure_completed;
+    std::atomic<uint32> _secure_result;
+};
+
+static void test_tls13_client_finished_failure_sends_protected_alert_loopback_tcp() {
+    // Scenario: the TLS client receives a protected Server Finished with invalid verify_data over TCP.
+    // Action: the production secure-client consumer verifies Finished and flushes its queued fatal alert.
+    // Expected: the peer receives a protected TLS 1.3 decrypt_error, and the client reader is disconnected.
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 client sends protected decrypt_error after invalid Server Finished over loopback TCP");
+
+    naive_tcp_server_socket listener;
+    socket_context_t* listen_context = nullptr;
+    test_live_tls13_finished_client_socket client;
+    client.set_wto(3000);
+    bool client_connected = false;
+
+    return_t ret = listener.open(&listen_context, AF_INET, 0);
+    _test_case.test(ret, function_name, "open the loopback TCP listener");
+    if ((errorcode_t::success != ret) || (nullptr == listen_context)) {
+        return;
+    }
+
+    sockaddr_in listen_address = {};
+    socklen_t listen_address_size = sizeof(listen_address);
+    int name_ret = getsockname(listen_context->fd, (sockaddr*)&listen_address, &listen_address_size);
+    _test_case.assert(0 == name_ret, function_name, "retrieve the ephemeral listener port");
+    if (0 != name_ret) {
+        listener.close(listen_context);
+        return;
+    }
+
+    ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+    _test_case.test(ret, function_name, "connect the TLS client and seed its established handshake-protection state");
+    if (errorcode_t::success != ret) {
+        listener.close(listen_context);
+        return;
+    }
+    client_connected = true;
+
+    socket_t accepted_socket = INVALID_SOCKET;
+    sockaddr_storage_t accepted_address = {};
+    socklen_t accepted_address_size = sizeof(accepted_address);
+    ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    _test_case.test(ret, function_name, "accept the raw TCP peer");
+    if (errorcode_t::success != ret) {
+        client.close();
+        listener.close(listen_context);
+        return;
+    }
+    socket_context_t peer_transport(accepted_socket, closesocket_ondestroy);
+
+    tls_session peer_session;
+    ret = test_configure_tls13_live_finished_session(peer_session);
+    _test_case.test(ret, function_name, "configure the matching TLS 1.3 peer traffic keys");
+    binary_t invalid_finished_wire;
+    if (errorcode_t::success == ret) {
+        ret = test_write_tls13_corrupt_finished_record(peer_session, from_server, invalid_finished_wire);
+    }
+    _test_case.test(ret, function_name, "construct a protected Server Finished with only verify_data corrupted");
+
+    if (errorcode_t::success == ret) {
+        size_t offset = 0;
+        while (offset < invalid_finished_wire.size()) {
+            size_t sent = 0;
+            ret = listener.send(&peer_transport, (const char*)invalid_finished_wire.data() + offset, invalid_finished_wire.size() - offset, &sent);
+            if ((errorcode_t::success != ret) || (0 == sent)) {
+                break;
+            }
+            offset += sent;
+        }
+        _test_case.assert((errorcode_t::success == ret) && (invalid_finished_wire.size() == offset), function_name,
+                          "send the complete corrupted Finished record over TCP");
+    }
+
+    if (errorcode_t::success == ret) {
+        ret = client.wait_for_secure_result(5000);
+        _test_case.test(ret, function_name, "wait for the production TLS client receive path to process the corrupted Finished");
+        if (errorcode_t::success == ret) {
+            const return_t secure_result = client.secure_result();
+            if (errorcode_t::verification_failure != secure_result) {
+                const std::string message =
+                    "expected verification_failure after Finished verify_data rejection; actual return code=" + std::to_string(static_cast<uint32>(secure_result));
+                _test_case.assert(false, function_name, message.c_str());
+                ret = secure_result;
+            }
+        }
+    }
+
+    binary_t alert_wire;
+    if (errorcode_t::success == ret) {
+        return_t ready_ret = wait_socket(peer_transport.fd, 3000, SOCK_WAIT_READABLE);
+        _test_case.test(ready_ret, function_name, "wait for the client protected fatal alert on the accepted TCP socket");
+        if (errorcode_t::success != ready_ret) {
+            ret = ready_ret;
+        }
+    }
+    if (errorcode_t::success == ret) {
+        byte_t header[5] = {};
+        size_t offset = 0;
+        while (offset < sizeof(header)) {
+            return_t ready_ret = wait_socket(peer_transport.fd, 3000, SOCK_WAIT_READABLE);
+            if (errorcode_t::success != ready_ret) {
+                ret = ready_ret;
+                break;
+            }
+            size_t received = 0;
+            return_t read_ret = listener.read(&peer_transport, 0, (char*)header + offset, sizeof(header) - offset, &received);
+            if (((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) || (0 == received)) {
+                ret = read_ret;
+                break;
+            }
+            ret = errorcode_t::success;
+            offset += received;
+        }
+        if ((errorcode_t::success == ret) && (sizeof(header) == offset)) {
+            const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | header[4];
+            alert_wire.resize(sizeof(header) + fragment_size);
+            memcpy(alert_wire.data(), header, sizeof(header));
+            offset = 0;
+            while (offset < fragment_size) {
+                return_t ready_ret = wait_socket(peer_transport.fd, 3000, SOCK_WAIT_READABLE);
+                if (errorcode_t::success != ready_ret) {
+                    ret = ready_ret;
+                    break;
+                }
+                size_t received = 0;
+                return_t read_ret = listener.read(&peer_transport, 0, (char*)alert_wire.data() + sizeof(header) + offset, fragment_size - offset, &received);
+                if (((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) || (0 == received)) {
+                    ret = read_ret;
+                    break;
+                }
+                ret = errorcode_t::success;
+                offset += received;
+            }
+            if ((errorcode_t::success != ret) || (fragment_size != offset)) {
+                alert_wire.clear();
+            }
+        }
+    }
+
+    if (errorcode_t::success == ret) {
+        _test_case.assert(false == alert_wire.empty(), function_name, "receive the client's fatal alert record over TCP");
+    }
+    if ((errorcode_t::success == ret) && (false == alert_wire.empty())) {
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == alert_wire[0], function_name,
+                          "send the TLS 1.3 alert using the protected application_data outer type");
+        tls_records alert_records;
+        ret = alert_records.read(&peer_session, from_client, alert_wire);
+        _test_case.test(ret, function_name, "authenticate and decode the protected client alert");
+        _test_case.assert(peer_session.is_terminal(), function_name, "make the peer terminal after receiving fatal decrypt_error");
+        _test_case.assert(1 == test_count_fatal_alert(peer_session, from_client, tls_alertdesc_t::decrypt_error), function_name,
+                          "deliver exactly one fatal decrypt_error to the peer");
+    }
+
+    if (errorcode_t::success == ret) {
+        _test_case.assert(client.get_session()->is_terminal(), function_name, "terminalize the client after Finished verification failure");
+        char plaintext[8] = {};
+        size_t plaintext_size = 0;
+        return_t read_ret = client.read(plaintext, sizeof(plaintext), &plaintext_size);
+        _test_case.assert(errorcode_t::disconnect == read_ret, function_name, "wake client application readers with disconnect after terminalization");
+    }
+
+    if (true == client_connected) {
+        client.close();
+    }
+    listener.close(listen_context);
+}
+
+static return_t test_configure_tls13_pha_socket_session(tls_session& session);
+
+static void test_tls13_pha_certificate_verify_failure_sends_protected_alert_loopback_tcp() {
+    // Scenario: the production network_server receives a protected TLS 1.3 PHA response.
+    // Action: corrupt only the CertificateVerify signature before protecting the client record.
+    // Expected: the server returns verification_failure, flushes protected decrypt_error,
+    // and retires the accepted network_session after the peer authenticates the alert.
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 invalid PHA CertificateVerify sends protected decrypt_error and retires the network session");
+
+    test_tls12_network_server_retirement_state state;
+    test_tls12_network_server_socket server_socket(&state);
+    network_server server;
+    network_multiplexer_context_t* server_context = nullptr;
+    naive_tcp_client_socket peer_transport;
+    peer_transport.set_wto(3000);
+
+    bool server_open = false;
+    bool peer_connected = false;
+    return_t ret = errorcode_t::success;
+
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_concurrent_event, 16);
+    conf.set(netserver_config_t::serverconf_concurrent_tls_accept, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_network, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_consume, 1);
+
+    do {
+        ret = server.open(&server_context, AF_INET, 0, &server_socket, &conf, test_tls12_network_server_retirement_callback, &state);
+        _test_case.test(ret, function_name, "open the real TLS network_server");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        server_open = true;
+
+        const uint16 listen_port = state.listen_port.load(std::memory_order_acquire);
+        _test_case.assert(0 != listen_port, function_name, "capture the ephemeral TLS listener port");
+        if (0 == listen_port) {
+            break;
+        }
+
+        ret = server.event_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the platform network event loop");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = peer_transport.connect("127.0.0.1", listen_port, 3);
+        _test_case.test(ret, function_name, "connect the raw TLS 1.3 PHA peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        peer_connected = true;
+
+        ret = state.connected.wait(3000);
+        _test_case.test(ret, function_name, "wait for TLS accept and network_session registration");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        auto transport = state.transport.load(std::memory_order_acquire);
+        auto server_session = state.session.load(std::memory_order_acquire);
+        _test_case.assert((nullptr != transport) && (nullptr != server_session), function_name, "capture the accepted TLS socket context and session");
+        if ((nullptr == transport) || (nullptr == server_session)) {
+            break;
+        }
+
+        server_session->set_hook_change_session_status([](tls_session*, uint32) -> return_t { return errorcode_t::success; });
+        ret = test_configure_tls13_pha_socket_session(*server_session);
+        _test_case.test(ret, function_name, "seed the accepted server's established TLS 1.3 PHA state");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        tls_session peer_session;
+        ret = test_configure_tls13_pha_socket_session(peer_session);
+        _test_case.test(ret, function_name, "configure matching peer TLS 1.3 application traffic keys");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const bool identity_ready = test_install_tls13_client_identity(peer_session);
+        _test_case.assert(identity_ready, function_name, "install a client certificate and private key for the PHA response");
+        if (false == identity_ready) {
+            ret = errorcode_t::internal_error;
+            break;
+        }
+
+        const binary_t request_context{0x70, 0x68, 0x61, 0x43, 0x56};
+        ret = server_socket.request_post_handshake_auth(transport, request_context, [](tls_handshake_certificate_request* request) -> return_t {
+            auto algorithms = new tls_extension_signature_algorithms(request);
+            algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+            request->get_extensions().add(algorithms);
+            return errorcode_t::success;
+        });
+        _test_case.test(ret, function_name, "send the protected PHA CertificateRequest through the production server socket API");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(server_session->has_pending_certificate_request_context(request_context), function_name,
+                          "register the PHA request context on the production server session");
+
+        auto read_exact = [&](byte_t* output, size_t length) -> return_t {
+            size_t offset = 0;
+            while (offset < length) {
+                size_t received = 0;
+                return_t read_ret = peer_transport.read((char*)output + offset, length - offset, &received);
+                if (((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) || (0 == received)) {
+                    return (errorcode_t::success == read_ret) ? return_t(errorcode_t::closed) : read_ret;
+                }
+                offset += received;
+            }
+            return errorcode_t::success;
+        };
+
+        byte_t request_header[5] = {};
+        ret = read_exact(request_header, sizeof(request_header));
+        _test_case.test(ret, function_name, "receive the protected PHA CertificateRequest record header");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const size_t request_fragment_size = (static_cast<size_t>(request_header[3]) << 8) | request_header[4];
+        binary_t request_wire(sizeof(request_header) + request_fragment_size);
+        memcpy(request_wire.data(), request_header, sizeof(request_header));
+        if (0 != request_fragment_size) {
+            ret = read_exact(request_wire.data() + sizeof(request_header), request_fragment_size);
+            _test_case.test(ret, function_name, "receive the complete protected PHA CertificateRequest");
+            if (errorcode_t::success != ret) {
+                break;
+            }
+        }
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == request_wire[0], function_name,
+                          "protect the PHA CertificateRequest as TLS 1.3 application_data");
+
+        tls_records request_records;
+        ret = request_records.read(&peer_session, from_server, request_wire);
+        _test_case.test(ret, function_name, "authenticate the PHA CertificateRequest and register its signature policy at the peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(peer_session.has_pending_certificate_request_context(request_context), function_name, "retain the correlated PHA request context at the peer");
+
+        peer_session.set_pha_certificate_response(request_context, true);
+        _test_case.assert(peer_session.is_pha_certificate_response_active(), function_name, "arm the peer's correlated PHA response state");
+
+        binary_t invalid_response_wire;
+        ret = test_write_tls13_corrupt_pha_response_record(peer_session, request_context, invalid_response_wire);
+        _test_case.test(ret, function_name, "compose Certificate and Finished around a CertificateVerify with one corrupted signature byte");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == invalid_response_wire[0], function_name,
+                          "protect the corrupted PHA response as a TLS 1.3 application_data record");
+
+        size_t sent_offset = 0;
+        while (sent_offset < invalid_response_wire.size()) {
+            size_t sent = 0;
+            ret = peer_transport.send((const char*)invalid_response_wire.data() + sent_offset, invalid_response_wire.size() - sent_offset, &sent);
+            if ((errorcode_t::success != ret) || (0 == sent)) {
+                break;
+            }
+            sent_offset += sent;
+        }
+        _test_case.assert((errorcode_t::success == ret) && (invalid_response_wire.size() == sent_offset), function_name,
+                          "send the complete corrupted PHA response over TCP");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = state.tls_read_completed.wait(5000);
+        _test_case.test(ret, function_name, "wait for the production TLS server receive path to reject CertificateVerify");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const return_t server_read_result = static_cast<return_t>(state.tls_read_result.load(std::memory_order_acquire));
+        if (errorcode_t::verification_failure != server_read_result) {
+            const std::string message = "expected verification_failure after PHA CertificateVerify signature rejection; actual return code=" +
+                                        std::to_string(static_cast<uint32>(server_read_result));
+            _test_case.assert(false, function_name, message.c_str());
+            ret = server_read_result;
+            break;
+        }
+
+        byte_t alert_header[5] = {};
+        ret = read_exact(alert_header, sizeof(alert_header));
+        _test_case.test(ret, function_name, "receive the protected fatal alert record header before peer EOF");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const size_t alert_fragment_size = (static_cast<size_t>(alert_header[3]) << 8) | alert_header[4];
+        binary_t alert_wire(sizeof(alert_header) + alert_fragment_size);
+        memcpy(alert_wire.data(), alert_header, sizeof(alert_header));
+        if (0 != alert_fragment_size) {
+            ret = read_exact(alert_wire.data() + sizeof(alert_header), alert_fragment_size);
+            _test_case.test(ret, function_name, "receive the complete protected fatal alert");
+            if (errorcode_t::success != ret) {
+                break;
+            }
+        }
+
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == alert_wire[0], function_name,
+                          "send fatal decrypt_error as protected TLS 1.3 application_data");
+        tls_records alert_records;
+        ret = alert_records.read(&peer_session, from_server, alert_wire);
+        _test_case.test(ret, function_name, "authenticate the server's protected fatal alert at the peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(peer_session.is_terminal(), function_name, "make the peer terminal after receiving fatal decrypt_error");
+        size_t fatal_alert_count = 0;
+        size_t decrypt_error_count = 0;
+        peer_session.get_alert(from_server, [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
+            if (tls_alertlevel_t::fatal == level) {
+                ++fatal_alert_count;
+                if (tls_alertdesc_t::decrypt_error == desc) {
+                    ++decrypt_error_count;
+                }
+            }
+        });
+        _test_case.assert(1 == fatal_alert_count, function_name, "deliver exactly one fatal alert to the peer");
+        _test_case.assert(1 == decrypt_error_count, function_name, "deliver exactly one fatal decrypt_error and no other fatal alert");
+        _test_case.assert(2 == peer_session.get_recordno(from_server), function_name, "consume the PHA request and fatal alert at consecutive server record numbers");
+
+        ret = state.disconnected.wait(5000);
+        _test_case.test(ret, function_name, "receive the network_server disconnect callback after the PHA signature failure");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        ret = state.accepted_context_closed.wait(5000);
+        _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
+
+        _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
+        _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
+        _test_case.assert(server_session->is_terminal(), function_name, "mark the server session terminal after alert flush");
+        _test_case.assert(false == server_session->is_pha_certificate_response_active(), function_name, "retire the active PHA response after alert flush");
+        _test_case.assert(server_session->get_pending_certificate_request_contexts().empty(), function_name, "retire pending PHA request contexts after alert flush");
+        _test_case.assert(0 == server_session->get_session_status(), function_name, "reset handshake status only after protected alert delivery");
+    } while (false);
+
+    if (true == peer_connected) {
+        peer_transport.close();
+    }
+    if (true == server_open) {
+        return_t close_ret = server.close(server_context);
+        _test_case.test(close_ret, function_name, "stop the TLS network_server and release event-loop resources");
+        server_context = nullptr;
+    }
+
+    auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
+    if (nullptr != retained_session) {
+        retained_session->release();
+    }
+}
+static void test_tls13_pha_finished_failure_sends_protected_alert_loopback_tcp() {
+    // Scenario: the production network_server receives a protected TLS 1.3 PHA response.
+    // Action: preserve a valid CertificateVerify and corrupt only PHA Finished verify_data.
+    // Expected: the server returns verification_failure, flushes protected decrypt_error,
+    // and retires the accepted network_session after the peer authenticates the alert.
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 invalid PHA Finished sends protected decrypt_error and retires the network session");
+
+    test_tls12_network_server_retirement_state state;
+    test_tls12_network_server_socket server_socket(&state);
+    network_server server;
+    network_multiplexer_context_t* server_context = nullptr;
+    naive_tcp_client_socket peer_transport;
+    peer_transport.set_wto(3000);
+
+    bool server_open = false;
+    bool peer_connected = false;
+    return_t ret = errorcode_t::success;
+
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_concurrent_event, 16);
+    conf.set(netserver_config_t::serverconf_concurrent_tls_accept, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_network, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_consume, 1);
+
+    do {
+        ret = server.open(&server_context, AF_INET, 0, &server_socket, &conf, test_tls12_network_server_retirement_callback, &state);
+        _test_case.test(ret, function_name, "open the real TLS network_server");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        server_open = true;
+
+        const uint16 listen_port = state.listen_port.load(std::memory_order_acquire);
+        _test_case.assert(0 != listen_port, function_name, "capture the ephemeral TLS listener port");
+        if (0 == listen_port) {
+            break;
+        }
+
+        ret = server.event_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the platform network event loop");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = peer_transport.connect("127.0.0.1", listen_port, 3);
+        _test_case.test(ret, function_name, "connect the raw TLS 1.3 PHA peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        peer_connected = true;
+
+        ret = state.connected.wait(3000);
+        _test_case.test(ret, function_name, "wait for TLS accept and network_session registration");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        auto transport = state.transport.load(std::memory_order_acquire);
+        auto server_session = state.session.load(std::memory_order_acquire);
+        _test_case.assert((nullptr != transport) && (nullptr != server_session), function_name, "capture the accepted TLS socket context and session");
+        if ((nullptr == transport) || (nullptr == server_session)) {
+            break;
+        }
+
+        server_session->set_hook_change_session_status([](tls_session*, uint32) -> return_t { return errorcode_t::success; });
+        ret = test_configure_tls13_pha_socket_session(*server_session);
+        _test_case.test(ret, function_name, "seed the accepted server's established TLS 1.3 PHA state");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        tls_session peer_session;
+        ret = test_configure_tls13_pha_socket_session(peer_session);
+        _test_case.test(ret, function_name, "configure matching peer TLS 1.3 application traffic keys");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const bool identity_ready = test_install_tls13_client_identity(peer_session);
+        _test_case.assert(identity_ready, function_name, "install a client certificate and private key for the PHA response");
+        if (false == identity_ready) {
+            ret = errorcode_t::internal_error;
+            break;
+        }
+
+        const binary_t request_context{0x70, 0x68, 0x61, 0x43, 0x56};
+        ret = server_socket.request_post_handshake_auth(transport, request_context, [](tls_handshake_certificate_request* request) -> return_t {
+            auto algorithms = new tls_extension_signature_algorithms(request);
+            algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+            request->get_extensions().add(algorithms);
+            return errorcode_t::success;
+        });
+        _test_case.test(ret, function_name, "send the protected PHA CertificateRequest through the production server socket API");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(server_session->has_pending_certificate_request_context(request_context), function_name,
+                          "register the PHA request context on the production server session");
+
+        auto read_exact = [&](byte_t* output, size_t length) -> return_t {
+            size_t offset = 0;
+            while (offset < length) {
+                size_t received = 0;
+                return_t read_ret = peer_transport.read((char*)output + offset, length - offset, &received);
+                if (((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) || (0 == received)) {
+                    return (errorcode_t::success == read_ret) ? return_t(errorcode_t::closed) : read_ret;
+                }
+                offset += received;
+            }
+            return errorcode_t::success;
+        };
+
+        byte_t request_header[5] = {};
+        ret = read_exact(request_header, sizeof(request_header));
+        _test_case.test(ret, function_name, "receive the protected PHA CertificateRequest record header");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const size_t request_fragment_size = (static_cast<size_t>(request_header[3]) << 8) | request_header[4];
+        binary_t request_wire(sizeof(request_header) + request_fragment_size);
+        memcpy(request_wire.data(), request_header, sizeof(request_header));
+        if (0 != request_fragment_size) {
+            ret = read_exact(request_wire.data() + sizeof(request_header), request_fragment_size);
+            _test_case.test(ret, function_name, "receive the complete protected PHA CertificateRequest");
+            if (errorcode_t::success != ret) {
+                break;
+            }
+        }
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == request_wire[0], function_name,
+                          "protect the PHA CertificateRequest as TLS 1.3 application_data");
+
+        tls_records request_records;
+        ret = request_records.read(&peer_session, from_server, request_wire);
+        _test_case.test(ret, function_name, "authenticate the PHA CertificateRequest and register its signature policy at the peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(peer_session.has_pending_certificate_request_context(request_context), function_name, "retain the correlated PHA request context at the peer");
+
+        peer_session.set_pha_certificate_response(request_context, true);
+        _test_case.assert(peer_session.is_pha_certificate_response_active(), function_name, "arm the peer's correlated PHA response state");
+
+        binary_t invalid_response_wire;
+        ret = test_write_tls13_corrupt_pha_finished_response_record(peer_session, request_context, invalid_response_wire);
+        _test_case.test(ret, function_name, "compose Certificate and a valid CertificateVerify before Finished with one corrupted verify_data byte");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == invalid_response_wire[0], function_name,
+                          "protect the corrupted PHA response as a TLS 1.3 application_data record");
+
+        size_t sent_offset = 0;
+        while (sent_offset < invalid_response_wire.size()) {
+            size_t sent = 0;
+            ret = peer_transport.send((const char*)invalid_response_wire.data() + sent_offset, invalid_response_wire.size() - sent_offset, &sent);
+            if ((errorcode_t::success != ret) || (0 == sent)) {
+                break;
+            }
+            sent_offset += sent;
+        }
+        _test_case.assert((errorcode_t::success == ret) && (invalid_response_wire.size() == sent_offset), function_name,
+                          "send the complete corrupted PHA response over TCP");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = state.tls_read_completed.wait(5000);
+        _test_case.test(ret, function_name, "wait for the production TLS server receive path to reject PHA Finished verify_data");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const return_t server_read_result = static_cast<return_t>(state.tls_read_result.load(std::memory_order_acquire));
+        if (errorcode_t::verification_failure != server_read_result) {
+            const std::string message =
+                "expected verification_failure after PHA Finished verify_data rejection; actual return code=" + std::to_string(static_cast<uint32>(server_read_result));
+            _test_case.assert(false, function_name, message.c_str());
+            ret = server_read_result;
+            break;
+        }
+
+        byte_t alert_header[5] = {};
+        ret = read_exact(alert_header, sizeof(alert_header));
+        _test_case.test(ret, function_name, "receive the protected fatal alert record header before peer EOF");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        const size_t alert_fragment_size = (static_cast<size_t>(alert_header[3]) << 8) | alert_header[4];
+        binary_t alert_wire(sizeof(alert_header) + alert_fragment_size);
+        memcpy(alert_wire.data(), alert_header, sizeof(alert_header));
+        if (0 != alert_fragment_size) {
+            ret = read_exact(alert_wire.data() + sizeof(alert_header), alert_fragment_size);
+            _test_case.test(ret, function_name, "receive the complete protected fatal alert");
+            if (errorcode_t::success != ret) {
+                break;
+            }
+        }
+
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == alert_wire[0], function_name,
+                          "send fatal decrypt_error as protected TLS 1.3 application_data");
+        tls_records alert_records;
+        ret = alert_records.read(&peer_session, from_server, alert_wire);
+        _test_case.test(ret, function_name, "authenticate the server's protected fatal alert at the peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _test_case.assert(peer_session.is_terminal(), function_name, "make the peer terminal after receiving fatal decrypt_error");
+        size_t fatal_alert_count = 0;
+        size_t decrypt_error_count = 0;
+        peer_session.get_alert(from_server, [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
+            if (tls_alertlevel_t::fatal == level) {
+                ++fatal_alert_count;
+                if (tls_alertdesc_t::decrypt_error == desc) {
+                    ++decrypt_error_count;
+                }
+            }
+        });
+        _test_case.assert(1 == fatal_alert_count, function_name, "deliver exactly one fatal alert to the peer");
+        _test_case.assert(1 == decrypt_error_count, function_name, "deliver exactly one fatal decrypt_error and no other fatal alert");
+        _test_case.assert(2 == peer_session.get_recordno(from_server), function_name, "consume the PHA request and fatal alert at consecutive server record numbers");
+
+        ret = state.disconnected.wait(5000);
+        _test_case.test(ret, function_name, "receive the network_server disconnect callback after the PHA Finished failure");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        ret = state.accepted_context_closed.wait(5000);
+        _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
+
+        _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
+        _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
+        _test_case.assert(server_session->is_terminal(), function_name, "mark the server session terminal after alert flush");
+        _test_case.assert(false == server_session->is_pha_certificate_response_active(), function_name, "retire the active PHA response after alert flush");
+        _test_case.assert(server_session->get_pending_certificate_request_contexts().empty(), function_name, "retire pending PHA request contexts after alert flush");
+        _test_case.assert(0 == server_session->get_session_status(), function_name, "reset handshake status only after protected alert delivery");
+    } while (false);
+
+    if (true == peer_connected) {
+        peer_transport.close();
+    }
+    if (true == server_open) {
+        return_t close_ret = server.close(server_context);
+        _test_case.test(close_ret, function_name, "stop the TLS network_server and release event-loop resources");
+        server_context = nullptr;
+    }
+
+    auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
+    if (nullptr != retained_session) {
+        retained_session->release();
+    }
+}
+
+static void test_tls13_server_finished_failure_retires_network_session_loopback_tcp() {
+    // Scenario: the platform network event loop owns an established TLS 1.3 server session.
+    // Action: receive a protected Client Finished with invalid verify_data, send the fatal alert,
+    // and let the normal read-error path retire the accepted network_session.
+    // Expected: the peer receives protected decrypt_error, one disconnect is dispatched,
+    // and the accepted socket_context_t is closed exactly once.
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 invalid Client Finished sends decrypt_error and retires the network session");
+
+    test_tls12_network_server_retirement_state state;
+    test_tls12_network_server_socket server_socket(&state);
+    network_server server;
+    network_multiplexer_context_t* server_context = nullptr;
+    naive_tcp_client_socket peer_transport;
+    peer_transport.set_wto(3000);
+
+    bool server_open = false;
+    bool peer_connected = false;
+    return_t ret = errorcode_t::success;
+
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_concurrent_event, 16);
+    conf.set(netserver_config_t::serverconf_concurrent_tls_accept, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_network, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_consume, 1);
+
+    do {
+        ret = server.open(&server_context, AF_INET, 0, &server_socket, &conf, test_tls12_network_server_retirement_callback, &state);
+        _test_case.test(ret, function_name, "open the real TLS network_server");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        server_open = true;
+
+        const uint16 listen_port = state.listen_port.load(std::memory_order_acquire);
+        _test_case.assert(0 != listen_port, function_name, "capture the ephemeral TLS listener port");
+        if (0 == listen_port) {
+            break;
+        }
+
+        ret = server.event_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the platform network event loop");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = peer_transport.connect("127.0.0.1", listen_port, 3);
+        _test_case.test(ret, function_name, "connect the raw TLS 1.3 peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        peer_connected = true;
+
+        ret = state.connected.wait(3000);
+        _test_case.test(ret, function_name, "wait for TLS accept and network_session registration");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        auto transport = state.transport.load(std::memory_order_acquire);
+        auto server_session = state.session.load(std::memory_order_acquire);
+        _test_case.assert((nullptr != transport) && (nullptr != server_session), function_name, "capture the accepted TLS socket context and session");
+        if ((nullptr == transport) || (nullptr == server_session)) {
+            break;
+        }
+
+        server_session->set_hook_change_session_status([](tls_session*, uint32) -> return_t { return errorcode_t::success; });
+        ret = test_configure_tls13_live_finished_session(*server_session);
+        _test_case.test(ret, function_name, "seed the accepted server's TLS 1.3 handshake-protection state");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        tls_session peer_session;
+        ret = test_configure_tls13_live_finished_session(peer_session);
+        _test_case.test(ret, function_name, "configure the peer's matching TLS 1.3 traffic keys");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        binary_t server_finished_wire;
+        ret = test_write_tls13_finished_record(*server_session, from_server, server_finished_wire);
+        _test_case.test(ret, function_name, "construct the protected Server Finished and activate the server application epoch");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        size_t sent_offset = 0;
+        while (sent_offset < server_finished_wire.size()) {
+            size_t sent = 0;
+            ret = server_socket.naive_tcp_server_socket::send(transport, (const char*)server_finished_wire.data() + sent_offset,
+                                                              server_finished_wire.size() - sent_offset, &sent);
+            if ((errorcode_t::success != ret) || (0 == sent)) {
+                break;
+            }
+            sent_offset += sent;
+        }
+        _test_case.assert((errorcode_t::success == ret) && (server_finished_wire.size() == sent_offset), function_name,
+                          "send the protected Server Finished through the accepted TCP socket");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        binary_t received_server_finished(server_finished_wire.size());
+        size_t received_offset = 0;
+        while (received_offset < received_server_finished.size()) {
+            size_t received = 0;
+            return_t read_ret =
+                peer_transport.read((char*)received_server_finished.data() + received_offset, received_server_finished.size() - received_offset, &received);
+            if (((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) || (0 == received)) {
+                ret = read_ret;
+                break;
+            }
+            received_offset += received;
+        }
+        _test_case.assert((errorcode_t::success == ret) && (received_server_finished == server_finished_wire), function_name,
+                          "receive the exact protected Server Finished bytes at the peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        tls_records server_finished_records;
+        ret = server_finished_records.read(&peer_session, from_server, received_server_finished);
+        _test_case.test(ret, function_name, "authenticate Server Finished and activate matching peer application keys");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        binary_t invalid_client_finished_wire;
+        ret = test_write_tls13_corrupt_finished_record(peer_session, from_client, invalid_client_finished_wire);
+        _test_case.test(ret, function_name, "construct a protected Client Finished with invalid verify_data");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        sent_offset = 0;
+        while (sent_offset < invalid_client_finished_wire.size()) {
+            size_t sent = 0;
+            ret = peer_transport.send((const char*)invalid_client_finished_wire.data() + sent_offset, invalid_client_finished_wire.size() - sent_offset, &sent);
+            if ((errorcode_t::success != ret) || (0 == sent)) {
+                break;
+            }
+            sent_offset += sent;
+        }
+        _test_case.assert((errorcode_t::success == ret) && (invalid_client_finished_wire.size() == sent_offset), function_name,
+                          "send the corrupted Client Finished over TCP");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = state.tls_read_completed.wait(5000);
+        _test_case.test(ret, function_name, "wait for the production TLS server read path to process the corrupted Client Finished");
+        if (errorcode_t::success == ret) {
+            return_t server_read_result = static_cast<return_t>(state.tls_read_result.load(std::memory_order_acquire));
+            if (errorcode_t::verification_failure != server_read_result) {
+                const std::string message =
+                    "expected verification_failure after Finished verify_data rejection; actual return code=" + std::to_string(static_cast<uint32>(server_read_result));
+                _test_case.assert(false, function_name, message.c_str());
+                ret = server_read_result;
+                break;
+            }
+        }
+
+        byte_t header[5] = {};
+        size_t header_offset = 0;
+        while (header_offset < sizeof(header)) {
+            size_t received = 0;
+            return_t read_ret = peer_transport.read((char*)header + header_offset, sizeof(header) - header_offset, &received);
+            if (((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) || (0 == received)) {
+                ret = read_ret;
+                break;
+            }
+            header_offset += received;
+        }
+        binary_t alert_wire;
+        if (sizeof(header) == header_offset) {
+            const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | header[4];
+            alert_wire.resize(sizeof(header) + fragment_size);
+            memcpy(alert_wire.data(), header, sizeof(header));
+            size_t fragment_offset = 0;
+            while (fragment_offset < fragment_size) {
+                size_t received = 0;
+                return_t read_ret = peer_transport.read((char*)alert_wire.data() + sizeof(header) + fragment_offset, fragment_size - fragment_offset, &received);
+                if (((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) || (0 == received)) {
+                    alert_wire.clear();
+                    break;
+                }
+                fragment_offset += received;
+            }
+            if (fragment_size != fragment_offset) {
+                alert_wire.clear();
+            }
+        }
+
+        _test_case.assert(false == alert_wire.empty(), function_name, "receive the protected fatal alert before peer EOF");
+        if (false == alert_wire.empty()) {
+            _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == alert_wire[0], function_name,
+                              "use the TLS 1.3 protected application_data outer type");
+            tls_records alert_records;
+            return_t alert_ret = alert_records.read(&peer_session, from_server, alert_wire);
+            _test_case.test(alert_ret, function_name, "authenticate the server's protected fatal alert");
+            _test_case.assert(peer_session.is_terminal(), function_name, "make the peer terminal after fatal decrypt_error");
+            _test_case.assert(1 == test_count_fatal_alert(peer_session, from_server, tls_alertdesc_t::decrypt_error), function_name,
+                              "deliver exactly one fatal decrypt_error to the peer");
+        }
+
+        ret = state.disconnected.wait(5000);
+        _test_case.test(ret, function_name, "receive the network_server disconnect callback after the fatal Finished error");
+        ret = state.accepted_context_closed.wait(5000);
+        _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
+
+        _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
+        _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
+        _test_case.assert(server_session->is_terminal(), function_name, "mark the server TLS session terminal before network retirement");
+    } while (false);
+
+    if (true == peer_connected) {
+        peer_transport.close();
+    }
+    if (true == server_open) {
+        return_t close_ret = server.close(server_context);
+        _test_case.test(close_ret, function_name, "stop the TLS network_server and release event-loop resources");
+        server_context = nullptr;
+    }
+
+    auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
+    if (nullptr != retained_session) {
+        retained_session->release();
+    }
+}
 
 static void test_tls12_socket_hello_request_loopback_tcp() {
     // Scenario: a client and peer have an established, securely renegotiable
@@ -610,12 +1682,12 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
     socket_t accepted_socket = INVALID_SOCKET;
     test_live_tls12_client_socket client;
     client.set_wto(5000);
+    bool client_connected = false;
 
     std::thread reader;
     std::thread server_sender;
     tls_session* server_session = nullptr;
     tls_session* client_session = nullptr;
-    bool client_connected = false;
     return_t client_send_ret = errorcode_t::internal_error;
     return_t server_send_ret = errorcode_t::internal_error;
     return_t reader_ret = errorcode_t::success;
@@ -2597,7 +3669,1316 @@ static void test_tls12_server_send_retires_through_network_event_loop_loopback_t
     }
 }
 
+static bool test_install_tls13_server_identity(tls_session& session) {
+    EVP_PKEY_CTX_ptr keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+    EVP_PKEY* generated_pkey = nullptr;
+    const bool key_generated = (nullptr != keygen.get()) && (1 == EVP_PKEY_keygen_init(keygen.get())) && (1 == EVP_PKEY_CTX_set_rsa_keygen_bits(keygen.get(), 2048)) &&
+                               (1 == EVP_PKEY_keygen(keygen.get(), &generated_pkey));
+    EVP_PKEY_ptr pkey(generated_pkey);
+    if (false == key_generated) {
+        return false;
+    }
+
+    X509_ptr certificate(X509_new());
+    bool certificate_created = (nullptr != certificate.get()) && (1 == X509_set_version(certificate.get(), 2)) &&
+                               (1 == ASN1_INTEGER_set(X509_get_serialNumber(certificate.get()), 2)) &&
+                               (nullptr != X509_gmtime_adj(X509_get_notBefore(certificate.get()), 0)) &&
+                               (nullptr != X509_gmtime_adj(X509_get_notAfter(certificate.get()), 3600)) && (1 == X509_set_pubkey(certificate.get(), pkey.get()));
+    X509_NAME* subject = certificate_created ? const_cast<X509_NAME*>(X509_get_subject_name(certificate.get())) : nullptr;
+    certificate_created = certificate_created && (nullptr != subject) &&
+                          (1 == X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("TLS Ticket Server"), -1, -1, 0)) &&
+                          (1 == X509_set_subject_name(certificate.get(), subject)) && (1 == X509_set_issuer_name(certificate.get(), subject)) &&
+                          (1 < X509_sign(certificate.get(), pkey.get(), EVP_sha256()));
+    if (false == certificate_created) {
+        return false;
+    }
+
+    auto& keys = session.get_tls_protection().get_key();
+    hotplace::crypto::crypto_key_object private_key(pkey.get(), hotplace::crypto::keydesc(KID_TLS_SERVER_CERTIFICATE_PRIVATE));
+    hotplace::crypto::crypto_key_object public_certificate(pkey.get(), certificate.get(), hotplace::crypto::keydesc(KID_TLS_SERVER_CERTIFICATE_PUBLIC));
+    pkey.reset();
+    certificate.reset();
+
+    return_t ret = keys.add(std::move(private_key), true);
+    if (errorcode_t::success != ret) {
+        return false;
+    }
+    ret = keys.add(std::move(public_certificate), true);
+    return errorcode_t::success == ret;
+}
+
+class test_tls13_ticket_client_socket : public trial_tls_client_socket {
+   public:
+    test_tls13_ticket_client_socket() : trial_tls_client_socket(tls1_3) {}
+    explicit test_tls13_ticket_client_socket(const tls_session& resumption_source) : trial_tls_client_socket(resumption_source, tls1_3) {}
+
+    return_t wait_for_ticket(unsigned wto = 3000) { return _ticket_received.wait(wto); }
+    return_t wait_for_pha_request(unsigned wto = 3000) { return _pha_request_received.wait(wto); }
+    return_t wait_for_fatal_alert(unsigned wto = 3000) { return _fatal_alert_received.wait(wto); }
+
+   protected:
+    virtual return_t do_secure() override {
+        return_t ret = secure_client_socket::do_secure();
+        if (errorcode_t::success == ret) {
+            if (false == get_session()->get_resumption_tickets().empty()) {
+                _ticket_received.signal();
+            }
+            if (false == get_session()->get_pending_certificate_request_contexts().empty()) {
+                _pha_request_received.signal();
+            }
+        }
+        if (get_session()->has_alert(from_server, tls_alertlevel_t::fatal)) {
+            _fatal_alert_received.signal();
+        }
+        return ret;
+    }
+
+   private:
+    semaphore _ticket_received;
+    semaphore _pha_request_received;
+    semaphore _fatal_alert_received;
+};
+
+// static void test_return_t_assignment_hook(const return_t* target, uint32 previous, uint32 assigned) { int debug_here = 1; }
+
+static void test_tls13_post_handshake_auth_clienthello_version_gate() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("post_handshake_auth ClientHello extension is limited to TLS 1.3");
+
+    auto verify_case = [&](tls_version_t minver, tls_version_t maxver, bool expected_offer, const char* description) {
+        tls_session client;
+        client.get_keyvalue().set(session_conf_enable_post_handshake_auth, 1);
+
+        tls_handshake* client_hello = nullptr;
+        return_t ret = tls_composer::construct_client_hello(
+            &client_hello, &client, [](tls_handshake*, tls_direction_t) -> return_t { return errorcode_t::success; }, minver, maxver);
+        _test_case.test(ret, function_name, description);
+        _test_case.assert(nullptr != client_hello, function_name, "construct a ClientHello for the version-gate case");
+        if ((errorcode_t::success == ret) && (nullptr != client_hello)) {
+            const bool offered = (nullptr != client_hello->get_extensions().get(tls_extension_type_t::post_handshake_auth));
+            _test_case.assert(expected_offer == offered, function_name, description);
+
+            tls_record_handshake record(&client);
+            record << client_hello;
+            binary_t wire;
+            ret = record.write(from_client, wire);
+            _test_case.test(ret, function_name, "serialize the version-gated ClientHello");
+        }
+    };
+
+    verify_case(tls1_2, tls1_2, false, "omit post_handshake_auth from a TLS 1.2-only ClientHello");
+    verify_case(tls1_3, tls1_3, true, "include post_handshake_auth in a TLS 1.3 ClientHello when enabled");
+}
+
+static void test_tls13_full_handshake_new_session_ticket_over_loopback_tcp() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 NewSessionTicket is resumed on a new loopback TCP connection");
+
+    std::vector<return_t> watched;
+    watched.push_back(errorcode_t::closed);
+    watched.push_back(errorcode_t::handshake_failure);
+    // set_return_t_assignment_hook(watched, test_return_t_assignment_hook);
+
+    naive_tcp_server_socket listener;
+    socket_context_t* listen_context = nullptr;
+    trial_tls_server_socket server_socket(tls1_3, tls1_3);
+    socket_context_t* server_context = nullptr;
+    test_tls13_ticket_client_socket client;
+    client.set_wto(5000);
+    bool listener_open = false;
+    bool server_context_open = false;
+    std::atomic<uint32> client_connect_result(static_cast<uint32>(errorcode_t::unexpected));
+    std::atomic<bool> client_connect_done(false);
+
+    return_t server_ret = listener.open(&listen_context, AF_INET, 0);
+    _test_case.test(server_ret, function_name, "open an ephemeral loopback TCP listener");
+    if ((errorcode_t::success != server_ret) || (nullptr == listen_context)) {
+        return;
+    }
+    listener_open = true;
+
+    sockaddr_in listen_address = {};
+    socklen_t listen_address_size = sizeof(listen_address);
+    int name_ret = getsockname(listen_context->fd, (sockaddr*)&listen_address, &listen_address_size);
+    _test_case.assert(0 == name_ret, function_name, "retrieve the ephemeral listener port");
+    if (0 != name_ret) {
+        listener.close(listen_context);
+        return;
+    }
+
+    const uint16 port = ntohs(listen_address.sin_port);
+    std::thread client_connect_thread([&]() {
+        return_t client_ret = client.connect("127.0.0.1", port, 5);
+        client_connect_result.store(static_cast<uint32>(client_ret), std::memory_order_release);
+        client_connect_done.store(true, std::memory_order_release);
+    });
+
+    socket_t accepted_socket = INVALID_SOCKET;
+    sockaddr_storage_t accepted_address = {};
+    socklen_t accepted_address_size = sizeof(accepted_address);
+    server_ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    _test_case.test(server_ret, function_name, "accept the real TLS client TCP connection");
+    if (errorcode_t::success == server_ret) {
+        server_ret = server_socket.tls_accept(&server_context, accepted_socket);
+        _test_case.test(server_ret, function_name, "create the production TLS server socket context");
+        server_context_open = (errorcode_t::success == server_ret) && (nullptr != server_context);
+        if ((errorcode_t::success != server_ret) || (nullptr == server_context)) {
+            close_socket(accepted_socket, true, 0);
+        }
+    }
+
+    if (server_context_open) {
+        auto server_session = server_context->handle.session;
+        const bool identity_ready = test_install_tls13_server_identity(*server_session);
+        _test_case.assert(identity_ready, function_name, "install an ephemeral server certificate and private key");
+        if (false == identity_ready) {
+            server_ret = errorcode_t::internal_error;
+        }
+    }
+
+    // Drive the production server socket's receive/parser path while the
+    // client socket performs its real ClientHello/ServerHello/Finished exchange.
+    while ((errorcode_t::success == server_ret) && (true == server_context_open)) {
+        auto server_session = server_context->handle.session;
+        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+        const uint32 current_status = server_session->get_session_status();
+        if (finished_status == (current_status & finished_status)) {
+            break;
+        }
+        if (true == client_connect_done.load(std::memory_order_acquire)) {
+            const return_t client_ret = static_cast<return_t>(client_connect_result.load(std::memory_order_acquire));
+            if (errorcode_t::success != client_ret) {
+                // The client result is reported after joining its thread below;
+                // do not relabel it as a server-side receive/parser failure.
+                break;
+            }
+        }
+
+        server_ret = wait_socket(server_context->fd, 5000, SOCK_WAIT_READABLE);
+        if (errorcode_t::success != server_ret) {
+            break;
+        }
+
+        byte_t buffer[16384] = {};
+        size_t received = 0;
+        server_ret = listener.read(server_context, 0, (char*)buffer, sizeof(buffer), &received);
+        if ((errorcode_t::success != server_ret) && (errorcode_t::more_data != server_ret)) {
+            break;
+        }
+        if (0 == received) {
+            server_ret = errorcode_t::closed;
+            break;
+        }
+
+        size_t available = received;
+        server_ret = server_socket.read(server_context, read_bio_write, (char*)buffer, received, &available);
+    }
+
+    client_connect_thread.join();
+    const return_t client_ret = static_cast<return_t>(client_connect_result.load(std::memory_order_acquire));
+
+    // Keep the two endpoint outcomes independent: a failure observed by one
+    // endpoint must not overwrite or hide the result reported by the other.
+    _test_case.test(server_ret, function_name, "drive the server-side TLS handshake from the received TCP records");
+    _test_case.test(client_ret, function_name, "complete the real TLS 1.3 client handshake over TCP");
+
+    // Continue with ticket issuance only after both sides completed the handshake.
+    return_t ret = (errorcode_t::success == server_ret) ? client_ret : server_ret;
+
+    if ((errorcode_t::success == ret) && server_context_open) {
+        auto server_session = server_context->handle.session;
+        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+        _test_case.assert(finished_status == (server_session->get_session_status() & finished_status), function_name,
+                          "authenticate both Finished messages on the server");
+        _test_case.assert(tls_flow_t::one_rtt == server_session->get_tls_protection().get_flow(), function_name, "complete the initial full handshake in one-RTT");
+        _test_case.assert(false == server_session->get_tls_protection().get_secrets().get(tls_secret_t::res_master).empty(), function_name,
+                          "derive the resumption master secret during the initial handshake");
+
+        ret = server_socket.issue_new_session_ticket(server_context);
+        _test_case.test(ret, function_name, "issue a protected NewSessionTicket through the production server socket API");
+    }
+
+    if (errorcode_t::success == ret) {
+        ret = client.wait_for_ticket(5000);
+        _test_case.test(ret, function_name, "receive and cache the server-issued NewSessionTicket on the client socket");
+    }
+
+    if ((errorcode_t::success == ret) && server_context_open) {
+        auto server_tickets = server_context->handle.session->get_resumption_tickets();
+        auto client_tickets = client.get_session()->get_resumption_tickets();
+        _test_case.assert(1 == server_tickets.size(), function_name, "retain one independently addressable ticket on the server");
+        _test_case.assert(1 == client_tickets.size(), function_name, "cache the received ticket on the client");
+        if ((1 == server_tickets.size()) && (1 == client_tickets.size())) {
+            _test_case.assert(server_tickets[0].identity == client_tickets[0].identity, function_name, "associate the same opaque ticket identity on both endpoints");
+            _test_case.assert(server_tickets[0].nonce == client_tickets[0].nonce, function_name, "retain the same ticket nonce on both endpoints");
+            _test_case.assert(server_tickets[0].psk == client_tickets[0].psk, function_name, "derive the same RFC 8446 resumption PSK on both endpoints");
+            _test_case.assert(server_tickets[0].psk.size() == 32, function_name, "derive a SHA-256-sized ticket PSK for TLS_AES_128_GCM_SHA256");
+        }
+    }
+
+    // Start a fresh TCP connection from the client's cached ticket. The
+    // server socket must make the ticket available to this new TLS session.
+    if (errorcode_t::success == ret) {
+        test_tls13_ticket_client_socket resumed_client(*client.get_session());
+        auto resumed_client_session = resumed_client.get_session();
+        auto resumed_client_tickets = resumed_client_session->get_resumption_tickets();
+        _test_case.assert(1 == resumed_client_tickets.size(), function_name, "copy the cached ticket into the fresh client session");
+        if ((1 == resumed_client_tickets.size()) && (1 == client.get_session()->get_resumption_tickets().size())) {
+            _test_case.assert(resumed_client_tickets[0].identity == client.get_session()->get_resumption_tickets()[0].identity, function_name,
+                              "preserve the exact cached ticket identity in the fresh client session");
+        }
+        resumed_client.set_wto(5000);
+        resumed_client_session->get_keyvalue().set(session_conf_enable_post_handshake_auth, 1);
+        std::atomic<uint32> resumed_client_connect_result(static_cast<uint32>(errorcode_t::unexpected));
+        std::atomic<bool> resumed_client_connect_done(false);
+        std::thread resumed_client_connect_thread([&]() {
+            return_t resumed_ret = resumed_client.connect("127.0.0.1", port, 5);
+            resumed_client_connect_result.store(static_cast<uint32>(resumed_ret), std::memory_order_release);
+            resumed_client_connect_done.store(true, std::memory_order_release);
+        });
+
+        socket_t resumed_accepted_socket = INVALID_SOCKET;
+        sockaddr_storage_t resumed_accepted_address = {};
+        socklen_t resumed_accepted_address_size = sizeof(resumed_accepted_address);
+        return_t resumed_server_ret = listener.accept(&resumed_accepted_socket, listen_context->fd, (sockaddr*)&resumed_accepted_address, &resumed_accepted_address_size);
+        _test_case.test(resumed_server_ret, function_name, "accept a second TCP connection for ticket resumption");
+
+        socket_context_t* resumed_server_context = nullptr;
+        bool resumed_server_context_open = false;
+        if (errorcode_t::success == resumed_server_ret) {
+            resumed_server_ret = server_socket.tls_accept(&resumed_server_context, resumed_accepted_socket);
+            _test_case.test(resumed_server_ret, function_name, "create a fresh server TLS session for ticket resumption");
+            resumed_server_context_open = (errorcode_t::success == resumed_server_ret) && (nullptr != resumed_server_context);
+            if (false == resumed_server_context_open) {
+                close_socket(resumed_accepted_socket, true, 0);
+            }
+        }
+
+        if (resumed_server_context_open) {
+            auto resumed_server_session = resumed_server_context->handle.session;
+            auto server_tickets = resumed_server_session->get_resumption_tickets();
+            _test_case.assert(1 == server_tickets.size(), function_name, "load the listener's issued TLS 1.3 ticket into the new server session");
+            if ((1 == server_tickets.size()) && (1 == client.get_session()->get_resumption_tickets().size())) {
+                _test_case.assert(server_tickets[0].identity == client.get_session()->get_resumption_tickets()[0].identity, function_name,
+                                  "make the same ticket identity available to the resumed server connection");
+            }
+        }
+
+        while ((errorcode_t::success == resumed_server_ret) && resumed_server_context_open) {
+            auto resumed_server_session = resumed_server_context->handle.session;
+            const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+            const uint32 current_status = resumed_server_session->get_session_status();
+            if (finished_status == (current_status & finished_status)) {
+                break;
+            }
+            if (true == resumed_client_connect_done.load(std::memory_order_acquire)) {
+                const return_t resumed_client_ret = static_cast<return_t>(resumed_client_connect_result.load(std::memory_order_acquire));
+                if (errorcode_t::success != resumed_client_ret) {
+                    break;
+                }
+            }
+
+            resumed_server_ret = wait_socket(resumed_server_context->fd, 5000, SOCK_WAIT_READABLE);
+            if (errorcode_t::success != resumed_server_ret) {
+                break;
+            }
+
+            byte_t resumed_buffer[16384] = {};
+            size_t resumed_received = 0;
+            resumed_server_ret = listener.read(resumed_server_context, 0, (char*)resumed_buffer, sizeof(resumed_buffer), &resumed_received);
+            if ((errorcode_t::success != resumed_server_ret) && (errorcode_t::more_data != resumed_server_ret)) {
+                break;
+            }
+            if (0 == resumed_received) {
+                resumed_server_ret = errorcode_t::closed;
+                break;
+            }
+
+            size_t resumed_available = resumed_received;
+            resumed_server_ret = server_socket.read(resumed_server_context, read_bio_write, (char*)resumed_buffer, resumed_received, &resumed_available);
+        }
+
+        resumed_client_connect_thread.join();
+        const return_t resumed_client_ret = static_cast<return_t>(resumed_client_connect_result.load(std::memory_order_acquire));
+        _test_case.test(resumed_server_ret, function_name, "complete the server side of a new-connection PSK resumption handshake");
+        _test_case.test(resumed_client_ret, function_name, "complete the client side of a new-connection PSK resumption handshake");
+
+        if ((errorcode_t::success == resumed_server_ret) && (errorcode_t::success == resumed_client_ret) && resumed_server_context_open) {
+            auto resumed_server_session = resumed_server_context->handle.session;
+            auto resumed_client_session = resumed_client.get_session();
+            // ServerHello processing consumes and clears the transient offered-ticket list.
+            // The selected identity and provenance assertions below verify that the
+            // ClientHello offer was accepted as this locally cached ticket.
+            _test_case.assert(tls_flow_t::one_rtt == resumed_server_session->get_tls_protection().get_flow(), function_name,
+                              "complete the resumed server handshake in one-RTT");
+            _test_case.assert(tls_flow_t::one_rtt == resumed_client_session->get_tls_protection().get_flow(), function_name,
+                              "complete the resumed client handshake in one-RTT");
+            _test_case.assert(0 == resumed_server_session->get_keyvalue().get(session_server_psk_selected_identity), function_name,
+                              "select the offered ticket identity on the server");
+            _test_case.assert(0 == resumed_client_session->get_keyvalue().get(session_server_psk_selected_identity), function_name,
+                              "accept the selected ticket identity on the client");
+            _test_case.assert(1 == resumed_server_session->get_keyvalue().get(session_server_psk_is_resumption), function_name,
+                              "record ticket-backed PSK provenance on the server");
+            _test_case.assert(1 == resumed_client_session->get_keyvalue().get(session_server_psk_is_resumption), function_name,
+                              "record ticket-backed PSK provenance on the client");
+            _test_case.assert(0 == resumed_client_session->get_session_info(from_server).get_keyvalue().get(session_early_data_offered), function_name,
+                              "resume the ticket without offering early application data");
+            _test_case.assert(0 == resumed_server_session->get_session_info(from_server).get_keyvalue().get(session_early_data_offered), function_name,
+                              "parse the resumed ClientHello without an early_data offer");
+            _test_case.assert(0 == resumed_client_session->get_session_info(from_server).get_keyvalue().get(session_early_data_accepted), function_name,
+                              "record that the server did not accept early data");
+            _test_case.assert(0 == resumed_server_session->get_session_info(from_server).get_keyvalue().get(session_early_data_accepted), function_name,
+                              "do not mark early data accepted on the server");
+            _test_case.assert(0 == (resumed_server_session->get_session_status() & session_status_server_cert), function_name,
+                              "omit server Certificate authentication from the resumed handshake");
+            _test_case.assert(0 == (resumed_client_session->get_session_status() & session_status_server_cert_verified), function_name,
+                              "do not require server certificate verification for the resumed handshake");
+            _test_case.assert(1 == resumed_server_session->get_keyvalue().get(session_client_post_handshake_auth), function_name,
+                              "recognize the client's post_handshake_auth offer on the resumed server session");
+            _test_case.assert(1 == resumed_client_session->get_keyvalue().get(session_client_post_handshake_auth), function_name,
+                              "retain the post_handshake_auth offer on the resumed client session");
+        }
+
+        if ((errorcode_t::success == resumed_server_ret) && (errorcode_t::success == resumed_client_ret) && resumed_server_context_open) {
+            auto resumed_server_session = resumed_server_context->handle.session;
+            auto resumed_client_session = resumed_client.get_session();
+            const binary_t decline_context{0x74, 0x69, 0x63, 0x6b, 0x65, 0x74, 0x44, 0x45, 0x43};
+            const binary_t request_context{0x74, 0x69, 0x63, 0x6b, 0x65, 0x74, 0x50, 0x48, 0x41};
+
+            auto read_exact = [&](byte_t* output, size_t length) -> return_t {
+                size_t offset = 0;
+                return_t read_result = errorcode_t::success;
+                while (offset < length) {
+                    return_t ready_ret = wait_socket(resumed_server_context->fd, 5000, SOCK_WAIT_READABLE);
+                    if (errorcode_t::success != ready_ret) {
+                        read_result = ready_ret;
+                        break;
+                    }
+                    size_t received = 0;
+                    return_t read_ret = listener.read(resumed_server_context, 0, (char*)output + offset, length - offset, &received);
+                    if ((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) {
+                        read_result = read_ret;
+                        break;
+                    }
+                    if (0 == received) {
+                        read_result = errorcode_t::closed;
+                        break;
+                    }
+                    offset += received;
+                }
+                return read_result;
+            };
+
+            auto deliver_pha_response = [&](const char* stage, return_t expected_result) -> return_t {
+                binary_t response_wire;
+                byte_t header[5] = {};
+                return_t response_ret = read_exact(header, sizeof(header));
+                _test_case.test(response_ret, function_name, stage);
+                if (errorcode_t::success == response_ret) {
+                    const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | header[4];
+                    response_wire.resize(sizeof(header) + fragment_size);
+                    memcpy(response_wire.data(), header, sizeof(header));
+                    if (0 != fragment_size) {
+                        response_ret = read_exact(response_wire.data() + sizeof(header), fragment_size);
+                        _test_case.test(response_ret, function_name, "read the complete protected PHA response record from TCP");
+                    }
+                }
+                if (errorcode_t::success == response_ret) {
+                    _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == response_wire[0], function_name,
+                                      "protect each ticket-resumed PHA response as application_data");
+                    size_t available = response_wire.size();
+                    response_ret = server_socket.read(resumed_server_context, read_bio_write, (char*)response_wire.data(), response_wire.size(), &available);
+                    if (errorcode_t::success == expected_result) {
+                        _test_case.test(response_ret, function_name, "process the ticket-resumed PHA response on the production server socket");
+                    } else {
+                        _test_case.assert(expected_result == response_ret, function_name,
+                                          "reject the invalid ticket-resumed PHA response with the expected parser result");
+                    }
+                }
+                return response_ret;
+            };
+
+            // Explicitly decline the first request even though the client has
+            // a configured identity; reuse it for an authenticated PHA exchange.
+            const bool identity_ready = test_install_tls13_client_identity(*resumed_client_session);
+            _test_case.assert(identity_ready, function_name, "install a client identity before explicitly declining the first PHA request");
+            return_t pha_ret = errorcode_t::internal_error;
+            if (identity_ready) {
+                pha_ret = server_socket.request_post_handshake_auth(resumed_server_context, decline_context, [](tls_handshake_certificate_request* request) -> return_t {
+                    auto algorithms = new tls_extension_signature_algorithms(request);
+                    algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                    request->get_extensions().add(algorithms);
+                    return errorcode_t::success;
+                });
+            }
+            _test_case.test(pha_ret, function_name, "send an initial PHA CertificateRequest for the empty-Certificate decline path");
+
+            if (errorcode_t::success == pha_ret) {
+                pha_ret = resumed_client.wait_for_pha_request(5000);
+                _test_case.test(pha_ret, function_name, "receive the decline-path PHA CertificateRequest on the ticket-resumed client socket");
+            }
+
+            _test_case.assert(resumed_client_session->has_pending_certificate_request_context(decline_context), function_name,
+                              "retain the decline-path request context on the ticket-resumed client");
+            _test_case.assert(resumed_server_session->has_pending_certificate_request_context(decline_context), function_name,
+                              "register the decline-path request context on the ticket-resumed server");
+
+            if (errorcode_t::success == pha_ret) {
+                pha_ret = resumed_client.decline_post_handshake_auth(decline_context);
+                _test_case.test(pha_ret, function_name, "send an empty Certificate followed by Finished over the resumed client socket");
+            }
+            if (errorcode_t::success == pha_ret) {
+                pha_ret = deliver_pha_response("read the empty-Certificate PHA response record header from TCP", errorcode_t::success);
+            }
+
+            if (errorcode_t::success == pha_ret) {
+                _test_case.assert(false == resumed_client_session->is_pha_certificate_response_active(), function_name,
+                                  "complete the client's empty-Certificate PHA decline response");
+                _test_case.assert(resumed_client_session->get_pending_certificate_request_contexts().empty(), function_name,
+                                  "retire the client's declined PHA request context");
+                _test_case.assert(false == resumed_server_session->is_pha_certificate_response_active(), function_name,
+                                  "complete the server's empty-Certificate PHA decline response");
+                _test_case.assert(resumed_server_session->get_pending_certificate_request_contexts().empty(), function_name,
+                                  "retire the server's declined PHA request context");
+                _test_case.assert(0 == (resumed_server_session->get_session_status() & session_status_client_cert_verified), function_name,
+                                  "do not authenticate a client certificate when PHA is declined");
+                _test_case.assert(0 == test_count_fatal_alerts(*resumed_server_session, from_client), function_name,
+                                  "complete the empty-Certificate decline without a client fatal alert");
+                _test_case.assert(0 == test_count_fatal_alerts(*resumed_client_session, from_server), function_name,
+                                  "complete the empty-Certificate decline without a server fatal alert");
+            }
+
+            // A second request on the same resumed connection exercises the
+            // authenticated Certificate/CertificateVerify/Finished response.
+            if (errorcode_t::success == pha_ret) {
+                pha_ret = server_socket.request_post_handshake_auth(resumed_server_context, request_context, [](tls_handshake_certificate_request* request) -> return_t {
+                    auto algorithms = new tls_extension_signature_algorithms(request);
+                    algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                    request->get_extensions().add(algorithms);
+                    return errorcode_t::success;
+                });
+                _test_case.test(pha_ret, function_name, "send a second PHA CertificateRequest after the client declined the first");
+            }
+
+            if (errorcode_t::success == pha_ret) {
+                pha_ret = resumed_client.wait_for_pha_request(5000);
+                _test_case.test(pha_ret, function_name, "receive the authenticated PHA CertificateRequest on the same resumed client socket");
+            }
+
+            _test_case.assert(resumed_client_session->has_pending_certificate_request_context(request_context), function_name,
+                              "retain the authenticated PHA request context on the ticket-resumed client");
+            _test_case.assert(resumed_server_session->has_pending_certificate_request_context(request_context), function_name,
+                              "register the authenticated PHA request context on the ticket-resumed server");
+
+            if (errorcode_t::success == pha_ret) {
+                pha_ret = resumed_client.authenticate_post_handshake_auth(request_context);
+                _test_case.test(pha_ret, function_name, "send Certificate, CertificateVerify, and Finished over the resumed client socket");
+            }
+
+            if (errorcode_t::success == pha_ret) {
+                pha_ret = deliver_pha_response("read the authenticated PHA response record header from TCP", errorcode_t::success);
+            }
+
+            if (errorcode_t::success == pha_ret) {
+                _test_case.assert(false == resumed_client_session->is_pha_certificate_response_active(), function_name,
+                                  "complete the authenticated client PHA response on the resumed connection");
+                _test_case.assert(resumed_client_session->get_pending_certificate_request_contexts().empty(), function_name,
+                                  "retire the authenticated client PHA request context");
+                _test_case.assert(false == resumed_server_session->is_pha_certificate_response_active(), function_name,
+                                  "complete the authenticated server PHA response on the resumed connection");
+                _test_case.assert(resumed_server_session->get_pending_certificate_request_contexts().empty(), function_name,
+                                  "retire the authenticated server PHA request context");
+                _test_case.assert(0 != (resumed_server_session->get_session_status() & session_status_client_cert_verified), function_name,
+                                  "verify the client CertificateVerify during ticket-resumed PHA");
+                _test_case.assert(0 == test_count_fatal_alerts(*resumed_server_session, from_client), function_name,
+                                  "complete ticket-resumed authenticated PHA without a client fatal alert");
+                _test_case.assert(0 == test_count_fatal_alerts(*resumed_client_session, from_server), function_name,
+                                  "complete ticket-resumed authenticated PHA without a server fatal alert");
+            }
+
+            // A policy violation is a protocol error (bad_format), not a
+            // cryptographic verification_failure. The production server socket
+            // must still send its queued protected fatal alert before retirement.
+            if (errorcode_t::success == pha_ret) {
+                const binary_t rejected_context{0x74, 0x69, 0x63, 0x6b, 0x65, 0x74, 0x42, 0x41, 0x44};
+                const uint64 server_record_before_rejected_exchange = resumed_client_session->get_recordno(from_server);
+                pha_ret = server_socket.request_post_handshake_auth(resumed_server_context, rejected_context, [](tls_handshake_certificate_request* request) -> return_t {
+                    auto algorithms = new tls_extension_signature_algorithms(request);
+                    algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                    request->get_extensions().add(algorithms);
+                    return errorcode_t::success;
+                });
+                _test_case.test(pha_ret, function_name, "send a third PHA request for the fatal protocol-error path");
+                if (errorcode_t::success == pha_ret) {
+                    pha_ret = resumed_client.wait_for_pha_request(5000);
+                    _test_case.test(pha_ret, function_name, "receive the third PHA request before the policy mismatch");
+                }
+
+                const bool policy_replaced = resumed_server_session->set_certificate_request_signature_algorithms(
+                    rejected_context, std::vector<tls_sigscheme_t>{tls_sigscheme_t::ecdsa_secp256r1_sha256});
+                _test_case.assert(policy_replaced, function_name, "replace the server-side request policy with a mismatching signature scheme");
+
+                if (errorcode_t::success == pha_ret) {
+                    pha_ret = resumed_client.authenticate_post_handshake_auth(rejected_context);
+                    _test_case.test(pha_ret, function_name, "send an RSA CertificateVerify that violates the server's correlated PHA policy");
+                }
+                if (errorcode_t::success == pha_ret) {
+                    pha_ret = deliver_pha_response("read the policy-mismatch PHA response record header from TCP", errorcode_t::bad_format);
+                }
+
+                if (errorcode_t::bad_format == pha_ret) {
+                    return_t alert_wait_ret = resumed_client.wait_for_fatal_alert(5000);
+                    _test_case.test(alert_wait_ret, function_name, "receive the protected fatal alert generated by the server's PHA policy rejection");
+                    // The server socket has already consumed its queued alert while
+                    // flushing it. Inspect the peer's received alert queue exactly once:
+                    // get_alert() drains that queue.
+                    size_t fatal_alerts = 0;
+                    size_t illegal_parameter_alerts = 0;
+                    resumed_client_session->get_alert(from_server, [&](tls_alertlevel_t level, tls_alertdesc_t desc) -> void {
+                        if (tls_alertlevel_t::fatal == level) {
+                            ++fatal_alerts;
+                            if (tls_alertdesc_t::illegal_parameter == desc) {
+                                ++illegal_parameter_alerts;
+                            }
+                        }
+                    });
+                    _test_case.assert(1 == fatal_alerts, function_name, "deliver exactly one fatal alert to the ticket-resumed client");
+                    _test_case.assert(1 == illegal_parameter_alerts, function_name, "preserve fatal illegal_parameter as the peer-visible PHA policy alert");
+                    _test_case.assert(true == resumed_server_session->is_terminal(), function_name, "retire the server connection after flushing the fatal PHA alert");
+                    _test_case.assert(false == resumed_server_session->is_pha_certificate_response_active(), function_name,
+                                      "clear the server PHA response state after the fatal policy rejection");
+                    _test_case.assert(resumed_server_session->get_pending_certificate_request_contexts().empty(), function_name,
+                                      "clear pending server PHA contexts after the fatal policy rejection");
+                    _test_case.assert(server_record_before_rejected_exchange + 2 == resumed_client_session->get_recordno(from_server), function_name,
+                                      "consume both the third CertificateRequest and the protected fatal alert record");
+                }
+            }
+        }
+
+        if (errorcode_t::success == resumed_client_ret) {
+            resumed_client.close();
+        }
+        if (resumed_server_context_open) {
+            server_socket.close(resumed_server_context);
+            resumed_server_context = nullptr;
+        }
+    }
+
+    if (errorcode_t::success == client_ret) {
+        client.close();
+    }
+    if (server_context_open) {
+        server_socket.close(server_context);
+        server_context = nullptr;
+    }
+    if (listener_open) {
+        listener.close(listen_context);
+        listen_context = nullptr;
+    }
+
+    // clear_return_t_assignment_hook();
+}
+
+class test_tls13_pha_client_socket : public trial_tls_client_socket {
+   public:
+    test_tls13_pha_client_socket() : trial_tls_client_socket(tls1_3) {}
+
+    return_t wait_for_pha_request(unsigned wto = 3000) { return _pha_request_received.wait(wto); }
+    return_t wait_for_terminal_alert(unsigned wto = 3000) { return _terminal_alert_sent.wait(wto); }
+
+   protected:
+    virtual return_t do_handshake() override {
+        auto session = get_session();
+        test_configure_tls13_inner_plaintext_session(*session, true, true);
+        session->update_session_status(session_status_server_cert_verified);
+        session->update_session_status(session_status_client_hello);
+        session->update_session_status(session_status_encrypted_extensions);
+        session->get_keyvalue().set(session_client_post_handshake_auth, 1);
+        session->get_tls_protection().get_secrets().assign(tls_secret_t::c_ap_traffic, binary_t(32, 0x5a));
+        return errorcode_t::success;
+    }
+
+    virtual return_t do_secure() override {
+        return_t ret = secure_client_socket::do_secure();
+        if ((errorcode_t::success == ret) && (false == get_session()->get_pending_certificate_request_contexts().empty())) {
+            _pha_request_received.signal();
+        }
+        if (get_session()->is_terminal()) {
+            _terminal_alert_sent.signal();
+        }
+        return ret;
+    }
+
+   private:
+    semaphore _pha_request_received;
+    semaphore _terminal_alert_sent;
+};
+
+static return_t test_configure_tls13_pha_socket_session(tls_session& session) {
+    session.set_type(session_type_t::tls);
+    test_configure_tls13_inner_plaintext_session(session, true, true);
+    session.update_session_status(session_status_server_cert_verified);
+    session.update_session_status(session_status_client_hello);
+    session.update_session_status(session_status_encrypted_extensions);
+    session.get_keyvalue().set(session_client_post_handshake_auth, 1);
+    session.get_tls_protection().get_secrets().assign(tls_secret_t::c_ap_traffic, binary_t(32, 0x5a));
+    return errorcode_t::success;
+}
+
+static void test_tls13_pha_request_composer_psk_provenance_gate() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 PHA request composer requires ticket-backed PSK provenance");
+
+    auto verify_case = [&](const char* description, uint16 offered_psk_count, uint16 selected_psk_identity, uint16 resumption_marker, bool client_offered_pha,
+                           return_t expected) {
+        tls_session session;
+        return_t ret = test_configure_tls13_pha_socket_session(session);
+        _test_case.assert(errorcode_t::success == ret, function_name, "configure the established TLS 1.3 PHA session");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        auto& values = session.get_keyvalue();
+        values.set(session_client_psk_identity_count, offered_psk_count);
+        values.set(session_server_psk_selected_identity, selected_psk_identity);
+        values.set(session_server_psk_is_resumption, resumption_marker);
+        values.set(session_client_post_handshake_auth, client_offered_pha ? 1 : 0);
+
+        const binary_t request_context{0x70, 0x68, 0x61, 0x50};
+        bool send_called = false;
+        ret = session.get_tls_composer()->request_post_handshake_auth(
+            request_context,
+            [](tls_handshake_certificate_request* request) -> return_t {
+                auto algorithms = new tls_extension_signature_algorithms(request);
+                algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                request->get_extensions().add(algorithms);
+                return errorcode_t::success;
+            },
+            [&](tls_session*, binary_t&) -> return_t {
+                send_called = true;
+                return errorcode_t::success;
+            });
+
+        _test_case.assert(expected == ret, function_name, description);
+        const bool expected_success = (errorcode_t::success == expected);
+        _test_case.assert(expected_success == send_called, function_name, "invoke the transport callback only for an eligible PHA request");
+        _test_case.assert(expected_success == session.has_pending_certificate_request_context(request_context), function_name,
+                          "register a PHA request context only for an eligible PSK state");
+        _test_case.assert(false == session.is_terminal(), function_name, "keep the session active after an eligibility decision");
+        _test_case.assert(expected_success ? (1 == session.get_recordno(from_server)) : (0 == session.get_recordno(from_server)), function_name,
+                          "advance the server record number only when the PHA request is composed");
+    };
+
+    verify_case("allow a selected ticket-backed resumption PSK when PHA was offered", 1, 0, 1, true, errorcode_t::success);
+    verify_case("require the client post_handshake_auth offer for a ticket-backed resumption PSK", 1, 0, 1, false, errorcode_t::bad_request);
+    verify_case("reject a selected PSK without ticket-resumption provenance", 1, 0, 0, true, errorcode_t::not_supported);
+    verify_case("reject a resumption marker without a selected PSK identity", 0, 0xffff, 1, true, errorcode_t::not_supported);
+    verify_case("preserve the certificate-authenticated full-handshake path", 0, 0xffff, 0, true, errorcode_t::success);
+}
+
+static void test_tls13_authenticated_pha_client_response_over_socket_loopback_tcp() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 authenticated PHA client response is delivered over loopback TCP");
+
+    naive_tcp_server_socket listener;
+    socket_context_t* listen_context = nullptr;
+    test_tls13_pha_client_socket client;
+    client.set_wto(3000);
+    bool listener_open = false;
+    bool client_connected = false;
+    return_t ret = listener.open(&listen_context, AF_INET, 0);
+    _test_case.test(ret, function_name, "open the raw loopback TCP listener");
+    if ((errorcode_t::success != ret) || (nullptr == listen_context)) {
+        return;
+    }
+    listener_open = true;
+
+    sockaddr_in listen_address = {};
+    socklen_t listen_address_size = sizeof(listen_address);
+    int name_ret = getsockname(listen_context->fd, (sockaddr*)&listen_address, &listen_address_size);
+    _test_case.assert(0 == name_ret, function_name, "retrieve the ephemeral listener port");
+    if (0 != name_ret) {
+        listener.close(listen_context);
+        return;
+    }
+
+    const bool identity_ready = test_install_tls13_client_identity(*client.get_session());
+    _test_case.assert(identity_ready, function_name, "install a client certificate and private key before connecting");
+    if (false == identity_ready) {
+        listener.close(listen_context);
+        return;
+    }
+
+    ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+    _test_case.test(ret, function_name, "connect the TLS client with an established TLS 1.3 test session");
+    if (errorcode_t::success != ret) {
+        listener.close(listen_context);
+        return;
+    }
+    client_connected = true;
+
+    socket_t accepted_socket = INVALID_SOCKET;
+    sockaddr_storage_t accepted_address = {};
+    socklen_t accepted_address_size = sizeof(accepted_address);
+    ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    _test_case.test(ret, function_name, "accept the raw loopback TCP peer");
+    if (errorcode_t::success != ret) {
+        client.close();
+        listener.close(listen_context);
+        return;
+    }
+
+    std::unique_ptr<socket_context_t> peer_transport(new socket_context_t(accepted_socket, closesocket_ondestroy));
+    tls_session server;
+    ret = test_configure_tls13_pha_socket_session(server);
+    _test_case.test(ret, function_name, "configure the matching established TLS 1.3 server session");
+    if (errorcode_t::success == ret) {
+        const binary_t request_context{0x70, 0x68, 0x61, 0x54};
+        ret = server.get_tls_composer()->request_post_handshake_auth(
+            request_context,
+            [](tls_handshake_certificate_request* request) -> return_t {
+                auto algorithms = new tls_extension_signature_algorithms(request);
+                algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                request->get_extensions().add(algorithms);
+                return errorcode_t::success;
+            },
+            [&](tls_session*, binary_t& wire) -> return_t {
+                size_t offset = 0;
+                return_t send_ret = errorcode_t::success;
+                while (offset < wire.size()) {
+                    size_t sent = 0;
+                    send_ret = listener.send(peer_transport.get(), (const char*)wire.data() + offset, wire.size() - offset, &sent);
+                    if (errorcode_t::success != send_ret) {
+                        break;
+                    }
+                    if (0 == sent) {
+                        send_ret = errorcode_t::send_failure;
+                        break;
+                    }
+                    offset += sent;
+                }
+                return send_ret;
+            });
+        _test_case.test(ret, function_name, "send a protected PHA CertificateRequest through the server composer");
+    }
+
+    const binary_t request_context{0x70, 0x68, 0x61, 0x54};
+    if (errorcode_t::success == ret) {
+        ret = client.wait_for_pha_request(3000);
+        _test_case.test(ret, function_name, "wait for the client socket consumer to process CertificateRequest");
+        _test_case.assert(client.get_session()->has_pending_certificate_request_context(request_context), function_name,
+                          "retain the received PHA request context on the client");
+    }
+
+    if (errorcode_t::success == ret) {
+        ret = client.authenticate_post_handshake_auth(request_context);
+        _test_case.test(ret, function_name, "deliver Certificate, CertificateVerify, and Finished through the client socket API");
+    }
+
+    auto read_exact = [&](byte_t* output, size_t length) -> return_t {
+        size_t offset = 0;
+        return_t read_result = errorcode_t::success;
+        while (offset < length) {
+            return_t ready_ret = wait_socket(peer_transport->fd, 3000, SOCK_WAIT_READABLE);
+            if (errorcode_t::success != ready_ret) {
+                read_result = ready_ret;
+                break;
+            }
+            size_t received = 0;
+            return_t read_ret = listener.read(peer_transport.get(), 0, (char*)output + offset, length - offset, &received);
+            if ((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) {
+                read_result = read_ret;
+                break;
+            }
+            if (0 == received) {
+                read_result = errorcode_t::closed;
+                break;
+            }
+            offset += received;
+        }
+        return read_result;
+    };
+
+    binary_t response_wire;
+    if (errorcode_t::success == ret) {
+        byte_t header[5] = {};
+        ret = read_exact(header, sizeof(header));
+        _test_case.test(ret, function_name, "read the protected PHA response record header from TCP");
+        if (errorcode_t::success == ret) {
+            const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | header[4];
+            response_wire.resize(sizeof(header) + fragment_size);
+            memcpy(response_wire.data(), header, sizeof(header));
+            if (0 != fragment_size) {
+                ret = read_exact(response_wire.data() + sizeof(header), fragment_size);
+                _test_case.test(ret, function_name, "read the complete protected PHA response record from TCP");
+            }
+        }
+    }
+
+    if (errorcode_t::success == ret) {
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == response_wire[0], function_name,
+                          "send the PHA response as a protected application_data record");
+        ret = server.get_secure_prosumer()->produce(&server, from_client, response_wire.data(), response_wire.size());
+        _test_case.test(ret, function_name, "authenticate the socket-delivered PHA response at the server");
+    }
+
+    if (errorcode_t::success == ret) {
+        _test_case.assert(false == client.get_session()->is_pha_certificate_response_active(), function_name, "retire the client PHA response after sending Finished");
+        _test_case.assert(client.get_session()->get_pending_certificate_request_contexts().empty(), function_name, "retire the matching client request context");
+        _test_case.assert(1 == client.get_session()->get_recordno(from_client), function_name, "advance the client application record sequence once");
+        _test_case.assert(false == server.is_pha_certificate_response_active(), function_name, "retire the server PHA response after authenticating Finished");
+        _test_case.assert(server.get_pending_certificate_request_contexts().empty(), function_name, "retire the matching server request context");
+        _test_case.assert(1 == server.get_recordno(from_client), function_name, "advance the server read application record sequence once");
+        _test_case.assert(0 != (server.get_session_status() & session_status_client_cert_verified), function_name, "verify the client's CertificateVerify");
+        _test_case.assert(0 == test_count_fatal_alerts(server, from_client), function_name, "accept the socket-delivered PHA response without a fatal alert");
+    }
+
+    // socket_context_t closes the accepted descriptor when its owner is destroyed.
+    peer_transport.reset();
+    if (client_connected) {
+        client.close();
+    }
+    if (listener_open) {
+        listener.close(listen_context);
+    }
+}
+
+static void test_tls13_client_flushes_unoffered_pha_alert_over_loopback_tcp() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 client flushes protected fatal alert for an unoffered PHA request");
+
+    naive_tcp_server_socket listener;
+    socket_context_t* listen_context = nullptr;
+    test_tls13_pha_client_socket client;
+    client.set_wto(5000);
+    bool listener_open = false;
+    bool client_connected = false;
+    return_t ret = listener.open(&listen_context, AF_INET, 0);
+    _test_case.test(ret, function_name, "open the raw loopback TCP listener");
+    if ((errorcode_t::success != ret) || (nullptr == listen_context)) {
+        return;
+    }
+    listener_open = true;
+
+    sockaddr_in listen_address = {};
+    socklen_t listen_address_size = sizeof(listen_address);
+    int name_ret = getsockname(listen_context->fd, (sockaddr*)&listen_address, &listen_address_size);
+    _test_case.assert(0 == name_ret, function_name, "retrieve the ephemeral listener port");
+    if (0 != name_ret) {
+        listener.close(listen_context);
+        return;
+    }
+
+    ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+    _test_case.test(ret, function_name, "connect the established TLS 1.3 client session");
+    if (errorcode_t::success != ret) {
+        listener.close(listen_context);
+        return;
+    }
+    client_connected = true;
+
+    socket_t accepted_socket = INVALID_SOCKET;
+    sockaddr_storage_t accepted_address = {};
+    socklen_t accepted_address_size = sizeof(accepted_address);
+    ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    _test_case.test(ret, function_name, "accept the raw loopback TCP peer");
+    if (errorcode_t::success != ret) {
+        client.close();
+        listener.close(listen_context);
+        return;
+    }
+
+    std::unique_ptr<socket_context_t> peer_transport(new socket_context_t(accepted_socket, closesocket_ondestroy));
+    tls_session server;
+    ret = test_configure_tls13_pha_socket_session(server);
+    _test_case.test(ret, function_name, "configure the established TLS 1.3 server session");
+    if (errorcode_t::success == ret) {
+        // The server believes PHA was offered, while the client deliberately
+        // rejects the request as an unoffered post-handshake authentication.
+        client.get_session()->get_keyvalue().set(session_client_post_handshake_auth, 0);
+        const binary_t request_context{0x70, 0x68, 0x61, 0x4e};
+        ret = server.get_tls_composer()->request_post_handshake_auth(
+            request_context,
+            [](tls_handshake_certificate_request* request) -> return_t {
+                auto algorithms = new tls_extension_signature_algorithms(request);
+                algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                request->get_extensions().add(algorithms);
+                return errorcode_t::success;
+            },
+            [&](tls_session*, binary_t& wire) -> return_t {
+                size_t offset = 0;
+                return_t send_ret = errorcode_t::success;
+                while (offset < wire.size()) {
+                    size_t sent = 0;
+                    send_ret = listener.send(peer_transport.get(), (const char*)wire.data() + offset, wire.size() - offset, &sent);
+                    if (errorcode_t::success != send_ret) {
+                        break;
+                    }
+                    if (0 == sent) {
+                        send_ret = errorcode_t::send_failure;
+                        break;
+                    }
+                    offset += sent;
+                }
+                return send_ret;
+            });
+        _test_case.test(ret, function_name, "send the protected PHA CertificateRequest to the client");
+    }
+
+    if (errorcode_t::success == ret) {
+        ret = client.wait_for_terminal_alert(5000);
+        _test_case.test(ret, function_name, "wait for the client to flush its protected fatal alert");
+        _test_case.assert(client.get_session()->is_terminal(), function_name, "retire the client connection after sending the fatal alert");
+        _test_case.assert(0 == client.get_session()->get_session_status(), function_name, "reset client handshake state after alert transmission");
+        _test_case.assert(client.get_session()->get_pending_certificate_request_contexts().empty(), function_name,
+                          "retire client PHA request state after alert transmission");
+        _test_case.assert(1 == client.get_session()->get_recordno(from_client), function_name, "advance the client record sequence for the protected alert");
+    }
+
+    auto read_exact = [&](byte_t* output, size_t length) -> return_t {
+        size_t offset = 0;
+        return_t read_result = errorcode_t::success;
+        while (offset < length) {
+            return_t ready_ret = wait_socket(peer_transport->fd, 5000, SOCK_WAIT_READABLE);
+            if (errorcode_t::success != ready_ret) {
+                read_result = ready_ret;
+                break;
+            }
+            size_t received = 0;
+            return_t read_ret = listener.read(peer_transport.get(), 0, (char*)output + offset, length - offset, &received);
+            if ((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) {
+                read_result = read_ret;
+                break;
+            }
+            if (0 == received) {
+                read_result = errorcode_t::closed;
+                break;
+            }
+            offset += received;
+        }
+        return read_result;
+    };
+
+    binary_t alert_wire;
+    if (errorcode_t::success == ret) {
+        byte_t header[5] = {};
+        ret = read_exact(header, sizeof(header));
+        _test_case.test(ret, function_name, "read the protected client fatal-alert record header");
+        if (errorcode_t::success == ret) {
+            const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | header[4];
+            alert_wire.resize(sizeof(header) + fragment_size);
+            memcpy(alert_wire.data(), header, sizeof(header));
+            if (0 != fragment_size) {
+                ret = read_exact(alert_wire.data() + sizeof(header), fragment_size);
+                _test_case.test(ret, function_name, "read the complete protected client fatal-alert record");
+            }
+        }
+    }
+
+    if (errorcode_t::success == ret) {
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == alert_wire[0], function_name,
+                          "protect the client fatal alert with TLS 1.3 application traffic keys");
+        server.get_secure_prosumer()->produce(&server, from_client, alert_wire.data(), alert_wire.size());
+        _test_case.assert(1 == test_count_fatal_alert(server, from_client, tls_alertdesc_t::unexpected_message), function_name,
+                          "deliver exactly one protected unexpected_message alert to the server");
+        _test_case.assert(1 == server.get_recordno(from_client), function_name, "advance the server read sequence for the protected fatal alert");
+    }
+
+    peer_transport.reset();
+    if (client_connected) {
+        client.close();
+    }
+    if (listener_open) {
+        listener.close(listen_context);
+    }
+}
+
+static void test_tls13_declined_pha_client_response_over_socket_loopback_tcp() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 declined PHA client response is delivered over loopback TCP");
+
+    naive_tcp_server_socket listener;
+    socket_context_t* listen_context = nullptr;
+    test_tls13_pha_client_socket client;
+    client.set_wto(3000);
+    bool listener_open = false;
+    bool client_connected = false;
+    return_t ret = listener.open(&listen_context, AF_INET, 0);
+    _test_case.test(ret, function_name, "open the raw loopback TCP listener");
+    if ((errorcode_t::success != ret) || (nullptr == listen_context)) {
+        return;
+    }
+    listener_open = true;
+
+    sockaddr_in listen_address = {};
+    socklen_t listen_address_size = sizeof(listen_address);
+    int name_ret = getsockname(listen_context->fd, (sockaddr*)&listen_address, &listen_address_size);
+    _test_case.assert(0 == name_ret, function_name, "retrieve the ephemeral listener port");
+    if (0 != name_ret) {
+        listener.close(listen_context);
+        return;
+    }
+
+    _test_case.assert(nullptr == tls_advisor::get_instance()->get_cert(client.get_session(), KID_TLS_CLIENT_CERTIFICATE_PUBLIC), function_name,
+                      "keep the client identity unconfigured to exercise the empty-Certificate decline path");
+
+    ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+    _test_case.test(ret, function_name, "connect the TLS client with an established TLS 1.3 test session");
+    if (errorcode_t::success != ret) {
+        listener.close(listen_context);
+        return;
+    }
+    client_connected = true;
+
+    socket_t accepted_socket = INVALID_SOCKET;
+    sockaddr_storage_t accepted_address = {};
+    socklen_t accepted_address_size = sizeof(accepted_address);
+    ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    _test_case.test(ret, function_name, "accept the raw loopback TCP peer");
+    if (errorcode_t::success != ret) {
+        client.close();
+        listener.close(listen_context);
+        return;
+    }
+
+    std::unique_ptr<socket_context_t> peer_transport(new socket_context_t(accepted_socket, closesocket_ondestroy));
+    tls_session server;
+    ret = test_configure_tls13_pha_socket_session(server);
+    _test_case.test(ret, function_name, "configure the matching established TLS 1.3 server session");
+    if (errorcode_t::success == ret) {
+        const binary_t request_context{0x70, 0x68, 0x61, 0x54};
+        ret = server.get_tls_composer()->request_post_handshake_auth(
+            request_context,
+            [](tls_handshake_certificate_request* request) -> return_t {
+                auto algorithms = new tls_extension_signature_algorithms(request);
+                algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                request->get_extensions().add(algorithms);
+                return errorcode_t::success;
+            },
+            [&](tls_session*, binary_t& wire) -> return_t {
+                size_t offset = 0;
+                return_t send_ret = errorcode_t::success;
+                while (offset < wire.size()) {
+                    size_t sent = 0;
+                    send_ret = listener.send(peer_transport.get(), (const char*)wire.data() + offset, wire.size() - offset, &sent);
+                    if (errorcode_t::success != send_ret) {
+                        break;
+                    }
+                    if (0 == sent) {
+                        send_ret = errorcode_t::send_failure;
+                        break;
+                    }
+                    offset += sent;
+                }
+                return send_ret;
+            });
+        _test_case.test(ret, function_name, "send a protected PHA CertificateRequest through the server composer");
+    }
+
+    const binary_t request_context{0x70, 0x68, 0x61, 0x54};
+    if (errorcode_t::success == ret) {
+        ret = client.wait_for_pha_request(3000);
+        _test_case.test(ret, function_name, "wait for the client socket consumer to process CertificateRequest");
+        _test_case.assert(client.get_session()->has_pending_certificate_request_context(request_context), function_name,
+                          "retain the received PHA request context on the client");
+    }
+
+    if (errorcode_t::success == ret) {
+        ret = client.decline_post_handshake_auth(request_context);
+        _test_case.test(ret, function_name, "deliver an empty Certificate and Finished through the client socket API");
+    }
+
+    auto read_exact = [&](byte_t* output, size_t length) -> return_t {
+        size_t offset = 0;
+        return_t read_result = errorcode_t::success;
+        while (offset < length) {
+            return_t ready_ret = wait_socket(peer_transport->fd, 3000, SOCK_WAIT_READABLE);
+            if (errorcode_t::success != ready_ret) {
+                read_result = ready_ret;
+                break;
+            }
+            size_t received = 0;
+            return_t read_ret = listener.read(peer_transport.get(), 0, (char*)output + offset, length - offset, &received);
+            if ((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) {
+                read_result = read_ret;
+                break;
+            }
+            if (0 == received) {
+                read_result = errorcode_t::closed;
+                break;
+            }
+            offset += received;
+        }
+        return read_result;
+    };
+
+    binary_t response_wire;
+    if (errorcode_t::success == ret) {
+        byte_t header[5] = {};
+        ret = read_exact(header, sizeof(header));
+        _test_case.test(ret, function_name, "read the protected PHA response record header from TCP");
+        if (errorcode_t::success == ret) {
+            const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | header[4];
+            response_wire.resize(sizeof(header) + fragment_size);
+            memcpy(response_wire.data(), header, sizeof(header));
+            if (0 != fragment_size) {
+                ret = read_exact(response_wire.data() + sizeof(header), fragment_size);
+                _test_case.test(ret, function_name, "read the complete protected PHA response record from TCP");
+            }
+        }
+    }
+
+    if (errorcode_t::success == ret) {
+        _test_case.assert(static_cast<byte_t>(tls_content_type_t::application_data) == response_wire[0], function_name,
+                          "send the PHA response as a protected application_data record");
+        ret = server.get_secure_prosumer()->produce(&server, from_client, response_wire.data(), response_wire.size());
+        _test_case.test(ret, function_name, "authenticate the socket-delivered PHA response at the server");
+    }
+
+    if (errorcode_t::success == ret) {
+        _test_case.assert(false == client.get_session()->is_pha_certificate_response_active(), function_name, "retire the client PHA response after sending Finished");
+        _test_case.assert(client.get_session()->get_pending_certificate_request_contexts().empty(), function_name, "retire the matching client request context");
+        _test_case.assert(1 == client.get_session()->get_recordno(from_client), function_name, "advance the client application record sequence once");
+        _test_case.assert(false == server.is_pha_certificate_response_active(), function_name, "retire the server PHA response after authenticating Finished");
+        _test_case.assert(server.get_pending_certificate_request_contexts().empty(), function_name, "retire the matching server request context");
+        _test_case.assert(1 == server.get_recordno(from_client), function_name, "advance the server read application record sequence once");
+        _test_case.assert(0 == (server.get_session_status() & session_status_client_cert_verified), function_name,
+                          "leave the client certificate unverified after the empty Certificate response");
+        _test_case.assert(0 == test_count_fatal_alerts(server, from_client), function_name, "accept the socket-delivered PHA response without a fatal alert");
+    }
+
+    // socket_context_t closes the accepted descriptor when its owner is destroyed.
+    peer_transport.reset();
+    if (client_connected) {
+        client.close();
+    }
+    if (listener_open) {
+        listener.close(listen_context);
+    }
+}
+
+static void test_tls13_pha_server_request_over_socket_loopback_tcp() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.3 PHA CertificateRequest is delivered over the server socket loopback TCP path");
+
+    naive_tcp_server_socket listener;
+    socket_context_t* listen_context = nullptr;
+    trial_tls_server_socket server_socket(tls1_3, tls1_3);
+    socket_context_t* server_context = nullptr;
+    test_tls13_pha_client_socket client;
+    client.set_wto(3000);
+    bool listener_open = false;
+    bool client_connected = false;
+    bool server_context_open = false;
+
+    return_t ret = listener.open(&listen_context, AF_INET, 0);
+    _test_case.test(ret, function_name, "open the raw loopback TCP listener");
+    if ((errorcode_t::success == ret) && (nullptr != listen_context)) {
+        listener_open = true;
+    }
+
+    do {
+        if (false == listener_open) {
+            break;
+        }
+
+        sockaddr_in listen_address = {};
+        socklen_t listen_address_size = sizeof(listen_address);
+        int name_ret = getsockname(listen_context->fd, (sockaddr*)&listen_address, &listen_address_size);
+        _test_case.assert(0 == name_ret, function_name, "retrieve the ephemeral listener port");
+        if (0 != name_ret) {
+            break;
+        }
+
+        ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+        _test_case.test(ret, function_name, "connect the TLS client with an established TLS 1.3 test session");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        client_connected = true;
+
+        socket_t accepted_socket = INVALID_SOCKET;
+        sockaddr_storage_t accepted_address = {};
+        socklen_t accepted_address_size = sizeof(accepted_address);
+        ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+        _test_case.test(ret, function_name, "accept the raw loopback TCP peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = server_socket.tls_accept(&server_context, accepted_socket);
+        _test_case.test(ret, function_name, "create the production TLS server socket context for the accepted peer");
+        if ((errorcode_t::success != ret) || (nullptr == server_context)) {
+            close_socket(accepted_socket, true, 0);
+            break;
+        }
+        server_context_open = true;
+
+        auto server_session = server_context->handle.session;
+        // tls_accept() installs the normal handshake status hook. This test
+        // seeds an already-established session, so suppress that hook while
+        // publishing fixture status bits; otherwise ClientHello status would
+        // incorrectly start a second ServerHello flight.
+        server_session->set_hook_change_session_status({});
+        ret = test_configure_tls13_pha_socket_session(*server_session);
+        _test_case.test(ret, function_name, "configure the accepted server session with established TLS 1.3 state");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        const binary_t request_context{0x70, 0x68, 0x61, 0x53};
+        ret = server_socket.request_post_handshake_auth(server_context, request_context, [](tls_handshake_certificate_request* request) -> return_t {
+            auto algorithms = new tls_extension_signature_algorithms(request);
+            algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+            request->get_extensions().add(algorithms);
+            return errorcode_t::success;
+        });
+        _test_case.test(ret, function_name, "send the protected PHA CertificateRequest through the production server socket API");
+
+        if (errorcode_t::success == ret) {
+            ret = client.wait_for_pha_request(3000);
+            _test_case.test(ret, function_name, "wait for the client socket consumer to process CertificateRequest");
+        }
+
+        if (errorcode_t::success == ret) {
+            _test_case.assert(client.get_session()->has_pending_certificate_request_context(request_context), function_name,
+                              "retain the received PHA request context on the client");
+            _test_case.assert(server_session->has_pending_certificate_request_context(request_context), function_name,
+                              "register the sent PHA request context on the server");
+            _test_case.assert(1 == server_session->get_recordno(from_server), function_name, "advance the server application record sequence once");
+            _test_case.assert(1 == client.get_session()->get_recordno(from_server), function_name, "advance the client read application record sequence once");
+            _test_case.assert(false == server_session->is_terminal(), function_name, "keep the server session active after delivery");
+            _test_case.assert(false == client.get_session()->is_terminal(), function_name, "keep the client session active after receipt");
+            _test_case.assert(0 == test_count_fatal_alerts(*server_session, from_server), function_name, "send the PHA request without a fatal alert");
+            _test_case.assert(0 == test_count_fatal_alerts(*client.get_session(), from_server), function_name, "receive the PHA request without a fatal alert");
+        }
+    } while (false);
+
+    if (client_connected) {
+        client.close();
+    }
+    if (server_context_open) {
+        server_socket.close(server_context);
+        server_context = nullptr;
+    }
+    if (listener_open) {
+        listener.close(listen_context);
+        listen_context = nullptr;
+    }
+}
+
 void testcase_gpt_loopback_tcp() {
+    test_tls13_post_handshake_auth_clienthello_version_gate();
+    test_tls13_full_handshake_new_session_ticket_over_loopback_tcp();
+    test_tls13_pha_request_composer_psk_provenance_gate();
+    test_tls13_pha_server_request_over_socket_loopback_tcp();
+    test_tls13_authenticated_pha_client_response_over_socket_loopback_tcp();
+    test_tls13_client_flushes_unoffered_pha_alert_over_loopback_tcp();
+    test_tls13_declined_pha_client_response_over_socket_loopback_tcp();
+    test_tls13_pha_certificate_verify_failure_sends_protected_alert_loopback_tcp();
+    test_tls13_pha_finished_failure_sends_protected_alert_loopback_tcp();
+    test_tls13_server_finished_failure_retires_network_session_loopback_tcp();
+    test_tls13_client_finished_failure_sends_protected_alert_loopback_tcp();
     test_tls12_socket_hello_request_loopback_tcp();
     test_tls12_client_initiated_renegotiation_loopback_tcp();
     test_tls12_server_concurrent_application_sends_loopback_tcp();

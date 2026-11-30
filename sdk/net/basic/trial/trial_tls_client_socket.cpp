@@ -58,6 +58,7 @@ return_t trial_tls_client_socket::send(const char* ptr_data, size_t size_data, s
         auto session = get_session();
         auto& protection = session->get_tls_protection();
         const bool tls12_stream = (session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_2();
+        const bool tls13_stream = (session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3();
         const auto flow = protection.get_flow();
         const bool peer_requested_renegotiation = tls12_stream && (tls_flow_t::renegotiation == flow);
         bool renegotiation_attempted = peer_requested_renegotiation;
@@ -81,6 +82,23 @@ return_t trial_tls_client_socket::send(const char* ptr_data, size_t size_data, s
         };
 
         binary_t bin;
+        if (tls13_stream) {
+            // Serialize the TLS 1.3 record and its transport write under the
+            // same lock used by the receive-side alert/handshake path.
+            critical_section_guard io_guard(session->get_tls_io_lock());
+            ret = serialize_application_data(bin);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ret = do_send(bin);
+            if (errorcode_t::success != ret) {
+                retire_transport();
+                __leave2;
+            }
+            *cbsent = size_data;
+            __leave2;
+        }
+
         ret = serialize_application_data(bin);
         if ((errorcode_t::exceed == ret) && (true == tls12_stream) && (false == peer_requested_renegotiation)) {
             constexpr uint64 sequence_max = ~static_cast<uint64>(0);
@@ -125,6 +143,42 @@ return_t trial_tls_client_socket::send(const char* ptr_data, size_t size_data, s
         *cbsent = size_data;
     }
     __finally2 {}
+    return ret;
+}
+
+return_t trial_tls_client_socket::authenticate_post_handshake_auth(const binary_t& request_context) {
+    return_t ret = errorcode_t::success;
+    critical_section_guard send_guard(_send_lock);
+    auto session = get_session();
+    if (nullptr == session) {
+        return errorcode_t::no_session;
+    }
+    if (INVALID_SOCKET == get_socket()) {
+        return errorcode_t::not_open;
+    }
+
+    ret = session->get_tls_composer()->authenticate_post_handshake_auth(request_context, [this](tls_session*, binary_t& wire) -> return_t { return do_send(wire); });
+    if ((errorcode_t::success != ret) && session->is_terminal()) {
+        retire_transport();
+    }
+    return ret;
+}
+
+return_t trial_tls_client_socket::decline_post_handshake_auth(const binary_t& request_context) {
+    return_t ret = errorcode_t::success;
+    critical_section_guard send_guard(_send_lock);
+    auto session = get_session();
+    if (nullptr == session) {
+        return errorcode_t::no_session;
+    }
+    if (INVALID_SOCKET == get_socket()) {
+        return errorcode_t::not_open;
+    }
+
+    ret = session->get_tls_composer()->decline_post_handshake_auth(request_context, [this](tls_session*, binary_t& wire) -> return_t { return do_send(wire); });
+    if ((errorcode_t::success != ret) && session->is_terminal()) {
+        retire_transport();
+    }
     return ret;
 }
 

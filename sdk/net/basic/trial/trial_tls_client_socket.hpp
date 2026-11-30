@@ -39,6 +39,10 @@ class HOTPLACE_NET_API trial_tls_client_socket : public secure_client_socket {
     virtual ~trial_tls_client_socket();
 
     virtual return_t send(const char* ptr_data, size_t size_data, size_t* cbsent);
+    // Send a protected TLS 1.3 authenticated post-handshake Certificate response.
+    return_t authenticate_post_handshake_auth(const binary_t& request_context);
+    // Send an empty TLS 1.3 PHA Certificate response when declining client authentication.
+    return_t decline_post_handshake_auth(const binary_t& request_context);
     virtual return_t close() override;
 
     virtual int socket_type() const;

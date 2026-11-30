@@ -322,7 +322,8 @@ class HOTPLACE_NET_API tls_protection {
     return_t calc_resumption_early_secret(const binary_t& psk, binary_t& early_secret);
     return_t calc_resumption_psk(const binary_t& ticket_nonce);
     return_t calc_resumption_psk(const binary_t& ticket_nonce, binary_t& resumption_psk);
-    return_t calc_finished(tls_direction_t dir, hash_algorithm_t alg, uint16 dlen, tls_secret_t& secret, binary_t& maced);
+    return_t calc_finished(tls_direction_t dir, hash_algorithm_t alg, uint16 dlen, tls_secret_t& secret, binary_t& maced,
+                           tls_secret_t secret_override = tls_secret_t::unknown);
 
     ///////////////////////////////////////////////////////////////////////////
     // mask for DTLS 1.3/QUIC header protection (aes-128-ecb)

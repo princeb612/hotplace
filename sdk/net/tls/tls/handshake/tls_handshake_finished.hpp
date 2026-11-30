@@ -39,6 +39,7 @@ class HOTPLACE_NET_API tls_handshake_finished : public tls_handshake {
 
    private:
     binary_t _verify_data;
+    bool _pha_finished = false;
 };
 
 }  // namespace net

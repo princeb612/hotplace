@@ -15,6 +15,10 @@
 
 #include <stdlib.h>
 
+#if defined DEBUG
+#include <vector>
+#endif
+
 #include <hotplace/sdk/base/types.hpp>
 #if defined __linux__
 #include <errno.h>
@@ -367,6 +371,19 @@ enum class error_category_t : uint8 {
     error_category_warn = 6,            // warning (general), unittest "triv", yellow
 };
 
+#if defined DEBUG
+// Debug-only observer for assignments that store one selected return code.
+// The callback runs synchronously on the assigning thread. Configure/clear while
+// assigning threads are quiescent; callbacks must be thread-safe and must not throw.
+struct return_t;
+typedef void (*return_t_assignment_hook_t)(const return_t* target, uint32 previous, uint32 assigned);
+
+namespace detail {
+HOTPLACE_BASE_API void return_t_assignment_notify(return_t_assignment_hook_t hook, const return_t* target, uint32 previous, uint32 assigned) noexcept;
+}  // namespace detail
+
+#endif
+
 /**
  * universal error codes
  * case                     | type         | space    |
@@ -402,26 +419,52 @@ struct HOTPLACE_BASE_API return_t {
     constexpr operator errorcode_t() const noexcept { return static_cast<errorcode_t>(code); }
 
     return_t& operator=(uint32 value) noexcept {
+#if defined DEBUG
+        assign(value);
+#else
         this->code = value;
+#endif
         return *this;
     }
     return_t& operator=(int value) noexcept {
+#if defined DEBUG
+        assign(static_cast<uint32>(value));
+#else
         this->code = static_cast<uint32>(value);
+#endif
         return *this;
     }
     return_t& operator=(errorcode_t value) noexcept {
+#if defined DEBUG
+        assign(static_cast<uint32>(value));
+#else
         this->code = static_cast<uint32>(value);
+#endif
         return *this;
     }
 #if defined _WIN32 || defined WIN32
     return_t& operator=(HRESULT value) noexcept {
+#if defined DEBUG
+        assign(static_cast<uint32>(value));
+#else
         this->code = static_cast<uint32>(value);
+#endif
         return *this;
     }
 #endif
 #if defined _MSC_VER
     return_t& operator=(unsigned long value) noexcept {
+#if defined DEBUG
+        assign(static_cast<uint32>(value));
+#else
         this->code = static_cast<uint32>(value);
+#endif
+        return *this;
+    }
+#endif
+#if defined DEBUG
+    return_t& operator=(const return_t& value) noexcept {
+        assign(value.code);
         return *this;
     }
 #endif
@@ -464,7 +507,35 @@ struct HOTPLACE_BASE_API return_t {
     friend constexpr bool operator==(long lhs, const return_t& rhs) noexcept { return rhs == lhs; }
     friend constexpr bool operator!=(long lhs, const return_t& rhs) noexcept { return false == (rhs == lhs); }
 #endif
+
+#if defined DEBUG
+   private:
+    static std::vector<uint32> _assignment_watch_codes;
+    static return_t_assignment_hook_t _assignment_hook;
+
+    friend void set_return_t_assignment_hook(const std::vector<return_t>& watched, return_t_assignment_hook_t hook) noexcept;
+    friend void clear_return_t_assignment_hook() noexcept;
+
+    void assign(uint32 value) noexcept {
+        uint32 previous = this->code;
+        this->code = value;
+        return_t_assignment_hook_t hook = _assignment_hook;
+        if (nullptr != hook) {
+            for (std::vector<uint32>::const_iterator i = _assignment_watch_codes.begin(); i != _assignment_watch_codes.end(); ++i) {
+                if (value == *i) {
+                    detail::return_t_assignment_notify(hook, this, previous, value);
+                    break;
+                }
+            }
+        }
+    }
+#endif
 };
+
+#if defined DEBUG
+HOTPLACE_BASE_API void set_return_t_assignment_hook(const std::vector<return_t>& watched, return_t_assignment_hook_t hook) noexcept;
+HOTPLACE_BASE_API void clear_return_t_assignment_hook() noexcept;
+#endif
 
 typedef struct _error_description {
     errorcode_t error;

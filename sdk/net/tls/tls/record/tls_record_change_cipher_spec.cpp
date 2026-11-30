@@ -75,13 +75,21 @@ static return_t validate_change_cipher_spec_phase(tls_session* session, tls_dire
         return errorcode_t::success;
     }
 
-    // For inbound records, dir identifies the peer that sent Finished.
-    // For outbound records, the peer is the opposite direction.
-    bool peer_is_client = outbound ? (from_server == dir) : (from_client == dir);
-    uint32 peer_finished = peer_is_client ? session_status_client_finished : session_status_server_finished;
+    // dir identifies the sender for both inbound and outbound records:
+    // the peer for inbound records, and the local endpoint for outbound records.
+    // A compatibility CCS must arrive before that sender's Finished.
+    bool sender_is_client = (from_client == dir);
+    uint32 sender_finished = sender_is_client ? session_status_client_finished : session_status_server_finished;
     uint32 status = session->get_session_status();
     bool client_hello_seen = (0 != (status & (session_status_client_hello | session_status_hello_retry_request | session_status_server_hello)));
-    if ((false == client_hello_seen) || (status & peer_finished)) {
+    if ((false == client_hello_seen) || (status & sender_finished)) {
+        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+        return errorcode_t::unexpected;
+    }
+    if ((false == outbound) && (false == session->get_session_info(dir).get_handshake_fragment().empty())) {
+        // RFC 8446 5.1: a compatibility CCS is still another record type and
+        // cannot interrupt a Handshake message fragmented across records.
+        session->reset_session_status();
         session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
         return errorcode_t::unexpected;
     }

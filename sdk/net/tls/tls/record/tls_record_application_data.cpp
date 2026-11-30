@@ -33,7 +33,24 @@ constexpr char constexpr_key_epoch[] = "key epoch";
 constexpr char constexpr_dtls_record_seq[] = "dtls record sequence number";
 constexpr size_t tls_handshake_header_size = 4;
 
-static return_t validate_tls13_finished_message_order(const byte_t* stream, size_t size) {
+static size_t tls13_complete_handshake_prefix(const binary_t& stream) {
+    size_t cursor = 0;
+    while (cursor < stream.size()) {
+        if (stream.size() - cursor < tls_handshake_header_size) {
+            break;
+        }
+
+        uint32 message_size = ((uint32)stream[cursor + 1] << 16) | ((uint32)stream[cursor + 2] << 8) | (uint32)stream[cursor + 3];
+        size_t message_total = tls_handshake_header_size + static_cast<size_t>(message_size);
+        if (message_total > stream.size() - cursor) {
+            break;
+        }
+        cursor += message_total;
+    }
+    return cursor;
+}
+
+static return_t validate_tls13_finished_message_order(const byte_t* stream, size_t size, bool incomplete_suffix) {
     if (nullptr == stream) {
         return errorcode_t::invalid_parameter;
     }
@@ -58,6 +75,9 @@ static return_t validate_tls13_finished_message_order(const byte_t* stream, size
         cursor += tls_handshake_header_size + message_size;
     }
 
+    if (finished_seen && incomplete_suffix) {
+        return errorcode_t::unexpected;
+    }
     return errorcode_t::success;
 }
 
@@ -302,6 +322,15 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
                 size_t content_size = content_type_pos - 1;
                 t_enum_type<tls_content_type_t> ettype(type);
                 if (tls_content_type_t::alert == ettype) {
+                    auto& handshake_state = session->get_session_info(dir);
+                    if (protection.is_kindof_tls1_3() && (false == handshake_state.get_handshake_fragment().empty())) {
+                        // RFC 8446 5.1: an Alert record cannot interrupt a fragmented Handshake message.
+                        // Reject before processing the alert (including close_notify) or publishing its state.
+                        ret = errorcode_t::unexpected;
+                        session->reset_session_status();
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                        __leave2;
+                    }
                     // RFC 9846 5.1: an Alert record contains exactly one two-octet Alert message.
                     if (2 != content_size) {
                         ret = errorcode_t::unexpected;
@@ -319,17 +348,48 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
                         session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
                         __leave2;
                     }
-                    ret = validate_tls13_finished_message_order(plaintext.data(), content_size);
-                    if (errorcode_t::unexpected == ret) {
+                    // TLS handshake messages may span multiple TLS records. Keep
+                    // the incomplete suffix per direction and expose only complete
+                    // messages to the handshake parser so transcript/state updates
+                    // happen exactly once, after the entire message is available.
+                    auto& handshake_state = session->get_session_info(dir);
+                    binary_t handshake_stream = handshake_state.get_handshake_fragment();
+                    handshake_stream.insert(handshake_stream.end(), plaintext.begin(), plaintext.begin() + content_size);
+                    size_t complete_size = tls13_complete_handshake_prefix(handshake_stream);
+                    binary_t pending_fragment(handshake_stream.begin() + complete_size, handshake_stream.end());
+
+                    if (complete_size) {
+                        ret = validate_tls13_finished_message_order(handshake_stream.data(), complete_size, false == pending_fragment.empty());
+                        if (errorcode_t::unexpected == ret) {
+                            handshake_state.clear_handshake_fragment();
+                            session->reset_session_status();
+                            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                            __leave2;
+                        }
+                        if (errorcode_t::success != ret) {
+                            handshake_state.clear_handshake_fragment();
+                            __leave2;
+                        }
+                        size_t handshake_pos = 0;
+                        ret = get_handshakes().read(session, dir, handshake_stream.data(), complete_size, handshake_pos);
+                        if (errorcode_t::success != ret) {
+                            handshake_state.clear_handshake_fragment();
+                            __leave2_trace(ret);
+                        }
+                    }
+                    handshake_state.set_handshake_fragment(pending_fragment);
+                } else if (tls_content_type_t::application_data == ettype) {
+                    auto& handshake_state = session->get_session_info(dir);
+                    bool handshake_fragment_pending = false == handshake_state.get_handshake_fragment().empty();
+                    if (protection.is_kindof_tls1_3() && (handshake_fragment_pending || ((from_client == dir) && session->is_pha_certificate_response_active()))) {
+                        // A same-direction Application Data record cannot interrupt an unfinished
+                        // TLS 1.3 Handshake message. RFC 8446 4.6.2 additionally requires the client's
+                        // PHA response to remain consecutive before and after Certificate parsing.
+                        ret = errorcode_t::unexpected;
                         session->reset_session_status();
                         session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
                         __leave2;
                     }
-                    if (errorcode_t::success != ret) {
-                        __leave2;
-                    }
-                    ret = get_handshakes().read(session, dir, plaintext.data(), content_size, tpos);
-                } else if (tls_content_type_t::application_data == ettype) {
                     auto flow = protection.get_flow();
                     if ((tls_flow_t::zero_rtt == flow) && (from_client == dir)) {
                         auto& early_state = session->get_session_info(from_server).get_keyvalue();
@@ -429,6 +489,64 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
     return ret;
 }
 
+return_t tls_record_application_data::do_write_header(tls_direction_t dir, binary_t& bin, const binary_t& body) {
+    auto session = get_session();
+    auto& protection = session->get_tls_protection();
+    const bool protected_tls13_handshake = (session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3() &&
+                                           session->get_session_info(dir).apply_protection() && (0 != get_handshakes().size()) && (false == body.empty()) &&
+                                           (tls_content_type_t::handshake == static_cast<tls_content_type_t>(body.back()));
+    if (false == protected_tls13_handshake) {
+        return tls_record::do_write_header(dir, bin, body);
+    }
+
+    // RFC 8446 5.2 / RFC 9846: TLSInnerPlaintext is limited to 2^14 + 1
+    // octets. RFC 8449's TLS 1.3 record_size_limit includes the inner content
+    // type and any padding, so reserve one octet for the Handshake content type.
+    constexpr size_t tls13_inner_plaintext_max_size = (1 << 14) + 1;
+    size_t max_inner_plaintext_size = tls13_inner_plaintext_max_size;
+    const auto peer_dir = (from_client == dir) ? from_server : from_client;
+    const uint64 peer_limit = session->get_session_info(peer_dir).get_keyvalue().get(session_record_size_limit);
+    if (peer_limit && (peer_limit < max_inner_plaintext_size)) {
+        max_inner_plaintext_size = static_cast<size_t>(peer_limit);
+    }
+
+    if (max_inner_plaintext_size <= 1) {
+        // Handshake serialization has already updated the transcript and may
+        // have registered PHA request state. Do not leave that state reusable.
+        session->mark_terminal();
+        return errorcode_t::bad_data;
+    }
+    if (body.size() <= max_inner_plaintext_size) {
+        return tls_record::do_write_header(dir, bin, body);
+    }
+
+    const size_t content_size = body.size() - 1;
+    const size_t max_content_size = max_inner_plaintext_size - 1;
+    size_t offset = 0;
+    return_t ret = errorcode_t::success;
+    while (offset < content_size) {
+        size_t fragment_size = content_size - offset;
+        if (fragment_size > max_content_size) {
+            fragment_size = max_content_size;
+        }
+
+        binary_t fragment;
+        fragment.insert(fragment.end(), body.begin() + offset, body.begin() + offset + fragment_size);
+        fragment.push_back(body.back());
+
+        ret = tls_record::do_write_header(dir, bin, fragment);
+        if (errorcode_t::success != ret) {
+            // Earlier fragments may already have consumed record numbers, and
+            // the handshake transcript was committed before record encoding.
+            // The outer writer rolls back bytes; retire the session on failure.
+            session->mark_terminal();
+            break;
+        }
+        offset += fragment_size;
+    }
+    return ret;
+}
+
 return_t tls_record_application_data::do_write_body(tls_direction_t dir, binary_t& bin) {
     return_t ret = errorcode_t::success;
     auto& handshakes = get_handshakes();
@@ -467,6 +585,13 @@ return_t tls_record_application_data::do_write_body(tls_direction_t dir, binary_
         ret = records.for_each(lambda);
     } else if (get_binary().size()) {
         auto session = get_session();
+        if (is_tls13 && (from_client == dir) && session->is_pha_certificate_response_active()) {
+            // RFC 8446 4.6.2: do not serialize client Application Data between
+            // the handshake messages that make up one PHA response.
+            session->reset_session_status();
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            return errorcode_t::unexpected;
+        }
         auto hsstatus = session->get_session_info(dir).get_status();
         auto flow = protection.get_flow();
         if (is_tls13 && (from_client == dir) && (tls_flow_t::zero_rtt == flow)) {

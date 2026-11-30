@@ -122,6 +122,73 @@ static void test_tls13_compatibility_ccs_handshake_window() {
     }
 }
 
+static void test_tls13_compatibility_ccs_respects_handshake_fragment_boundary() {
+    // Scenario: A compatibility CCS may be ignored in the TLS 1.3 handshake window,
+    // but it must not interrupt a Handshake message already fragmented across records.
+    // Action: Exercise CCS immediately before and between protected Handshake fragments.
+    // Expected: Accept CCS before a fragment; reject CCS while a same-direction fragment is pending.
+    _test_case.begin("TLS 1.3 compatibility CCS respects Handshake fragment boundaries");
+
+    const binary_t ccs{0x14, 0x03, 0x03, 0x00, 0x01, 0x01};
+    const binary_t first_fragment{(byte_t)tls_handshake_type_t::key_update, 0x00, (byte_t)tls_content_type_t::handshake};
+
+    {
+        tls_session writer;
+        tls_session reader;
+        test_configure_tls13_inner_plaintext_session(writer, true, true);
+        test_configure_tls13_inner_plaintext_session(reader, false, false);
+
+        tls_records ccs_records;
+        return_t ret = ccs_records.read(&reader, from_client, ccs);
+        _test_case.test(ret, __FUNCTION__, "accept compatibility CCS before a Handshake fragment");
+        _test_case.assert(0 == reader.get_recordno(from_client), __FUNCTION__, "do not advance the TLS 1.3 record sequence for compatibility CCS");
+        _test_case.assert(reader.get_session_info(from_client).apply_protection(), __FUNCTION__, "preserve the already active TLS 1.3 read protection");
+
+        test_tls13_inner_plaintext_writer outgoing(&writer);
+        binary_t wire;
+        ret = outgoing.write_inner_plaintext(from_client, first_fragment, wire);
+        _test_case.test(ret, __FUNCTION__, "construct a protected Handshake fragment after compatibility CCS");
+        tls_records handshake_records;
+        if (errorcode_t::success == ret) {
+            ret = handshake_records.read(&reader, from_client, wire);
+        }
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept the Handshake fragment after compatibility CCS");
+        _test_case.assert(2 == reader.get_session_info(from_client).get_handshake_fragment().size(), __FUNCTION__,
+                          "retain the incomplete Handshake fragment after compatibility CCS");
+        _test_case.assert(0 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "do not queue an alert for CCS preceding a Handshake fragment");
+    }
+
+    {
+        tls_session writer;
+        tls_session reader;
+        test_configure_tls13_inner_plaintext_session(writer, true, true);
+        test_configure_tls13_inner_plaintext_session(reader, false, false);
+
+        test_tls13_inner_plaintext_writer outgoing(&writer);
+        binary_t wire;
+        return_t ret = outgoing.write_inner_plaintext(from_client, first_fragment, wire);
+        _test_case.test(ret, __FUNCTION__, "construct the first protected Handshake fragment");
+        tls_records handshake_records;
+        if (errorcode_t::success == ret) {
+            ret = handshake_records.read(&reader, from_client, wire);
+        }
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "retain the first protected Handshake fragment");
+        _test_case.assert(2 == reader.get_session_info(from_client).get_handshake_fragment().size(), __FUNCTION__,
+                          "confirm an incomplete Handshake message is pending before CCS");
+
+        tls_records ccs_records;
+        ret = ccs_records.read(&reader, from_client, ccs);
+        _test_case.assert(errorcode_t::unexpected == ret, __FUNCTION__, "reject compatibility CCS between Handshake fragments");
+        _test_case.assert(0 == ccs_records.size(), __FUNCTION__, "do not publish the interleaved compatibility CCS");
+        _test_case.assert(reader.get_session_info(from_client).get_handshake_fragment().empty(), __FUNCTION__,
+                          "clear the incomplete Handshake fragment after fatal interleaving");
+        _test_case.assert(1 == reader.get_recordno(from_client), __FUNCTION__, "leave the protected-record sequence unchanged by the rejected CCS");
+        _test_case.assert(1 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for CCS interleaving");
+    }
+}
+
 static void test_tls12_ccs_valid_client_transition(const char* function_name) {
     // Scenario under test: valid TLS 1.2 client ChangeCipherSpec transition.
     // Action: read and write CCS after both key-exchange messages.
@@ -523,10 +590,16 @@ static void test_tls13_compatibility_ccs_invalid_phase_and_body() {
         _test_case.assert(6 == wire.size(), __FUNCTION__, "serialize outbound server compatibility CCS");
 
         writer.update_session_status(session_status_client_finished);
+        binary_t after_client_finished_wire;
+        ret = ccs.write(from_server, after_client_finished_wire);
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "allow outbound server compatibility CCS after client Finished but before server Finished");
+        _test_case.assert(6 == after_client_finished_wire.size(), __FUNCTION__, "serialize outbound server CCS before server Finished");
+
+        writer.update_session_status(session_status_server_finished);
         binary_t rejected_wire;
         ret = ccs.write(from_server, rejected_wire);
-        _test_case.assert(errorcode_t::unexpected == ret, __FUNCTION__, "reject outbound server compatibility CCS after client peer Finished");
-        _test_case.assert(rejected_wire.empty(), __FUNCTION__, "emit no bytes for outbound server post-Finished CCS");
+        _test_case.assert(errorcode_t::unexpected == ret, __FUNCTION__, "reject outbound server compatibility CCS after server Finished");
+        _test_case.assert(rejected_wire.empty(), __FUNCTION__, "emit no bytes for outbound server CCS after its Finished");
     }
 
     {
@@ -566,10 +639,16 @@ static void test_tls13_compatibility_ccs_invalid_phase_and_body() {
         _test_case.assert(6 == wire.size(), __FUNCTION__, "serialize outbound TLS 1.3 compatibility CCS");
 
         writer.update_session_status(session_status_server_finished);
+        binary_t after_server_finished_wire;
+        ret = ccs.write(from_client, after_server_finished_wire);
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "allow outbound client compatibility CCS after server Finished but before client Finished");
+        _test_case.assert(6 == after_server_finished_wire.size(), __FUNCTION__, "serialize outbound client CCS before client Finished");
+
+        writer.update_session_status(session_status_client_finished);
         binary_t rejected_wire;
         ret = ccs.write(from_client, rejected_wire);
-        _test_case.assert(errorcode_t::unexpected == ret, __FUNCTION__, "reject outbound TLS 1.3 compatibility CCS after peer Finished");
-        _test_case.assert(rejected_wire.empty(), __FUNCTION__, "emit no bytes for outbound post-Finished CCS");
+        _test_case.assert(errorcode_t::unexpected == ret, __FUNCTION__, "reject outbound client compatibility CCS after client Finished");
+        _test_case.assert(rejected_wire.empty(), __FUNCTION__, "emit no bytes for outbound client CCS after its Finished");
     }
 
     {
@@ -657,6 +736,7 @@ static void test_tls12_malformed_ccs_body_rejection() {
 void testcase_gpt_early_data_ccs() {
     test_tls13_early_data_extension_controls_client_protection();
     test_tls13_compatibility_ccs_handshake_window();
+    test_tls13_compatibility_ccs_respects_handshake_fragment_boundary();
     test_tls12_ccs_phase_validation();
     test_tls12_ccs_protected_record_sequence();
     test_tls12_duplicate_ccs_rejection();

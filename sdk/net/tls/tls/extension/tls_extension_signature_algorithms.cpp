@@ -168,6 +168,8 @@ tls_extension_signature_algorithms& tls_extension_signature_algorithms::add(cons
     return *this;
 }
 
+const std::list<tls_sigscheme_t>& tls_extension_signature_algorithms::get_algorithms() const { return _algorithms; }
+
 void tls_extension_signature_algorithms::clear() { _algorithms.clear(); }
 
 }  // namespace net

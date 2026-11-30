@@ -36,6 +36,7 @@ tls_session::tls_session()
       _dtls_record_arrange(nullptr),
       _quic_session(nullptr) {
     _shared.make_share(this);
+    _tls13_ticket_store = std::make_shared<tls_resumption_ticket_store>();
     _tls12_ticket_store = std::make_shared<tls1_2_resumption_ticket_store>();
     _tls_protection.set_session(this);
 }
@@ -50,6 +51,7 @@ tls_session::tls_session(session_type_t type)
       _dtls_record_arrange(nullptr),
       _quic_session(nullptr) {
     _shared.make_share(this);
+    _tls13_ticket_store = std::make_shared<tls_resumption_ticket_store>();
     _tls12_ticket_store = std::make_shared<tls1_2_resumption_ticket_store>();
     set_type(type);
 }
@@ -58,7 +60,9 @@ tls_session* tls_session::duplicate(tls_session_copy_t type) const {
     switch (type) {
         case tls_session_copy_t::resumption: {
             tls_session* duplicated = new tls_session(_type);
-            duplicated->_resumption_tickets = get_resumption_tickets();
+            for (const auto& ticket : get_resumption_tickets()) {
+                duplicated->store_resumption_ticket(ticket);
+            }
             return duplicated;
         }
         default: {
@@ -144,25 +148,25 @@ void tls_session::set_type(session_type_t type) {
 
 session_type_t tls_session::get_type() const { return _type; }
 
-void tls_session::store_resumption_ticket(const tls_resumption_ticket& ticket) {
+void tls_resumption_ticket_store::store(const tls_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
-    for (auto it = _resumption_tickets.begin(); it != _resumption_tickets.end(); ++it) {
-        if (it->identity == ticket.identity) {
-            *it = ticket;
+    for (auto& active : _tickets) {
+        if (active.identity == ticket.identity) {
+            active = ticket;
             return;
         }
     }
-    _resumption_tickets.emplace_back(ticket);
+    _tickets.emplace_back(ticket);
 }
 
-std::vector<tls_resumption_ticket> tls_session::get_resumption_tickets() const {
+std::vector<tls_resumption_ticket> tls_resumption_ticket_store::get() {
     critical_section_guard guard(_lock);
-    return _resumption_tickets;
+    return _tickets;
 }
 
-bool tls_session::find_resumption_ticket(const binary_t& identity, tls_resumption_ticket& ticket) {
+bool tls_resumption_ticket_store::find(const binary_t& identity, tls_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
-    for (const auto& entry : _resumption_tickets) {
+    for (const auto& entry : _tickets) {
         if (entry.identity == identity) {
             ticket = entry;
             return true;
@@ -171,14 +175,54 @@ bool tls_session::find_resumption_ticket(const binary_t& identity, tls_resumptio
     return false;
 }
 
-void tls_session::remove_resumption_ticket(const binary_t& identity) {
+void tls_resumption_ticket_store::remove(const binary_t& identity) {
     critical_section_guard guard(_lock);
-    for (auto it = _resumption_tickets.begin(); it != _resumption_tickets.end();) {
+    for (auto it = _tickets.begin(); it != _tickets.end();) {
         if (it->identity == identity) {
-            it = _resumption_tickets.erase(it);
+            it = _tickets.erase(it);
         } else {
             ++it;
         }
+    }
+}
+
+void tls_session::store_resumption_ticket(const tls_resumption_ticket& ticket) {
+    std::shared_ptr<tls_resumption_ticket_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_ticket_store;
+    }
+    if (store) {
+        store->store(ticket);
+    }
+}
+
+std::vector<tls_resumption_ticket> tls_session::get_resumption_tickets() const {
+    std::shared_ptr<tls_resumption_ticket_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_ticket_store;
+    }
+    return store ? store->get() : std::vector<tls_resumption_ticket>();
+}
+
+bool tls_session::find_resumption_ticket(const binary_t& identity, tls_resumption_ticket& ticket) {
+    std::shared_ptr<tls_resumption_ticket_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_ticket_store;
+    }
+    return store ? store->find(identity, ticket) : false;
+}
+
+void tls_session::remove_resumption_ticket(const binary_t& identity) {
+    std::shared_ptr<tls_resumption_ticket_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_ticket_store;
+    }
+    if (store) {
+        store->remove(identity);
     }
 }
 
@@ -218,6 +262,15 @@ void tls1_2_resumption_ticket_store::remove(const binary_t& identity) {
             ++it;
         }
     }
+}
+
+void tls_session::set_tls13_resumption_ticket_store(const std::shared_ptr<tls_resumption_ticket_store>& store) {
+    std::shared_ptr<tls_resumption_ticket_store> selected = store;
+    if (nullptr == selected) {
+        selected = std::make_shared<tls_resumption_ticket_store>();
+    }
+    critical_section_guard guard(_lock);
+    _tls13_ticket_store = selected;
 }
 
 void tls_session::set_tls1_2_resumption_ticket_store(const std::shared_ptr<tls1_2_resumption_ticket_store>& store) {
@@ -421,6 +474,11 @@ void tls_session::clear_session_status(uint32 status) {
 }
 
 void tls_session::discard_pending_handshake_state() {
+    // A failed handshake or restored connection must not retain a partial
+    // TLS handshake message from the previous protocol state.
+    get_session_info(from_client).clear_handshake_fragment();
+    get_session_info(from_server).clear_handshake_fragment();
+
     // A failed handshake must not carry an unauthenticated TLS 1.2 ticket
     // into a later connection. Keep an already activated ticket untouched.
     auto& secrets = _tls_protection.get_secrets();
@@ -439,6 +497,7 @@ void tls_session::reset_session_status() {
     _status.store(0, std::memory_order_release);
     _sem.signal();
     discard_pending_handshake_state();
+    reset_certificate_request_contexts();
 
     // A fatal alert terminates the current connection. Reset the TLS flow as
     // well as the directional handshake cursors, so a replayed/new connection
@@ -563,7 +622,7 @@ void tls_session::reset_recordno(tls_direction_t dir, protection_space_t space) 
 }
 
 void tls_session::set_recordno(tls_direction_t dir, uint64 recno, protection_space_t space) { get_session_info(dir).set_recordno(recno, space); }
-bool tls_session::register_certificate_request_context(const binary_t& context) {
+bool tls_session::register_certificate_request_context(const binary_t& context, bool pending) {
     critical_section_guard guard(_certificate_request_context_lock);
     for (const auto& registered : _certificate_request_contexts) {
         if (registered.size() == context.size()) {
@@ -580,12 +639,173 @@ bool tls_session::register_certificate_request_context(const binary_t& context) 
         }
     }
     _certificate_request_contexts.push_back(context);
+    if (pending) {
+        _pending_certificate_request_contexts.push_back(context);
+    }
+    return true;
+}
+
+std::vector<binary_t> tls_session::get_pending_certificate_request_contexts() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    return _pending_certificate_request_contexts;
+}
+
+bool tls_session::has_pending_certificate_request_context(const binary_t& context) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    for (const auto& pending : _pending_certificate_request_contexts) {
+        if (pending == context) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool tls_session::complete_pending_certificate_request_context(const binary_t& context) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    for (auto iter = _pending_certificate_request_contexts.begin(); iter != _pending_certificate_request_contexts.end(); ++iter) {
+        if (*iter == context) {
+            _pending_certificate_request_contexts.erase(iter);
+            _certificate_request_signature_algorithms.erase(context);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool tls_session::set_certificate_request_signature_algorithms(const binary_t& context, const std::vector<tls_sigscheme_t>& algorithms) {
+    if (algorithms.empty()) {
+        return false;
+    }
+
+    critical_section_guard guard(_certificate_request_context_lock);
+    for (const auto& pending : _pending_certificate_request_contexts) {
+        if (pending == context) {
+            _certificate_request_signature_algorithms[context] = algorithms;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool tls_session::get_certificate_request_signature_algorithms(const binary_t& context, std::vector<tls_sigscheme_t>& algorithms) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    auto iter = _certificate_request_signature_algorithms.find(context);
+    if (_certificate_request_signature_algorithms.end() == iter) {
+        return false;
+    }
+
+    algorithms = iter->second;
+    return true;
+}
+
+bool tls_session::get_pha_certificate_response_signature_algorithms(std::vector<tls_sigscheme_t>& algorithms) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    if (false == _pha_certificate_response_active) {
+        return false;
+    }
+
+    auto iter = _certificate_request_signature_algorithms.find(_pha_certificate_response_context);
+    if (_certificate_request_signature_algorithms.end() == iter) {
+        return false;
+    }
+
+    algorithms = iter->second;
+    return true;
+}
+
+void tls_session::set_pha_certificate_response(const binary_t& context, bool certificate_present) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    _pha_certificate_response_context = context;
+    _pha_certificate_response_has_certificate = certificate_present;
+    _pha_certificate_response_certificate_seen = false;
+    _pha_certificate_response_certificate_verified = false;
+    _pha_certificate_response_sequence_complete = false;
+    _pha_certificate_response_active = true;
+}
+
+bool tls_session::is_pha_certificate_response_active() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    return _pha_certificate_response_active;
+}
+
+bool tls_session::pha_certificate_response_has_certificate() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    return _pha_certificate_response_active && _pha_certificate_response_has_certificate;
+}
+
+void tls_session::mark_pha_certificate_response_certificate() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    if (_pha_certificate_response_active) {
+        _pha_certificate_response_certificate_seen = true;
+    }
+}
+
+void tls_session::mark_pha_certificate_response_certificate_verified() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    if (_pha_certificate_response_active && _pha_certificate_response_has_certificate) {
+        _pha_certificate_response_certificate_verified = true;
+    }
+}
+
+bool tls_session::pha_certificate_response_certificate_verified() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    return _pha_certificate_response_active && _pha_certificate_response_has_certificate && _pha_certificate_response_certificate_verified;
+}
+
+bool tls_session::is_expected_pha_certificate_response_message(tls_handshake_type_t type) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    if ((false == _pha_certificate_response_active) || _pha_certificate_response_sequence_complete) {
+        return true;
+    }
+
+    if (false == _pha_certificate_response_certificate_seen) {
+        return tls_handshake_type_t::certificate == type;
+    }
+    if (_pha_certificate_response_has_certificate && (false == _pha_certificate_response_certificate_verified)) {
+        return tls_handshake_type_t::certificate_verify == type;
+    }
+    return tls_handshake_type_t::finished == type;
+}
+
+bool tls_session::mark_pha_certificate_response_finished() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    if (false == _pha_certificate_response_active) {
+        return false;
+    }
+
+    bool found = false;
+    for (auto iter = _pending_certificate_request_contexts.begin(); iter != _pending_certificate_request_contexts.end(); ++iter) {
+        if (*iter == _pha_certificate_response_context) {
+            _pending_certificate_request_contexts.erase(iter);
+            _certificate_request_signature_algorithms.erase(_pha_certificate_response_context);
+            found = true;
+            break;
+        }
+    }
+    if (false == found) {
+        return false;
+    }
+
+    _pha_certificate_response_context.clear();
+    _pha_certificate_response_active = false;
+    _pha_certificate_response_has_certificate = false;
+    _pha_certificate_response_certificate_seen = false;
+    _pha_certificate_response_certificate_verified = false;
+    _pha_certificate_response_sequence_complete = true;
     return true;
 }
 
 void tls_session::reset_certificate_request_contexts() {
     critical_section_guard guard(_certificate_request_context_lock);
     _certificate_request_contexts.clear();
+    _pending_certificate_request_contexts.clear();
+    _certificate_request_signature_algorithms.clear();
+    _pha_certificate_response_context.clear();
+    _pha_certificate_response_active = false;
+    _pha_certificate_response_has_certificate = false;
+    _pha_certificate_response_certificate_seen = false;
+    _pha_certificate_response_certificate_verified = false;
+    _pha_certificate_response_sequence_complete = false;
 }
 
 void tls_session::addref() { _shared.addref(); }
@@ -663,6 +883,21 @@ bool tls_session::session_info::has_alert(tls_alertlevel_t level) {
 }
 
 t_key_value<uint8, uint64>& tls_session::session_info::get_keyvalue() { return _kv; }
+
+binary_t tls_session::session_info::get_handshake_fragment() {
+    critical_section_guard guard(_info_lock);
+    return _handshake_fragment;
+}
+
+void tls_session::session_info::set_handshake_fragment(const binary_t& fragment) {
+    critical_section_guard guard(_info_lock);
+    _handshake_fragment = fragment;
+}
+
+void tls_session::session_info::clear_handshake_fragment() {
+    critical_section_guard guard(_info_lock);
+    _handshake_fragment.clear();
+}
 
 void tls_session::schedule(tls_handshake* handshake) {
     if (handshake) {

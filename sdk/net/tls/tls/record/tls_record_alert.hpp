@@ -9,6 +9,7 @@
 #ifndef __HOTPLACE_SDK_NET_TLS_TLS_RECORD_TLSRECORDALERT__
 #define __HOTPLACE_SDK_NET_TLS_TLS_RECORD_TLSRECORDALERT__
 
+#include <functional>
 #include <hotplace/sdk/net/tls/tls/record/tls_record.hpp>
 
 namespace hotplace {
@@ -40,6 +41,10 @@ class HOTPLACE_NET_API tls_record_alert : public tls_record {
     tls_alertlevel_t _level;
     tls_alertdesc_t _desc;
 };
+
+// Drain alerts queued while processing inbound records, serialize them in the
+// opposite direction, and pass the resulting wire bytes to the transport.
+HOTPLACE_NET_API return_t tls_flush_alerts(tls_session* session, tls_direction_t inbound_dir, tls_direction_t outbound_dir, std::function<return_t(binary_t&)> sender);
 
 }  // namespace net
 }  // namespace hotplace

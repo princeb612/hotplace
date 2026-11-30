@@ -82,7 +82,7 @@ struct socket_context_t {
 
 #define DEFAULT_NET_BUFFER_SIZE 1500
 
-struct netbuffer_t {
+struct HOTPLACE_NET_API netbuffer_t {
 #if defined __linux__
     char* buffer;
     size_t buflen;

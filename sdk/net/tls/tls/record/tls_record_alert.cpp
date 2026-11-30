@@ -13,9 +13,11 @@
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_alert.hpp>
+#include <hotplace/sdk/net/tls/tls/record/tls_record_builder.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
+#include <vector>
 
 namespace hotplace {
 namespace net {
@@ -23,6 +25,40 @@ namespace net {
 constexpr char constexpr_alert[] = "alert";
 constexpr char constexpr_level[] = "alert level";
 constexpr char constexpr_desc[] = "alert desc ";
+
+return_t tls_flush_alerts(tls_session* session, tls_direction_t inbound_dir, tls_direction_t outbound_dir, std::function<return_t(binary_t&)> sender) {
+    if ((nullptr == session) || (false == static_cast<bool>(sender))) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    std::vector<tls_session::alert> alerts;
+    session->get_alert(inbound_dir, [&](tls_alertlevel_t level, tls_alertdesc_t desc) -> void { alerts.emplace_back(level, desc); });
+    if (alerts.empty()) {
+        return errorcode_t::success;
+    }
+
+    binary_t wire;
+    return_t ret = errorcode_t::success;
+    for (const auto& alert : alerts) {
+        tls_record_builder builder;
+        auto record = builder.set(session).set(tls_content_type_t::alert).set(outbound_dir).construct().build();
+        if (nullptr == record) {
+            ret = errorcode_t::internal_error;
+            break;
+        }
+
+        *record << new tls_record_alert(session, alert.level, alert.desc);
+        ret = record->write(outbound_dir, wire);
+        record->release();
+        if (errorcode_t::success != ret) {
+            break;
+        }
+    }
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+    return sender(wire);
+}
 
 tls_record_alert::tls_record_alert(tls_session* session) : tls_record(tls_content_type_t::alert, session), _level(tls_alertlevel_t{}), _desc(tls_alertdesc_t::unknown) {}
 

@@ -19,6 +19,18 @@ class HOTPLACE_NET_API tls_handshake_certificate_request : public tls_handshake 
     virtual ~tls_handshake_certificate_request();
 
     const binary_t& get_request_context() const;
+    /**
+     * Set the TLS 1.3 CertificateRequest context.
+     *
+     * The main-handshake context MUST be empty. For post-handshake
+     * authentication, the context MUST be unique within the connection and
+     * the server SHOULD make it unpredictable to the client (RFC 8446
+     * Section 4.3.2 / RFC 9846 Section 4.4.2). The caller should therefore
+     * supply cryptographically random bytes and retain the value to correlate
+     * the peer's Certificate response. Empty post-handshake contexts remain
+     * accepted for protocol interoperability; they do not satisfy the
+     * unpredictability recommendation.
+     */
     void set_request_context(const binary_t& context);
 
    protected:

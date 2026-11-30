@@ -13,8 +13,10 @@
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/basic/trial/tls_composer.hpp>
 #include <hotplace/sdk/net/basic/trial/trial_tls_server_socket.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_new_session_ticket.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_alert.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_application_data.hpp>
+#include <hotplace/sdk/net/tls/tls/record/tls_record_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/tls.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
@@ -23,7 +25,11 @@ namespace hotplace {
 namespace net {
 
 trial_tls_server_socket::trial_tls_server_socket(tls_version_t minspec, tls_version_t maxspec)
-    : naive_tcp_server_socket(), _minspec(minspec), _maxspec(maxspec), _tls12_ticket_store(std::make_shared<tls1_2_resumption_ticket_store>()) {}
+    : naive_tcp_server_socket(),
+      _minspec(minspec),
+      _maxspec(maxspec),
+      _tls13_ticket_store(std::make_shared<tls_resumption_ticket_store>()),
+      _tls12_ticket_store(std::make_shared<tls1_2_resumption_ticket_store>()) {}
 
 trial_tls_server_socket::~trial_tls_server_socket() {}
 
@@ -31,6 +37,7 @@ return_t trial_tls_server_socket::tls_accept(socket_context_t** handle, socket_t
     return_t ret = errorcode_t::success;
     __try2 {
         auto session = new tls_session(session_type_t::tls);
+        session->set_tls13_resumption_ticket_store(_tls13_ticket_store);
         session->set_tls1_2_resumption_ticket_store(_tls12_ticket_store);
         auto context = new socket_context_t(cli_socket);
 
@@ -98,7 +105,9 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
             __leave2;
         }
 
-        const bool tls12_stream = (session_type_t::tls == session->get_type()) && session->get_tls_protection().is_kindof_tls1_2();
+        const bool tls_stream = (session_type_t::tls == session->get_type());
+        const bool tls12_stream = tls_stream && session->get_tls_protection().is_kindof_tls1_2();
+        const bool tls13_stream = tls_stream && session->get_tls_protection().is_kindof_tls1_3();
         auto read_and_produce = [&]() -> return_t {
             return_t read_ret = errorcode_t::success;
             if (read_socket_recv & mode) {
@@ -122,6 +131,24 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
                 // iocp & epoll, handshake, alert. The status hook may compose
                 // and send the server's next handshake flight synchronously.
                 read_ret = session->get_secure_prosumer()->produce(session, from_client, (byte_t*)ptr_data, ptr_size);
+                // A TLS 1.3 parser or protocol-state failure can queue a fatal alert
+                // with bad_format/handshake_failure as well as verification_failure.
+                // Flush every locally generated fatal alert before retiring the session.
+                if ((errorcode_t::success != read_ret) && tls13_stream && (false == session->is_terminal()) && session->has_alert(from_client, tls_alertlevel_t::fatal)) {
+                    return_t alert_ret = tls_flush_alerts(session, from_client, from_server, [this, handle](binary_t& wire) -> return_t {
+                        size_t sent = 0;
+                        return_t send_ret = naive_tcp_server_socket::send(handle, (char*)wire.data(), wire.size(), &sent);
+                        if (errorcode_t::success != send_ret) {
+                            return send_ret;
+                        }
+                        return (sent == wire.size()) ? errorcode_t::success : errorcode_t::send_failure;
+                    });
+                    session->mark_terminal();
+                    session->reset_session_status();
+                    if (errorcode_t::success != alert_ret) {
+                        read_ret = alert_ret;
+                    }
+                }
                 if ((errorcode_t::success != read_ret) && tls12_stream) {
                     session->mark_terminal();
                 }
@@ -129,9 +156,9 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
             return read_ret;
         };
 
-        if (tls12_stream) {
-            // Serialize socket receive and TLS parsing as one operation for
-            // TLS 1.2 only; TLS 1.3 and DTLS retain their existing path.
+        if (tls_stream) {
+            // Serialize TLS stream parsing and alert-record writes against
+            // concurrent application-record serialization in both versions.
             critical_section_guard io_guard(session->get_tls_io_lock());
             ret = read_and_produce();
         } else {
@@ -172,7 +199,7 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
         auto send_impl = [&]() -> return_t {
             return_t send_ret = errorcode_t::success;
             __try2 {
-                if (tls12_stream && session->is_terminal()) {
+                if (session->is_terminal()) {
                     send_ret = errorcode_t::disconnect;
                     __leave2;
                 }
@@ -214,18 +241,14 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
                 auto send_application_data = [&]() -> return_t {
                     peer_renegotiation_pending = false;
                     application_transport_attempted = false;
-                    if (false == tls12_stream) {
-                        return send_record();
-                    }
-
                     critical_section_guard io_guard(session->get_tls_io_lock());
                     if (session->is_terminal()) {
                         return errorcode_t::disconnect;
                     }
-                    // Inspect flow under the same lock that protects record
-                    // serialization. The receive thread may have processed
-                    // ClientHello while this application sender waited.
-                    if (tls_flow_t::renegotiation == protection->get_flow()) {
+                    // TLS 1.2 may join a peer-initiated renegotiation. TLS 1.3
+                    // uses the same lock to serialize traffic-key/record-number
+                    // changes with the receive-side alert path.
+                    if (tls12_stream && (tls_flow_t::renegotiation == protection->get_flow())) {
                         peer_renegotiation_pending = true;
                         return errorcode_t::success;
                     }
@@ -314,6 +337,122 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
         } else {
             // Preserve the pre-existing TLS 1.3/DTLS send path.
             ret = send_impl();
+        }
+    }
+    __finally2 {}
+    return ret;
+}
+
+return_t trial_tls_server_socket::issue_new_session_ticket(socket_context_t* handle) {
+    return_t ret = errorcode_t::success;
+    tls_record* record = nullptr;
+    __try2 {
+        if (nullptr == handle) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto session = handle->handle.session;
+        if (nullptr == session) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+        if (INVALID_SOCKET == handle->fd) {
+            ret = errorcode_t::not_open;
+            __leave2;
+        }
+
+        auto& protection = session->get_tls_protection();
+        if ((session_type_t::tls != session->get_type()) || (false == protection.is_kindof_tls1_3())) {
+            ret = errorcode_t::not_supported;
+            __leave2_trace(ret);
+        }
+        // Serialize the state check, ticket creation, and protected record
+        // write against concurrent application-data and handshake I/O.
+        critical_section_guard io_guard(session->get_tls_io_lock());
+
+        if (session->is_terminal()) {
+            ret = errorcode_t::disconnect;
+            __leave2;
+        }
+
+        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+        const uint32 current_status = session->get_session_status();
+        if ((tls_flow_t::one_rtt != protection.get_flow()) || (finished_status != (current_status & finished_status))) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        tls_record_builder builder;
+        record = builder.set(from_server).construct().set_protected(true).build(tls_content_type_t::handshake, session);
+        if (nullptr == record) {
+            ret = errorcode_t::internal_error;
+            __leave2;
+        }
+        *record << new tls_handshake_new_session_ticket(session);
+
+        binary_t wire;
+        ret = record->write(from_server, wire);
+        if (errorcode_t::success != ret) {
+            __leave2_trace(ret);
+        }
+        if (wire.empty()) {
+            ret = errorcode_t::internal_error;
+            __leave2;
+        }
+
+        size_t sent = 0;
+        ret = naive_tcp_server_socket::send(handle, (char*)wire.data(), wire.size(), &sent);
+        if ((errorcode_t::success == ret) && (sent != wire.size())) {
+            ret = errorcode_t::send_failure;
+        }
+        if (errorcode_t::success != ret) {
+            // The ticket and record sequence may already have been committed
+            // locally. A failed transport write makes this connection unusable.
+            session->mark_terminal();
+            retire_transport(handle);
+        }
+    }
+    __finally2 {
+        if (record) {
+            record->release();
+        }
+    }
+    return ret;
+}
+
+return_t trial_tls_server_socket::request_post_handshake_auth(socket_context_t* handle, const binary_t& request_context,
+                                                              std::function<return_t(tls_handshake_certificate_request*)> configure) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        if (nullptr == handle) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto session = handle->handle.session;
+        if (nullptr == session) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+        if (INVALID_SOCKET == handle->fd) {
+            ret = errorcode_t::not_open;
+            __leave2;
+        }
+
+        ret = session->get_tls_composer()->request_post_handshake_auth(request_context, configure, [this, handle](tls_session*, binary_t& wire) -> return_t {
+            size_t sent = 0;
+            return_t send_ret = naive_tcp_server_socket::send(handle, (char*)wire.data(), wire.size(), &sent);
+            if (errorcode_t::success != send_ret) {
+                return send_ret;
+            }
+            if (sent != wire.size()) {
+                return errorcode_t::send_failure;
+            }
+            return errorcode_t::success;
+        });
+        if ((errorcode_t::success != ret) && session->is_terminal()) {
+            retire_transport(handle);
         }
     }
     __finally2 {}
