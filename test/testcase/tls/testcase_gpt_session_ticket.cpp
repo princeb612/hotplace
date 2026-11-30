@@ -3193,22 +3193,7 @@ static void test_tls12_abbreviated_ticket_discards_renewal_on_invalid_client_fin
     _test_case.assert(1 == handshake_failure_count, __FUNCTION__, "queue exactly one fatal handshake_failure for invalid Client Finished");
 }
 
-static void test_tls_session_status_hook_propagates_error() {
-    // Scenario under test: a synchronous session-status observer fails while composing a server flight.
-    // Action: return send_failure from the installed status hook.
-    // Expected: preserve the status update and return the observer's transport error to the caller.
-    _test_case.begin("TLS session status hook propagates transport failure");
-
-    tls_session session;
-    session.set_hook_change_session_status([](tls_session*, uint32) -> return_t { return errorcode_t::send_failure; });
-
-    return_t ret = session.update_session_status(session_status_client_hello);
-    _test_case.assert(errorcode_t::send_failure == ret, __FUNCTION__, "return the status-hook transport failure");
-    _test_case.assert(0 != (session.get_session_status() & session_status_client_hello), __FUNCTION__, "retain the status update before notifying the hook");
-}
-
 void testcase_gpt_session_ticket() {
-    test_tls_session_status_hook_propagates_error();
     test_tls12_new_session_ticket_wire_format();
     test_tls12_new_session_ticket_requires_client_finished();
     test_tls12_server_ticket_confirmation_store();

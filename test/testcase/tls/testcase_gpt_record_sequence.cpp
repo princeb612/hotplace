@@ -46,9 +46,10 @@ static void test_configure_tls12_record_sequence_session(tls_session& session, b
 }
 
 static void test_tls12_batch_serialization_failure_is_terminal() {
-    // Scenario: a TLS 1.2 record batch serializes one record, then fails on the next record at sequence exhaustion.
+    // Scenario under test: a TLS 1.2 record batch serializes one record, then fails on the next record at sequence exhaustion.
     // Action: serialize the batch and attempt a later direct record write.
     // Expected: no transport callback is invoked and the session refuses all further record I/O.
+    _test_case.begin("TLS 1.2 record batch serialization failure is terminal");
     const char* function_name = __FUNCTION__;
     constexpr uint64 terminal_recordno = ~static_cast<uint64>(0);
     const binary_t plaintext{'b', 'a', 't'};
@@ -85,11 +86,12 @@ static void test_tls12_batch_serialization_failure_is_terminal() {
 }
 
 static void test_tls12_application_data_sequence_reserve() {
-    // Scenario: one TLS 1.2 directional sequence reaches the first reserved value.
+    // Scenario under test: one TLS 1.2 directional sequence reaches the first reserved value.
     // Action: accept the preceding application-data record, then try application
     // data again on both the writer and reader at the reserve boundary.
     // Expected: exactly 65,535 sequence values remain unused; the refusal does
     // not consume the counter or mark the session terminal.
+    _test_case.begin("TLS 1.2 application-data sequence reserve");
     const char* function_name = __FUNCTION__;
     constexpr uint64 sequence_max = ~static_cast<uint64>(0);
     constexpr uint64 reserve = 65535;
@@ -154,11 +156,12 @@ static void test_tls12_application_data_sequence_reserve() {
 }
 
 static void test_tls12_inbound_application_data_reserve_retires_secure_consumer() {
-    // Scenario: a peer sends protected TLS 1.2 application data after the local
+    // Scenario under test: a peer sends protected TLS 1.2 application data after the local
     // receive direction has entered its reserved sequence range.
     // Action: pass the record through the secure prosumer, not only the record API.
     // Expected: refuse the record, retire the TLS session/secure consumer, and
     // wake application readers instead of leaving the same record buffered forever.
+    _test_case.begin("TLS 1.2 inbound application-data reserve retires secure consumer");
     const char* function_name = __FUNCTION__;
     constexpr uint64 sequence_max = ~static_cast<uint64>(0);
     constexpr uint64 reserve = 65535;
@@ -185,9 +188,10 @@ static void test_tls12_inbound_application_data_reserve_retires_secure_consumer(
 }
 
 static void test_tls12_record_sequence_no_wrap() {
-    // Scenario: a TLS 1.2 directional record sequence reaches its final representable transition.
+    // Scenario under test: a TLS 1.2 directional record sequence reaches its final representable transition.
     // Action: transmit and receive the record using UINT64_MAX - 1, then attempt another record.
     // Expected: the final non-wrapping record succeeds; the next read/write is rejected without wrapping.
+    _test_case.begin("TLS 1.2 record sequence does not wrap");
     const char* function_name = __FUNCTION__;
     constexpr uint64 terminal_recordno = ~static_cast<uint64>(0);
     const binary_t plaintext{'s', 'e', 'q'};

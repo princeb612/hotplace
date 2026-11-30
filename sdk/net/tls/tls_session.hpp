@@ -172,6 +172,7 @@ enum session_conf_t : uint16 {
     session_tls12_secure_renegotiation_offered = 0x2018,    // RFC 5746: initial ClientHello signaled secure renegotiation
     session_tls12_secure_renegotiation = 0x2019,            // RFC 5746: secure renegotiation was established
     session_server_psk_is_resumption = 0x201A,              // TLS 1.3: selected server PSK came from a resumption ticket
+    session_client_cipher_suites_offer_observed = 0x201B,   // ClientHello cipher_suites vector was processed
     // debug
     session_debug_deprecated_ciphersuite = 0x3001,  // to test unsupported cipher suite
 };

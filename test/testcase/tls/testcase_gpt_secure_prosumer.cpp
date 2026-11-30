@@ -121,22 +121,10 @@ class secure_prosumer_test_fixture : public hotplace::net::secure_prosumer {
     }
 };
 
-class dtls_fragment_test_handshake : public hotplace::net::tls_handshake {
-   public:
-    dtls_fragment_test_handshake(hotplace::net::tls_handshake_type_t type, hotplace::net::tls_session* session, size_t size)
-        : tls_handshake(type, session), _body(size, 0x5a) {}
-
-   protected:
-    hotplace::return_t do_write_body(hotplace::net::tls_direction_t, hotplace::binary_t& bin) override {
-        bin.insert(bin.end(), _body.begin(), _body.end());
-        return hotplace::errorcode_t::success;
-    }
-
-   private:
-    hotplace::binary_t _body;
-};
-
-static void test_secure_prosumer_fatal_alert(const char* testcase_name) {
+static void test_secure_prosumer_fatal_alert() {
+    // Scenario under test: TLS secure prosumer fatal-alert termination.
+    _test_case.begin("TLS secure prosumer fatal-alert termination");
+    const char* testcase_name = __FUNCTION__;
     // Scenario under test: secure_prosumer stops processing application data after a fatal TLS alert.
     // Action: deliver a fatal alert followed by application-data bytes through the prosumer.
     // Expected: surface the fatal alert and do not process data that follows it.
@@ -174,7 +162,10 @@ static void test_secure_prosumer_fatal_alert(const char* testcase_name) {
     }
 }
 
-static void test_secure_prosumer_queue_lifecycle(const char* testcase_name) {
+static void test_secure_prosumer_queue_lifecycle() {
+    // Scenario under test: TLS secure prosumer application-data queue lifecycle.
+    _test_case.begin("TLS secure prosumer application-data queue lifecycle");
+    const char* testcase_name = __FUNCTION__;
     // Scenario under test: secure_prosumer application-data queue lifecycle.
     // Action: enqueue, partially dequeue, and drain application payloads.
     // Expected: preserve byte order and queue accounting across partial reads.
@@ -259,7 +250,10 @@ static void test_secure_prosumer_queue_lifecycle(const char* testcase_name) {
     _test_case.assert((hotplace::errorcode_t::disconnect == ret) && (0 == cbread), testcase_name, "terminal status follows the last queued item");
 }
 
-static void test_secure_prosumer_transport_disconnect(const char* testcase_name) {
+static void test_secure_prosumer_transport_disconnect() {
+    // Scenario under test: TLS secure prosumer transport-disconnect lifecycle.
+    _test_case.begin("TLS secure prosumer transport-disconnect lifecycle");
+    const char* testcase_name = __FUNCTION__;
     // Scenario under test: secure_prosumer explicit transport disconnect and close ordering.
     // Action: close the client transport while readers and TLS shutdown are pending.
     // Expected: notify readers before TLS shutdown and socket cleanup, without reporting a remote close.
@@ -297,82 +291,8 @@ static void test_secure_prosumer_transport_disconnect(const char* testcase_name)
 #endif
 }
 
-static void test_secure_prosumer_send_and_dtls(const char* testcase_name) {
-    // Scenario under test: secure_prosumer send callback failure and DTLS transport behavior.
-    // Action: force a TLS record send callback failure and exercise DTLS send/receive paths.
-    // Expected: propagate transport errors and preserve the correct datagram behavior.
-    hotplace::return_t ret = hotplace::errorcode_t::success;
-    hotplace::net::tls_session session(hotplace::net::session_type_t::tls);
-    hotplace::net::tls_records records;
-    bool send_callback_called = false;
-    ret = records.write(&session, hotplace::net::from_client, [&](hotplace::net::tls_session*, hotplace::binary_t&) -> hotplace::return_t {
-        send_callback_called = true;
-        return hotplace::errorcode_t::internal_error;
-    });
-    _test_case.assert((hotplace::errorcode_t::internal_error == ret) && send_callback_called, testcase_name, "TLS record writer returns the send callback failure");
-
-    hotplace::net::tls_session handshake_session(hotplace::net::session_type_t::tls);
-    hotplace::net::tls_composer composer(&handshake_session);
-    composer.set_minver(hotplace::net::tls_version_t::tls1_3);
-    composer.set_maxver(hotplace::net::tls_version_t::tls1_3);
-    size_t handshake_send_calls = 0;
-    ret = composer.handshake(hotplace::net::from_client, 1, [&](hotplace::net::tls_session*, hotplace::binary_t&) -> hotplace::return_t {
-        ++handshake_send_calls;
-        return hotplace::errorcode_t::internal_error;
-    });
-    _test_case.assert((hotplace::errorcode_t::internal_error == ret) && (1 == handshake_send_calls), testcase_name,
-                      "TLS client handshake stops at ClientHello send failure and propagates its status");
-
-    hotplace::net::tls_session timeout_session(hotplace::net::session_type_t::tls);
-    hotplace::net::tls_composer timeout_composer(&timeout_session);
-    timeout_composer.set_minver(hotplace::net::tls_version_t::tls1_3);
-    timeout_composer.set_maxver(hotplace::net::tls_version_t::tls1_3);
-    size_t timeout_send_calls = 0;
-    ret = timeout_composer.handshake(hotplace::net::from_client, 1, [&](hotplace::net::tls_session*, hotplace::binary_t&) -> hotplace::return_t {
-        ++timeout_send_calls;
-        return hotplace::errorcode_t::success;
-    });
-    _test_case.assert((hotplace::errorcode_t::timeout == ret) && (1 == timeout_send_calls), testcase_name,
-                      "TLS client handshake propagates the ServerHello wait timeout");
-
-    hotplace::net::tls_session partial_status_session(hotplace::net::session_type_t::tls);
-    partial_status_session.update_session_status(hotplace::net::session_status_server_hello);
-    ret = partial_status_session.wait_change_session_status(hotplace::net::session_status_server_hello | hotplace::net::session_status_server_cert, 1);
-    _test_case.assert(hotplace::errorcode_t::timeout == ret, testcase_name, "session status wait does not accept a partial status mask");
-
-    hotplace::net::tls_session dtls_session(hotplace::net::session_type_t::dtls);
-    auto& publisher = dtls_session.get_dtls_record_publisher();
-    publisher.set_fragment_size(128);
-    auto dtls_record = new hotplace::net::tls_record_handshake(&dtls_session);
-    dtls_record->get_handshakes().add(new dtls_fragment_test_handshake(hotplace::net::tls_handshake_type_t::client_hello, &dtls_session, 100));
-    dtls_record->get_handshakes().add(new dtls_fragment_test_handshake(hotplace::net::tls_handshake_type_t::server_hello, &dtls_session, 100));
-    dtls_record->get_handshakes().add(new dtls_fragment_test_handshake(hotplace::net::tls_handshake_type_t::encrypted_extensions, &dtls_session, 100));
-
-    size_t successful_fragments = 0;
-    ret = publisher.publish(dtls_record, hotplace::net::from_client, [&](hotplace::net::tls_session*, hotplace::binary_t&) -> hotplace::return_t {
-        ++successful_fragments;
-        return hotplace::errorcode_t::success;
-    });
-    _test_case.assert((hotplace::errorcode_t::success == ret) && (successful_fragments > 2), testcase_name, "DTLS handshake publisher emits multiple fragments");
-
-    size_t failed_send_calls = 0;
-    ret = publisher.publish(dtls_record, hotplace::net::from_client, [&](hotplace::net::tls_session*, hotplace::binary_t&) -> hotplace::return_t {
-        ++failed_send_calls;
-        return (2 == failed_send_calls) ? hotplace::errorcode_t::internal_error : hotplace::errorcode_t::success;
-    });
-    _test_case.assert((hotplace::errorcode_t::internal_error == ret) && (2 == failed_send_calls), testcase_name,
-                      "DTLS publisher propagates a mid-stream send failure and skips remaining fragments");
-    dtls_record->release();
-}
-
 void testcase_gpt_secure_prosumer() {
-    // Scenario under test: TLS secure prosumer queue consumption.
-    // Action: enqueue application data.
-    // Expected: fatal TLS alert terminates record processing.
-    _test_case.begin("TLS secure prosumer queue consumption");
-
-    test_secure_prosumer_fatal_alert(__FUNCTION__);
-    test_secure_prosumer_queue_lifecycle(__FUNCTION__);
-    test_secure_prosumer_transport_disconnect(__FUNCTION__);
-    test_secure_prosumer_send_and_dtls(__FUNCTION__);
+    test_secure_prosumer_fatal_alert();
+    test_secure_prosumer_queue_lifecycle();
+    test_secure_prosumer_transport_disconnect();
 }

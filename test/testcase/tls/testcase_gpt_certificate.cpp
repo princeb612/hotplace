@@ -215,9 +215,9 @@ static void test_tls13_certificate_verify_signature_failure() {
 }
 
 static void test_tls13_certificate_request_signature_algorithms() {
-    // Scenario under test: TLS 1.3 CertificateRequest signature_algorithms context.
-    // Action: serialize CertificateRequest with signature_algorithms.
-    // Expected: preserve ClientHello offer while writing CertificateRequest.
+    // Scenario under test: TLS 1.3 CertificateRequest keeps its signature-scheme offer separate from the ClientHello offer.
+    // Action: serialize and parse valid and malformed CertificateRequest signature_algorithms extensions.
+    // Expected: preserve both independent offer lists; reject a missing extension with missing_extension and malformed vectors with decode_error.
     _test_case.begin("TLS 1.3 CertificateRequest signature_algorithms context");
 
     tls_session writer;
@@ -288,8 +288,9 @@ static void test_tls13_certificate_request_signature_algorithms() {
     _test_case.assert(missing_extension, __FUNCTION__, "queue missing_extension alert");
 
     const auto test_bad_vector = [&](const char* name, const binary_t& extension_body) -> void {
-        // Scenario under test: the named test-case variant.
-        // Expected: reject malformed SignatureSchemeList.
+        // Scenario under test: CertificateRequest carries an empty, odd, truncated, or trailing-byte SignatureSchemeList.
+        // Action: encode the supplied malformed extension body and parse the CertificateRequest.
+        // Expected: reject the malformed vector and queue fatal decode_error.
         _test_case.begin(name);
         binary_t body{0x00};  // empty certificate_request_context
         uint16 extensions_len = (uint16)(4 + extension_body.size());
@@ -322,8 +323,9 @@ static void test_tls13_certificate_request_signature_algorithms() {
     test_bad_vector("CertificateRequest truncated SignatureSchemeList", binary_t{0x00, 0x04, 0x08, 0x04});
     test_bad_vector("CertificateRequest trailing SignatureSchemeList bytes", binary_t{0x00, 0x02, 0x08, 0x04, 0x00});
 
-    // Scenario under test: CertificateRequest extension vector declared-length mismatch.
-    // Expected: reject mismatched CertificateRequest extensions length.
+    // Scenario under test: CertificateRequest declares an extension vector longer than the bytes present.
+    // Action: parse a CertificateRequest whose outer extensions length exceeds its encoded extension bytes.
+    // Expected: reject the malformed message and queue fatal decode_error.
     _test_case.begin("CertificateRequest extension vector declared-length mismatch");
     binary_t bad_body{0x00};
     binary_append(bad_body, (uint16)8, hton16);  // declares 8 bytes; only 7 follow
@@ -349,6 +351,76 @@ static void test_tls13_certificate_request_signature_algorithms() {
     binary_t no_extension_wire;
     ret = no_extension_request.write(from_server, no_extension_wire);
     _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "refuse to write CertificateRequest without signature_algorithms");
+}
+
+static void test_tls12_client_hello_signature_algorithms_vector() {
+    // Scenario under test: TLS 1.2 ClientHello signature_algorithms vector structure.
+    // Action: parse one valid pair and malformed empty, odd, truncated, and trailing-byte vectors.
+    // Expected: accept one complete pair and reject every malformed vector with decode_error.
+    const auto make_client_hello = [](const binary_t& signature_algorithms) -> binary_t {
+        binary_t extension;
+        binary_append(extension, (uint16)tls_extension_type_t::signature_algorithms, hton16);
+        binary_append(extension, (uint16)signature_algorithms.size(), hton16);
+        binary_append(extension, signature_algorithms);
+
+        binary_t body{0x03, 0x03};          // TLS 1.2 legacy_version.
+        body.insert(body.end(), 32, 0x5a);  // Random.
+        body.push_back(0);                  // Empty session_id.
+        binary_append(body, (uint16)2, hton16);
+        binary_append(body, (uint16)0x002f, hton16);  // TLS_RSA_WITH_AES_128_CBC_SHA.
+        body.push_back(1);
+        body.push_back(0);  // null compression.
+        binary_append(body, (uint16)extension.size(), hton16);
+        binary_append(body, extension);
+
+        binary_t message;
+        message.push_back((byte_t)tls_handshake_type_t::client_hello);
+        message.push_back((byte_t)(body.size() >> 16));
+        message.push_back((byte_t)(body.size() >> 8));
+        message.push_back((byte_t)body.size());
+        binary_append(message, body);
+        return message;
+    };
+
+    // A complete SHA256/RSA pair is accepted and retained in the ClientHello offer.
+    {
+        _test_case.begin("TLS 1.2 ClientHello accepts one complete SignatureAndHashAlgorithm pair");
+        tls_session session;
+        session.get_tls_protection().set_tls_version(tls1_2);
+        binary_t wire = make_client_hello(binary_t{0x00, 0x02, 0x04, 0x01});
+        size_t pos = 0;
+        auto parsed = tls_handshake::read(&session, from_client, wire.data(), wire.size(), pos);
+        _test_case.assert(nullptr != parsed, __FUNCTION__, "accept a complete two-byte signature algorithm pair");
+        if (nullptr != parsed) {
+            auto& context = session.get_tls_protection().get_protection_context();
+            _test_case.assert(context.is_signature_algorithm_offered(tls_sigscheme_t::rsa_pkcs1_sha256), __FUNCTION__, "retain the parsed RSA/SHA-256 offer");
+            _test_case.assert(wire.size() == pos, __FUNCTION__, "consume exactly the complete ClientHello");
+            parsed->release();
+        }
+    }
+
+    const auto test_bad_vector = [&](const char* name, const binary_t& signature_algorithms) -> void {
+        // Scenario under test: TLS 1.2 ClientHello carries an empty, odd, truncated, or trailing-byte signature_algorithms vector.
+        // Action: encode the supplied malformed vector and parse the ClientHello with a fresh session.
+        // Expected: reject with one fatal decode_error and do not commit a partial signature-scheme offer.
+        _test_case.begin(name);
+        tls_session session;
+        session.get_tls_protection().set_tls_version(tls1_2);
+        binary_t wire = make_client_hello(signature_algorithms);
+        size_t pos = 0;
+        auto parsed = tls_handshake::read(&session, from_client, wire.data(), wire.size(), pos);
+        _test_case.assert(nullptr == parsed, __FUNCTION__, "reject malformed TLS 1.2 ClientHello signature_algorithms vector");
+        auto& context = session.get_tls_protection().get_protection_context();
+        _test_case.assert(false == context.is_signature_algorithm_offered(tls_sigscheme_t::rsa_pkcs1_sha256), __FUNCTION__,
+                          "do not commit a complete pair from a malformed signature_algorithms vector");
+        size_t decode_error_count = test_count_fatal_alert(session, from_client, tls_alertdesc_t::decode_error);
+        _test_case.assert(1 == decode_error_count, __FUNCTION__, "queue exactly one fatal decode_error");
+    };
+
+    test_bad_vector("TLS 1.2 ClientHello rejects an empty signature_algorithms vector", binary_t{0x00, 0x00});
+    test_bad_vector("TLS 1.2 ClientHello rejects an odd signature_algorithms vector", binary_t{0x00, 0x01, 0x04});
+    test_bad_vector("TLS 1.2 ClientHello rejects a truncated signature_algorithms vector", binary_t{0x00, 0x04, 0x04, 0x01});
+    test_bad_vector("TLS 1.2 ClientHello rejects trailing bytes beyond the declared signature_algorithms vector", binary_t{0x00, 0x02, 0x04, 0x01, 0x00});
 }
 
 static void test_tls13_pha_certificate_context_and_empty_decline() {
@@ -986,6 +1058,9 @@ static return_t make_test_tls13_post_handshake_certificate_request(binary_t& mes
 }
 
 static void test_tls13_certificate_request_rejects_selected_psk_on_read() {
+    // Scenario under test: a TLS 1.3 main-handshake CertificateRequest follows a committed PSK selection.
+    // Action: parse the request with selected_identity zero and nonzero under both PSK key-exchange modes.
+    // Expected: reject every selected-PSK case with fatal unexpected_message while preserving protected-alert flush state.
     _test_case.begin("TLS 1.3 CertificateRequest reader rejects selected PSK in main handshake");
 
     binary_t request_message;
@@ -1042,6 +1117,9 @@ static void test_tls13_certificate_request_rejects_selected_psk_on_read() {
 }
 
 static void test_tls13_certificate_request_rejects_selected_psk_on_write() {
+    // Scenario under test: the server attempts to write a TLS 1.3 main-handshake CertificateRequest after PSK selection.
+    // Action: serialize requests after selected_identity zero and nonzero under both PSK key-exchange modes.
+    // Expected: refuse serialization with invalid_parameter and emit no handshake bytes.
     _test_case.begin("TLS 1.3 CertificateRequest writer refuses selected PSK in main handshake");
 
     {
@@ -1065,6 +1143,9 @@ static void test_tls13_certificate_request_rejects_selected_psk_on_write() {
 }
 
 static void test_tls13_certificate_request_allows_declined_psk() {
+    // Scenario under test: the client offered PSK identities but the server declined resumption.
+    // Action: read and write a main-handshake CertificateRequest with no selected_identity committed.
+    // Expected: permit CertificateRequest processing and queue no fatal alert.
     _test_case.begin("TLS 1.3 CertificateRequest remains available when offered PSK is declined");
 
     binary_t request_message;
@@ -1097,6 +1178,9 @@ static void test_tls13_certificate_request_allows_declined_psk() {
 }
 
 static void test_tls13_certificate_request_allows_psk_post_handshake_when_offered() {
+    // Scenario under test: a PSK-resumed TLS 1.3 connection negotiated post_handshake_auth.
+    // Action: read and write a post-handshake CertificateRequest after both Finished messages.
+    // Expected: permit the PSK-authenticated PHA request and emit no fatal alert.
     _test_case.begin("TLS 1.3 PSK post-handshake CertificateRequest is allowed when PHA was offered");
 
     binary_t request_message;
@@ -1129,6 +1213,9 @@ static void test_tls13_certificate_request_allows_psk_post_handshake_when_offere
 }
 
 static void test_tls13_certificate_request_rejects_psk_post_handshake_without_offer() {
+    // Scenario under test: a PSK-resumed TLS 1.3 connection did not negotiate post_handshake_auth.
+    // Action: read and write a post-handshake CertificateRequest despite the missing PHA offer.
+    // Expected: reject both directions with fatal unexpected_message on read and no serialized bytes on write.
     _test_case.begin("TLS 1.3 PSK post-handshake CertificateRequest requires PHA offer");
 
     binary_t request_message;
@@ -1168,6 +1255,9 @@ static void test_tls13_certificate_request_rejects_psk_post_handshake_without_of
 }
 
 static void test_tls13_certificate_request_rejects_client_finished_without_server_finished() {
+    // Scenario under test: client Finished is recorded but server Finished has not completed the main handshake.
+    // Action: read and write a post-handshake CertificateRequest with only the client Finished state set.
+    // Expected: reject the incomplete Finished pair with fatal unexpected_message on read and no write output.
     _test_case.begin("TLS 1.3 CertificateRequest rejects client-Finished-only handshake state");
 
     binary_t post_handshake_request_message;
@@ -1212,6 +1302,9 @@ static void test_tls13_certificate_request_rejects_client_finished_without_serve
 }
 
 static void test_tls13_certificate_request_rejects_server_finished_only_state() {
+    // Scenario under test: server Finished is recorded but client Finished has not completed the main handshake.
+    // Action: read and write a post-handshake CertificateRequest with only the server Finished state set.
+    // Expected: reject before PHA begins with fatal unexpected_message on read and no write output.
     _test_case.begin("TLS 1.3 CertificateRequest rejects server-Finished-only state");
 
     binary_t post_handshake_request_message;
@@ -1256,6 +1349,9 @@ static void test_tls13_certificate_request_rejects_server_finished_only_state() 
 }
 
 static void test_tls13_certificate_request_post_handshake_offer_gate() {
+    // Scenario under test: post-handshake CertificateRequest is permitted only when the client offered PHA.
+    // Action: exercise read and write paths with PHA absent and present, before a response is active.
+    // Expected: reject unoffered requests and accept offered requests in both directions.
     _test_case.begin("TLS 1.3 CertificateRequest post-handshake PHA offer gate");
 
     binary_t request_message;
@@ -1316,6 +1412,9 @@ static void test_tls13_certificate_request_post_handshake_offer_gate() {
 }
 
 static void test_tls13_certificate_request_direction_and_tls12_compatibility() {
+    // Scenario under test: TLS 1.3 CertificateRequest direction rules must not break TLS 1.2 compatibility.
+    // Action: parse a TLS 1.2 CertificateRequest in its permitted direction and exercise the TLS 1.3 direction gate.
+    // Expected: retain valid TLS 1.2 behavior and reject a TLS 1.3 request in the wrong direction.
     _test_case.begin("TLS 1.3 CertificateRequest direction and TLS 1.2 compatibility");
 
     binary_t request_message;
@@ -2466,6 +2565,7 @@ void testcase_gpt_certificate() {
     test_tls13_certificate_verify_signature_policy();
     test_tls13_certificate_verify_signature_failure();
     test_tls13_certificate_request_signature_algorithms();
+    test_tls12_client_hello_signature_algorithms_vector();
     test_tls13_pha_certificate_request_signature_policy_correlation();
     test_tls13_empty_certificate_list_direction_policy();
     test_tls13_post_handshake_certificate_request_composer();

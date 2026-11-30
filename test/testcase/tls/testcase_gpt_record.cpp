@@ -119,6 +119,7 @@ static void test_configure_tls12_ccs_session(tls_session& session) {
 }
 
 static void test_tls12_ccs_sequence_reset() {
+    // Scenario under test: TLS 1.2 ChangeCipherSpec resets only the newly activated directional record sequence.
     // RFC 5246 §6.1: each directional connection state starts with sequence number zero.
     // Action: activate the client and server TLS 1.2 write/read states through CCS.
     // Expected: reset only the direction whose new protection state is activated.
@@ -1815,19 +1816,29 @@ static void test_tls13_early_data_limit_excludes_padding() {
     _test_case.assert(1 == fatal_alert_count, __FUNCTION__, "queue one fatal unexpected_message for the ticket-limit violation");
 }
 
-static void test_tls12_cbc_mte_timing_distribution() {
-    // Optional diagnostic only. Set HOTPLACE_TLS_MTE_TIMING to a sample count
-    // (for example 5000) to compare equal-length valid/invalid padding pairs.
+typedef std::chrono::nanoseconds::rep tls_mte_timing_value_t;
+
+static bool test_tls12_cbc_mte_timing_sample_count(size_t& sample_count) {
     const char* timing_option = std::getenv("HOTPLACE_TLS_MTE_TIMING");
     if ((nullptr == timing_option) || (0 == timing_option[0])) {
-        return;
+        return false;
     }
 
     unsigned long requested_samples = std::strtoul(timing_option, nullptr, 10);
     if (0 == requested_samples) {
         requested_samples = 5000;
     }
-    const size_t sample_count = static_cast<size_t>(std::min<unsigned long>(20000, std::max<unsigned long>(1000, requested_samples)));
+    sample_count = static_cast<size_t>(std::min<unsigned long>(20000, std::max<unsigned long>(1000, requested_samples)));
+    return true;
+}
+
+static void test_tls12_cbc_mte_timing_distribution() {
+    // Optional diagnostic only. Set HOTPLACE_TLS_MTE_TIMING to a sample count
+    // (for example 5000) to compare equal-length valid/invalid padding pairs.
+    size_t sample_count = 0;
+    if (false == test_tls12_cbc_mte_timing_sample_count(sample_count)) {
+        return;
+    }
 
     struct timing_case {
         size_t content_size;
@@ -1840,8 +1851,10 @@ static void test_tls12_cbc_mte_timing_distribution() {
         {1, 31, "padding-31"},
         {16, 256, "padding-256"},
     };
-    typedef std::chrono::nanoseconds::rep timing_value_t;
 
+    // Scenario under test: direct TLS CBC MtE padding validation timing distributions.
+    // Action: measure equal-length valid-padding and malformed-padding inputs across representative padding sizes.
+    // Expected: preserve the distinct accept/reject results and report timing distributions without making timing a pass criterion.
     _test_case.begin("TLS 1.2 CBC MtE optional timing distribution diagnostic");
 
     const binary_t aad{0, 0, 0, 0, 0, 0, 0, 0, 0x17, 0x03, 0x03};
@@ -1895,12 +1908,12 @@ static void test_tls12_cbc_mte_timing_distribution() {
             }
         }
 
-        std::vector<timing_value_t> valid_samples;
-        std::vector<timing_value_t> invalid_samples;
+        std::vector<tls_mte_timing_value_t> valid_samples;
+        std::vector<tls_mte_timing_value_t> invalid_samples;
         valid_samples.reserve(sample_count);
         invalid_samples.reserve(sample_count);
 
-        auto measure = [&](const binary_t& ciphertext, return_t expected, std::vector<timing_value_t>& samples, bool& result_ok) -> void {
+        auto measure = [&](const binary_t& ciphertext, return_t expected, std::vector<tls_mte_timing_value_t>& samples, bool& result_ok) -> void {
             binary_t plaintext;
             const auto start = std::chrono::steady_clock::now();
             return_t sample_ret = run_once(ciphertext, plaintext);
@@ -1951,126 +1964,132 @@ static void test_tls12_cbc_mte_timing_distribution() {
         _test_case.assert(valid_results, __FUNCTION__, "valid-padding samples remain accepted with exact plaintext");
         _test_case.assert(invalid_results, __FUNCTION__, "invalid-padding samples remain rejected without plaintext");
     }
+}
 
-    // Compare the complete TLS protection wrapper while keeping both outcomes on
-    // the same failure/alert path: malformed padding with a valid MAC versus
-    // valid padding with an invalid MAC.
-    {
-        _test_case.begin("TLS 1.2 CBC MtE wrapper timing distribution diagnostic");
-        tls_session reader;
-        test_configure_tls12_cbc_mte_session(reader);
+static void test_tls12_cbc_mte_wrapper_timing_distribution() {
+    size_t sample_count = 0;
+    if (false == test_tls12_cbc_mte_timing_sample_count(sample_count)) {
+        return;
+    }
 
-        const binary_t content(16, 0x41);
-        const binary_t iv(16, 0x42);
-        const binary_t valid_padding(16, 0x0f);
-        binary_t invalid_padding = valid_padding;
-        invalid_padding[0] ^= 0x01;
+    // Scenario under test: TLS protection wrapper timing for two failures mapped to the same record-layer error.
+    // Action: compare malformed padding with a valid MAC against valid padding with an invalid MAC.
+    // Expected: both paths reject without plaintext and queue one fatal bad_record_mac; timing values are diagnostic only.
+    _test_case.begin("TLS 1.2 CBC MtE wrapper timing distribution diagnostic");
 
-        bool wrapper_results = true;
-        auto prepare_wire = [&](uint64 record_no, bool malformed_padding, bool corrupt_mac, binary_t& wire) -> return_t {
-            const binary_t& padding = malformed_padding ? invalid_padding : valid_padding;
-            return test_build_tls12_cbc_mte_record(reader, content, padding, iv, wire, corrupt_mac, record_no);
-        };
+    tls_session reader;
+    test_configure_tls12_cbc_mte_session(reader);
 
-        auto run_once = [&](const binary_t& wire, std::vector<timing_value_t>* samples) -> void {
-            binary_t plaintext;
-            const auto start = std::chrono::steady_clock::now();
-            return_t sample_ret = reader.get_tls_protection().decrypt(&reader, from_client, wire.data(), wire.size(), 0, plaintext);
-            const auto finish = std::chrono::steady_clock::now();
-            if (nullptr != samples) {
-                samples->emplace_back(std::chrono::duration_cast<std::chrono::nanoseconds>(finish - start).count());
+    const binary_t content(16, 0x41);
+    const binary_t iv(16, 0x42);
+    const binary_t valid_padding(16, 0x0f);
+    binary_t invalid_padding = valid_padding;
+    invalid_padding[0] ^= 0x01;
+
+    bool wrapper_results = true;
+    auto prepare_wire = [&](uint64 record_no, bool malformed_padding, bool corrupt_mac, binary_t& wire) -> return_t {
+        const binary_t& padding = malformed_padding ? invalid_padding : valid_padding;
+        return test_build_tls12_cbc_mte_record(reader, content, padding, iv, wire, corrupt_mac, record_no);
+    };
+
+    auto run_once = [&](const binary_t& wire, std::vector<tls_mte_timing_value_t>* samples) -> void {
+        binary_t plaintext;
+        const auto start = std::chrono::steady_clock::now();
+        return_t sample_ret = reader.get_tls_protection().decrypt(&reader, from_client, wire.data(), wire.size(), 0, plaintext);
+        const auto finish = std::chrono::steady_clock::now();
+        if (nullptr != samples) {
+            samples->emplace_back(std::chrono::duration_cast<std::chrono::nanoseconds>(finish - start).count());
+        }
+        if ((errorcode_t::verification_failure != sample_ret) || (false == plaintext.empty())) {
+            wrapper_results = false;
+        }
+
+        size_t fatal_count = 0;
+        reader.get_alert(from_client, [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
+            if ((tls_alertlevel_t::fatal == level) && (tls_alertdesc_t::bad_record_mac == desc)) {
+                ++fatal_count;
             }
-            if ((errorcode_t::verification_failure != sample_ret) || (false == plaintext.empty())) {
-                wrapper_results = false;
-            }
+        });
+        if (1 != fatal_count) {
+            wrapper_results = false;
+        }
+    };
 
-            size_t fatal_count = 0;
-            reader.get_alert(from_client, [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
-                if ((tls_alertlevel_t::fatal == level) && (tls_alertdesc_t::bad_record_mac == desc)) {
-                    ++fatal_count;
+    // Warm both wrapper failure paths. Each call consumes one record number;
+    // drain the alert outside the timed interval to avoid queue-growth bias.
+    for (size_t i = 0; i < 128; ++i) {
+        binary_t invalid_wire;
+        binary_t bad_mac_wire;
+        uint64 sequence = static_cast<uint64>(i) * 2;
+        if ((errorcode_t::success != prepare_wire(sequence, true, false, invalid_wire)) ||
+            (errorcode_t::success != prepare_wire(sequence + 1, false, true, bad_mac_wire))) {
+            wrapper_results = false;
+            break;
+        }
+        run_once(invalid_wire, nullptr);
+        run_once(bad_mac_wire, nullptr);
+    }
+
+    std::vector<tls_mte_timing_value_t> invalid_padding_samples;
+    std::vector<tls_mte_timing_value_t> invalid_mac_samples;
+    invalid_padding_samples.reserve(sample_count);
+    invalid_mac_samples.reserve(sample_count);
+
+    if (wrapper_results) {
+        for (size_t i = 0; i < sample_count; ++i) {
+            binary_t first_wire;
+            binary_t second_wire;
+            const uint64 sequence = 256 + static_cast<uint64>(i) * 2;
+            const bool invalid_first = (0 == (i & 1));
+            return_t build_ret = errorcode_t::success;
+            if (invalid_first) {
+                build_ret = prepare_wire(sequence, true, false, first_wire);
+                if (errorcode_t::success == build_ret) {
+                    build_ret = prepare_wire(sequence + 1, false, true, second_wire);
                 }
-            });
-            if (1 != fatal_count) {
-                wrapper_results = false;
+            } else {
+                build_ret = prepare_wire(sequence, false, true, first_wire);
+                if (errorcode_t::success == build_ret) {
+                    build_ret = prepare_wire(sequence + 1, true, false, second_wire);
+                }
             }
-        };
-
-        // Warm both wrapper failure paths. Each call consumes one record number;
-        // drain the alert outside the timed interval to avoid queue-growth bias.
-        for (size_t i = 0; i < 128; ++i) {
-            binary_t invalid_wire;
-            binary_t bad_mac_wire;
-            uint64 sequence = static_cast<uint64>(i) * 2;
-            if ((errorcode_t::success != prepare_wire(sequence, true, false, invalid_wire)) ||
-                (errorcode_t::success != prepare_wire(sequence + 1, false, true, bad_mac_wire))) {
+            if (errorcode_t::success != build_ret) {
                 wrapper_results = false;
                 break;
             }
-            run_once(invalid_wire, nullptr);
-            run_once(bad_mac_wire, nullptr);
-        }
 
-        std::vector<timing_value_t> invalid_padding_samples;
-        std::vector<timing_value_t> invalid_mac_samples;
-        invalid_padding_samples.reserve(sample_count);
-        invalid_mac_samples.reserve(sample_count);
-
-        if (wrapper_results) {
-            for (size_t i = 0; i < sample_count; ++i) {
-                binary_t first_wire;
-                binary_t second_wire;
-                const uint64 sequence = 256 + static_cast<uint64>(i) * 2;
-                const bool invalid_first = (0 == (i & 1));
-                return_t build_ret = errorcode_t::success;
-                if (invalid_first) {
-                    build_ret = prepare_wire(sequence, true, false, first_wire);
-                    if (errorcode_t::success == build_ret) {
-                        build_ret = prepare_wire(sequence + 1, false, true, second_wire);
-                    }
-                } else {
-                    build_ret = prepare_wire(sequence, false, true, first_wire);
-                    if (errorcode_t::success == build_ret) {
-                        build_ret = prepare_wire(sequence + 1, true, false, second_wire);
-                    }
-                }
-                if (errorcode_t::success != build_ret) {
-                    wrapper_results = false;
-                    break;
-                }
-
-                if (invalid_first) {
-                    run_once(first_wire, &invalid_padding_samples);
-                    run_once(second_wire, &invalid_mac_samples);
-                } else {
-                    run_once(first_wire, &invalid_mac_samples);
-                    run_once(second_wire, &invalid_padding_samples);
-                }
+            if (invalid_first) {
+                run_once(first_wire, &invalid_padding_samples);
+                run_once(second_wire, &invalid_mac_samples);
+            } else {
+                run_once(first_wire, &invalid_mac_samples);
+                run_once(second_wire, &invalid_padding_samples);
             }
         }
+    }
 
-        _test_case.assert(wrapper_results, __FUNCTION__, "both wrapper paths return verification_failure, expose no plaintext, and queue one fatal bad_record_mac");
-        if (wrapper_results && (sample_count == invalid_padding_samples.size()) && (sample_count == invalid_mac_samples.size())) {
-            std::sort(invalid_padding_samples.begin(), invalid_padding_samples.end());
-            std::sort(invalid_mac_samples.begin(), invalid_mac_samples.end());
-            const size_t median_index = sample_count / 2;
-            const size_t p95_index = std::min(sample_count - 1, (sample_count * 95) / 100);
-            long double invalid_padding_total = 0;
-            long double invalid_mac_total = 0;
-            for (size_t i = 0; i < sample_count; ++i) {
-                invalid_padding_total += invalid_padding_samples[i];
-                invalid_mac_total += invalid_mac_samples[i];
-            }
-            const double invalid_padding_median = static_cast<double>(invalid_padding_samples[median_index]);
-            const double invalid_mac_median = static_cast<double>(invalid_mac_samples[median_index]);
-            const double median_ratio = (0.0 == invalid_mac_median) ? 0.0 : (invalid_padding_median / invalid_mac_median);
-            std::printf(
-                "TLS-MTE-WRAPPER-TIMING samples=%lu invalid_padding_valid_mac_ns median=%lld p95=%lld mean=%.1f valid_padding_invalid_mac_ns median=%lld p95=%lld "
-                "mean=%.1f median_ratio=%.3f\n",
-                static_cast<unsigned long>(sample_count), static_cast<long long>(invalid_padding_samples[median_index]),
-                static_cast<long long>(invalid_padding_samples[p95_index]), static_cast<double>(invalid_padding_total / sample_count),
-                static_cast<long long>(invalid_mac_samples[median_index]), static_cast<long long>(invalid_mac_samples[p95_index]),
-                static_cast<double>(invalid_mac_total / sample_count), median_ratio);
+    _test_case.assert(wrapper_results, __FUNCTION__, "both wrapper paths return verification_failure, expose no plaintext, and queue one fatal bad_record_mac");
+    if (wrapper_results && (sample_count == invalid_padding_samples.size()) && (sample_count == invalid_mac_samples.size())) {
+        std::sort(invalid_padding_samples.begin(), invalid_padding_samples.end());
+        std::sort(invalid_mac_samples.begin(), invalid_mac_samples.end());
+        const size_t median_index = sample_count / 2;
+        const size_t p95_index = std::min(sample_count - 1, (sample_count * 95) / 100);
+        long double invalid_padding_total = 0;
+        long double invalid_mac_total = 0;
+        for (size_t i = 0; i < sample_count; ++i) {
+            invalid_padding_total += invalid_padding_samples[i];
+            invalid_mac_total += invalid_mac_samples[i];
         }
+        const double invalid_padding_median = static_cast<double>(invalid_padding_samples[median_index]);
+        const double invalid_mac_median = static_cast<double>(invalid_mac_samples[median_index]);
+        const double median_ratio = (0.0 == invalid_mac_median) ? 0.0 : (invalid_padding_median / invalid_mac_median);
+        std::printf(
+            "TLS-MTE-WRAPPER-TIMING samples=%lu invalid_padding_valid_mac_ns median=%lld p95=%lld mean=%.1f valid_padding_invalid_mac_ns median=%lld p95=%lld "
+            "mean=%.1f median_ratio=%.3f\n",
+            static_cast<unsigned long>(sample_count), static_cast<long long>(invalid_padding_samples[median_index]),
+            static_cast<long long>(invalid_padding_samples[p95_index]), static_cast<double>(invalid_padding_total / sample_count),
+            static_cast<long long>(invalid_mac_samples[median_index]), static_cast<long long>(invalid_mac_samples[p95_index]),
+            static_cast<double>(invalid_mac_total / sample_count), median_ratio);
     }
 }
 
@@ -2113,6 +2132,66 @@ static void test_trial_tls_socket_send_propagates_record_failure() {
         _test_case.assert(1 == test_count_fatal_alert(*session, from_server, tls_alertdesc_t::internal_error), __FUNCTION__,
                           "preserve the server record-layer fatal internal_error");
     }
+}
+
+class dtls_fragment_test_handshake : public hotplace::net::tls_handshake {
+   public:
+    dtls_fragment_test_handshake(hotplace::net::tls_handshake_type_t type, hotplace::net::tls_session* session, size_t size)
+        : tls_handshake(type, session), _body(size, 0x5a) {}
+
+   protected:
+    hotplace::return_t do_write_body(hotplace::net::tls_direction_t, hotplace::binary_t& bin) override {
+        bin.insert(bin.end(), _body.begin(), _body.end());
+        return hotplace::errorcode_t::success;
+    }
+
+   private:
+    hotplace::binary_t _body;
+};
+
+static void test_tls_record_writer_propagates_send_callback_failure() {
+    // Scenario under test: TLS record writer propagates a transport send-callback failure.
+    // Action: fail the callback after record serialization reaches the transport boundary.
+    // Expected: return the callback's original error and invoke the callback exactly once.
+    _test_case.begin("TLS record writer propagates send callback failure");
+    tls_session session(session_type_t::tls);
+    tls_records records;
+    bool send_callback_called = false;
+    return_t ret = records.write(&session, from_client, [&](tls_session*, binary_t&) -> return_t {
+        send_callback_called = true;
+        return errorcode_t::internal_error;
+    });
+    _test_case.assert((errorcode_t::internal_error == ret) && send_callback_called, __FUNCTION__, "TLS record writer returns the send callback failure");
+}
+
+static void test_dtls_record_publisher_propagates_fragment_send_failure() {
+    // Scenario under test: DTLS record publisher propagates a mid-stream fragment send failure.
+    // Action: publish a multi-fragment Handshake record, then fail the second callback on a fresh publish.
+    // Expected: preserve the callback error and skip all remaining fragments.
+    _test_case.begin("DTLS record publisher propagates fragment send failure");
+    tls_session session(session_type_t::dtls);
+    auto& publisher = session.get_dtls_record_publisher();
+    publisher.set_fragment_size(128);
+    auto dtls_record = new tls_record_handshake(&session);
+    dtls_record->get_handshakes().add(new dtls_fragment_test_handshake(tls_handshake_type_t::client_hello, &session, 100));
+    dtls_record->get_handshakes().add(new dtls_fragment_test_handshake(tls_handshake_type_t::server_hello, &session, 100));
+    dtls_record->get_handshakes().add(new dtls_fragment_test_handshake(tls_handshake_type_t::encrypted_extensions, &session, 100));
+
+    size_t successful_fragments = 0;
+    return_t ret = publisher.publish(dtls_record, from_client, [&](tls_session*, binary_t&) -> return_t {
+        ++successful_fragments;
+        return errorcode_t::success;
+    });
+    _test_case.assert((errorcode_t::success == ret) && (successful_fragments > 2), __FUNCTION__, "DTLS handshake publisher emits multiple fragments");
+
+    size_t failed_send_calls = 0;
+    ret = publisher.publish(dtls_record, from_client, [&](tls_session*, binary_t&) -> return_t {
+        ++failed_send_calls;
+        return (2 == failed_send_calls) ? errorcode_t::internal_error : errorcode_t::success;
+    });
+    _test_case.assert((errorcode_t::internal_error == ret) && (2 == failed_send_calls), __FUNCTION__,
+                      "DTLS publisher propagates a mid-stream send failure and skips remaining fragments");
+    dtls_record->release();
 }
 
 static void test_tls12_directional_active_cipher_suite_state() {
@@ -2312,25 +2391,37 @@ static void test_tls13_pha_response_rejects_interleaved_alert_during_fragmentati
 }
 
 void testcase_gpt_record() {
-    test_trial_tls_socket_send_propagates_record_failure();
-    test_tls12_directional_active_cipher_suite_state();
+    // Basic directional state and record framing.
     test_tls12_ccs_sequence_reset();
+    test_tls12_directional_active_cipher_suite_state();
     test_tls13_rejects_truncated_aead_record_before_tag_extraction();
     test_tls12_rejects_truncated_aead_explicit_nonce();
+
+    // TLS 1.2 CBC protection and TLS 1.3 inner-plaintext/key-usage limits.
     test_tls12_cbc_mte_padding_validation();
     test_tls12_cbc_mte_one_byte_padding_boundary();
     test_tls12_cbc_mte_timing_distribution();
-    test_tls13_key_usage_limits();
+    test_tls12_cbc_mte_wrapper_timing_distribution();
     test_tls13_inner_plaintext_padding_and_content_type();
+    test_tls13_key_usage_limits();
+    test_tls13_early_data_limit_excludes_padding();
+
+    // Negotiated record limits and DTLS record publication.
+    test_tls_record_size_limits();
+    test_tls_record_size_limit_extension();
+    test_dtls13_plaintext_content_type_demux();
+    test_dtls13_minimum_ciphertext_sample();
+    test_dtls_record_publisher_segment_boundary();
+    test_dtls_record_publisher_pmtu_api();
+
+    // Multi-record handshake integration and interleaving rejection.
     test_tls13_pha_response_reassembles_fragmented_handshake_messages();
     test_tls13_protected_handshake_writer_fragments_to_peer_limit();
     test_tls13_pha_response_rejects_interleaved_alert_during_fragmentation();
     test_tls13_pha_response_rejects_interleaved_client_application_data();
-    test_tls13_early_data_limit_excludes_padding();
-    test_tls_record_size_limits();
-    test_dtls_record_publisher_segment_boundary();
-    test_dtls_record_publisher_pmtu_api();
-    test_dtls13_plaintext_content_type_demux();
-    test_dtls13_minimum_ciphertext_sample();
-    test_tls_record_size_limit_extension();
+
+    // Socket/publisher callback failure propagation.
+    test_tls_record_writer_propagates_send_callback_failure();
+    test_dtls_record_publisher_propagates_fragment_send_failure();
+    test_trial_tls_socket_send_propagates_record_failure();
 }

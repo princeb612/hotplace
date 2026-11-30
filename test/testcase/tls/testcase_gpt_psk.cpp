@@ -978,6 +978,33 @@ static void test_tls13_server_hello_rejects_unoffered_cipher_suite() {
         _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "refuse a PSK selection when the ServerHello suite uses a different hash");
         _test_case.assert(wire.empty(), __FUNCTION__, "do not emit a ServerHello with a PSK hash mismatch");
     }
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::tls);
+        auto& protection = client.get_tls_protection();
+        protection.set_tls_version(tls1_3);
+        protection.set_cipher_suite(0x1301);
+        protection.set_flow(tls_flow_t::hello_retry_request);
+        protection.get_protection_context().add_cipher_suite(0x1301).add_cipher_suite(0x1302);
+        client.update_session_status(session_status_client_hello);
+        client.update_session_status(session_status_hello_retry_request);
+        client.get_session_info(from_client).set_status(tls_handshake_type_t::client_hello);
+
+        // 0x1302 was offered in ClientHello2, but HRR selected 0x1301.
+        // The final ServerHello must retain the HRR-selected suite.
+        binary_t wire = {0x16, 0x03, 0x03, 0x00, 0x32, 0x02, 0x00, 0x00, 0x2e, 0x03, 0x03, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                         0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                         0x42, 0x42, 0x42, 0x42, 0x42, 0x00, 0x13, 0x02, 0x00, 0x00, 0x06, 0x00, 0x2b, 0x00, 0x02, 0x03, 0x04};
+
+        tls_records records;
+        return_t ret = records.read(&client, from_server, wire);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__,
+                          "reject a final ServerHello that changes the HRR-selected suite even when the suite was offered");
+        size_t illegal_parameter_count = test_count_fatal_alert(client, from_server, tls_alertdesc_t::illegal_parameter);
+        _test_case.assert(1 == illegal_parameter_count, __FUNCTION__, "report exactly one fatal illegal_parameter for an HRR cipher-suite change");
+        _test_case.assert(0x1301 == protection.get_cipher_suite(), __FUNCTION__, "preserve the HRR-selected cipher suite after rejecting a changed final selection");
+    }
 }
 
 static void test_tls13_psk_server_flight_omits_certificate_authentication() {
@@ -1367,6 +1394,7 @@ static void test_tls13_psk_hrr_certificate_request_gate_case(bool select_psk) {
     auto client_hello1 = new tls_handshake_client_hello(&client);
     client_hello1->set_random(client_random);
     client_hello1->add_ciphersuite(0x1301);
+    client_hello1->add_ciphersuite(0x1302);
     auto client_versions1 = new tls_extension_client_supported_versions(client_hello1);
     client_versions1->add(tls1_3);
     client_hello1->get_extensions().add(client_versions1);
@@ -1437,9 +1465,15 @@ static void test_tls13_psk_hrr_certificate_request_gate_case(bool select_psk) {
     }
     _test_case.assert(tls_flow_t::hello_retry_request == client.get_tls_protection().get_flow(), __FUNCTION__, "move the client into HRR flow");
 
+    // Seed an unrelated stale entry to prove ClientHello2 replaces, rather
+    // than appends to, the offer retained from ClientHello1.
+    client.get_tls_protection().get_protection_context().add_cipher_suite(0x1303);
+    server.get_tls_protection().get_protection_context().add_cipher_suite(0x1303);
+
     auto client_hello2 = new tls_handshake_client_hello(&client);
     client_hello2->set_random(client_random);
     client_hello2->add_ciphersuite(0x1301);
+    client_hello2->add_ciphersuite(0x1302);
     auto client_versions2 = new tls_extension_client_supported_versions(client_hello2);
     client_versions2->add(tls1_3);
     client_hello2->get_extensions().add(client_versions2);
@@ -1466,6 +1500,13 @@ static void test_tls13_psk_hrr_certificate_request_gate_case(bool select_psk) {
     if (errorcode_t::success != ret) {
         return;
     }
+    auto read_offered_suites = [](tls_session& session) -> std::vector<uint16> {
+        std::vector<uint16> suites;
+        session.get_tls_protection().get_protection_context().for_each_cipher_suites([&](uint16 suite, bool*) -> void { suites.push_back(suite); });
+        return suites;
+    };
+    _test_case.assert(std::vector<uint16>{0x1301, 0x1302} == read_offered_suites(client), __FUNCTION__,
+                      "replace the client's stale cipher-suite offer with the exact ClientHello2 offer");
 
     tls_records server_client_hello2_records;
     ret = server_client_hello2_records.read(&server, from_client, client_hello2_wire);
@@ -1473,10 +1514,15 @@ static void test_tls13_psk_hrr_certificate_request_gate_case(bool select_psk) {
     if (errorcode_t::success != ret) {
         return;
     }
+    _test_case.assert(std::vector<uint16>{0x1301, 0x1302} == read_offered_suites(server), __FUNCTION__,
+                      "replace the server's stale cipher-suite offer with the exact ClientHello2 offer");
     _test_case.assert(0 == server.get_keyvalue().get(session_server_psk_selected_identity), __FUNCTION__, "retain the validated identity from ClientHello2");
     _test_case.assert(1 == server.get_keyvalue().get(session_client_psk_identity_count), __FUNCTION__, "retain the ClientHello2 offered identity count");
 
     auto server_hello = new tls_handshake_server_hello(&server);
+    ret = server_hello->set_cipher_suite(0x1302);
+    _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "refuse a final ServerHello suite that differs from HRR even when ClientHello2 offered it");
+    _test_case.assert(0x1301 == server.get_tls_protection().get_cipher_suite(), __FUNCTION__, "keep the HRR-selected suite after refusing a different final selection");
     ret = server_hello->set_cipher_suite(0x1301);
     _test_case.test(ret, __FUNCTION__, "select the HRR cipher suite in the final ServerHello");
     if (errorcode_t::success != ret) {

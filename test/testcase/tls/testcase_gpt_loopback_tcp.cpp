@@ -1631,16 +1631,16 @@ static void test_tls12_server_concurrent_application_sends_loopback_tcp() {
     server_socket.close(listen_context);
 }
 
-static return_t test_write_tls12_renegotiation_client_hello_record(tls_session& session, binary_t& wire) {
+static return_t test_write_tls12_renegotiation_client_hello_record(tls_session& session, binary_t& wire, uint16 selected_cipher_suite = 0xc02f) {
     tls_record_builder builder;
     tls_record* record = builder.set(&session).set(tls_content_type_t::handshake).set(from_client).construct().build();
     if (nullptr == record) {
         return errorcode_t::internal_error;
     }
 
-    record->add(tls_handshake_type_t::client_hello, &session, [](tls_handshake* handshake) -> return_t {
+    record->add(tls_handshake_type_t::client_hello, &session, [selected_cipher_suite](tls_handshake* handshake) -> return_t {
         auto hello = static_cast<tls_handshake_client_hello*>(handshake);
-        return_t ret = hello->add_ciphersuite(0xc02f);
+        return_t ret = hello->add_ciphersuite(selected_cipher_suite);
         if (errorcode_t::success != ret) {
             return ret;
         }
@@ -1671,7 +1671,63 @@ static return_t test_write_tls12_renegotiation_client_hello_record(tls_session& 
     return ret;
 }
 
+static void test_tls12_renegotiation_cipher_suite_offer_replacement() {
+    // Scenario: an established TLS 1.2 connection accepts a renegotiation ClientHello.
+    // Action: seed the prior handshake's suite offer, then send a new ClientHello
+    //         offering only a different suite through the protected record path.
+    // Expected: both endpoints replace the old offer and reject selection of its suite.
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.2 renegotiation replaces the prior ClientHello cipher-suite offer");
+
+    tls_session client_session;
+    return_t ret = test_configure_tls12_live_peer_session(client_session);
+    _test_case.test(ret, function_name, "prepare the established TLS 1.2 client session");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session server_session;
+    ret = test_configure_tls12_live_peer_session(server_session);
+    _test_case.test(ret, function_name, "prepare the established TLS 1.2 server session");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    // Model a stale offer retained from the completed handshake on both peers.
+    client_session.get_tls_protection().get_protection_context().add_cipher_suite(0xc02f);
+    server_session.get_tls_protection().get_protection_context().add_cipher_suite(0xc02f);
+
+    binary_t client_hello_wire;
+    ret = test_write_tls12_renegotiation_client_hello_record(client_session, client_hello_wire, 0xc030);
+    _test_case.test(ret, function_name, "write a protected renegotiation ClientHello offering only the new cipher suite");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_records incoming;
+    ret = incoming.read(&server_session, from_client, client_hello_wire);
+    _test_case.test(ret, function_name, "accept the protected renegotiation ClientHello on the server");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_handshake_server_hello client_selection(&client_session);
+    ret = client_selection.set_cipher_suite(0xc02f);
+    _test_case.assert(errorcode_t::bad_request == ret, function_name, "client rejects a ServerHello suite that appeared only in the prior handshake offer");
+    ret = client_selection.set_cipher_suite(0xc030);
+    _test_case.assert(errorcode_t::success == ret, function_name, "client accepts a ServerHello suite from the current renegotiation offer");
+
+    tls_handshake_server_hello server_selection(&server_session);
+    ret = server_selection.set_cipher_suite(0xc02f);
+    _test_case.assert(errorcode_t::bad_request == ret, function_name, "server rejects selecting a suite that appeared only in the prior handshake offer");
+    ret = server_selection.set_cipher_suite(0xc030);
+    _test_case.assert(errorcode_t::success == ret, function_name, "server accepts selecting the suite from the current renegotiation offer");
+}
+
 static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
+    // Scenario under test: a TLS 1.2 server initiates and completes a full renegotiation with a live loopback TCP client.
+    // Action: exchange the renegotiation handshake and protected application data through the production server socket.
+    // Expected: both peers complete the new handshake and deliver application data under the renegotiated traffic keys.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 server full renegotiation completes over loopback TCP");
 
@@ -1931,6 +1987,9 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
 static void test_tls12_server_initiated_renegotiation_loopback_tcp() { test_tls12_server_initiated_renegotiation_loopback_tcp_case(); }
 
 static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
+    // Scenario under test: a TLS 1.2 client reaches its outbound record reserve and initiates full renegotiation over loopback TCP.
+    // Action: send application data through the production client socket and complete the peer handshake on the live connection.
+    // Expected: renegotiation completes before the application payload is retried and delivered.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 client full renegotiation starts at the application-data reserve over loopback TCP");
 
@@ -3742,6 +3801,9 @@ class test_tls13_ticket_client_socket : public trial_tls_client_socket {
 // static void test_return_t_assignment_hook(const return_t* target, uint32 previous, uint32 assigned) { int debug_here = 1; }
 
 static void test_tls13_post_handshake_auth_clienthello_version_gate() {
+    // Scenario under test: the post_handshake_auth ClientHello extension is restricted to TLS 1.3.
+    // Action: construct ClientHello messages with TLS 1.2-only and TLS 1.3-only version ranges while the option is enabled.
+    // Expected: omit the extension for TLS 1.2 and include it for TLS 1.3.
     const char* function_name = __FUNCTION__;
     _test_case.begin("post_handshake_auth ClientHello extension is limited to TLS 1.3");
 
@@ -3771,6 +3833,9 @@ static void test_tls13_post_handshake_auth_clienthello_version_gate() {
 }
 
 static void test_tls13_full_handshake_new_session_ticket_over_loopback_tcp() {
+    // Scenario under test: a full TLS 1.3 handshake issues a ticket that is later used on a fresh loopback TCP connection.
+    // Action: complete the first connection, collect NewSessionTicket, then connect again with the cached ticket.
+    // Expected: the second connection resumes using the ticket-backed PSK.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.3 NewSessionTicket is resumed on a new loopback TCP connection");
 
@@ -4326,6 +4391,9 @@ static return_t test_configure_tls13_pha_socket_session(tls_session& session) {
 }
 
 static void test_tls13_pha_request_composer_psk_provenance_gate() {
+    // Scenario under test: the TLS 1.3 PHA request composer requires ticket-backed PSK provenance and a client PHA offer.
+    // Action: vary offered PSK count, selected identity, resumption provenance, and the client's post_handshake_auth offer.
+    // Expected: emit CertificateRequest only for an eligible ticket-resumed session whose ClientHello offered PHA.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.3 PHA request composer requires ticket-backed PSK provenance");
 
@@ -4377,6 +4445,9 @@ static void test_tls13_pha_request_composer_psk_provenance_gate() {
 }
 
 static void test_tls13_authenticated_pha_client_response_over_socket_loopback_tcp() {
+    // Scenario under test: an authenticated TLS 1.3 PHA client response traverses a live loopback TCP socket.
+    // Action: deliver CertificateRequest and process the client's Certificate, CertificateVerify, and Finished response.
+    // Expected: the production socket path accepts the authenticated response and completes the PHA exchange.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.3 authenticated PHA client response is delivered over loopback TCP");
 
@@ -4544,6 +4615,9 @@ static void test_tls13_authenticated_pha_client_response_over_socket_loopback_tc
 }
 
 static void test_tls13_client_flushes_unoffered_pha_alert_over_loopback_tcp() {
+    // Scenario under test: a TLS 1.3 client receives a PHA request although its ClientHello did not offer post_handshake_auth.
+    // Action: deliver the request over loopback TCP and observe the client's protected fatal-alert flush.
+    // Expected: the client sends the protocol alert under the active application traffic keys and terminates the connection.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.3 client flushes protected fatal alert for an unoffered PHA request");
 
@@ -4694,6 +4768,9 @@ static void test_tls13_client_flushes_unoffered_pha_alert_over_loopback_tcp() {
 }
 
 static void test_tls13_declined_pha_client_response_over_socket_loopback_tcp() {
+    // Scenario under test: a TLS 1.3 client without a configured identity declines a PHA request over loopback TCP.
+    // Action: deliver CertificateRequest and let the production client socket compose the response.
+    // Expected: send an empty Certificate response and complete the decline path without fabricating a client identity.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.3 declined PHA client response is delivered over loopback TCP");
 
@@ -4858,6 +4935,9 @@ static void test_tls13_declined_pha_client_response_over_socket_loopback_tcp() {
 }
 
 static void test_tls13_pha_server_request_over_socket_loopback_tcp() {
+    // Scenario under test: the production TLS 1.3 server socket sends a post-handshake CertificateRequest to a connected client.
+    // Action: initiate PHA on the accepted loopback connection and process the peer's response through the socket path.
+    // Expected: deliver the request and preserve the PHA exchange's protocol and transport state.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.3 PHA CertificateRequest is delivered over the server socket loopback TCP path");
 
@@ -4980,6 +5060,7 @@ void testcase_gpt_loopback_tcp() {
     test_tls13_server_finished_failure_retires_network_session_loopback_tcp();
     test_tls13_client_finished_failure_sends_protected_alert_loopback_tcp();
     test_tls12_socket_hello_request_loopback_tcp();
+    test_tls12_renegotiation_cipher_suite_offer_replacement();
     test_tls12_client_initiated_renegotiation_loopback_tcp();
     test_tls12_server_concurrent_application_sends_loopback_tcp();
     test_tls12_server_initiated_renegotiation_loopback_tcp();

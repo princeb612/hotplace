@@ -64,6 +64,28 @@ static bool is_hello_retry_request_random(const binary_t& random) {
 // TLS 1.3 downgrade sentinels, even when its configured offer contains only TLS 1.2.
 constexpr uint16 constexpr_session_client_supported_versions_key = 0x2005;
 
+static bool server_hello_cipher_suite_offered(tls_session* session, uint16 cipher_suite) {
+    if (nullptr == session) {
+        return false;
+    }
+
+    bool has_offered_cipher_suites = false;
+    bool selected_cipher_suite_offered = false;
+    session->get_tls_protection().get_protection_context().for_each_cipher_suites([&](uint16 offered, bool* stop) -> void {
+        has_offered_cipher_suites = true;
+        if (offered == cipher_suite) {
+            selected_cipher_suite_offered = true;
+            *stop = true;
+        }
+    });
+    if (false == has_offered_cipher_suites) {
+        // Preserve synthetic/legacy fixtures that never processed a ClientHello,
+        // but do not treat an SCSV-only offer as permission to select any suite.
+        return (0 == session->get_keyvalue().get(session_client_cipher_suites_offer_observed));
+    }
+    return selected_cipher_suite_offered;
+}
+
 static bool local_tls13_supported(tls_advisor* advisor) {
     const tls_version_hint_t* hint = advisor ? advisor->hintof_tls_version(tls1_3) : nullptr;
     return (nullptr != hint) && (0 != hint->support);
@@ -125,7 +147,13 @@ static void rollback_server_hello_psk_state(tls_session* session, tls_flow_t ori
 }
 
 tls_handshake_server_hello::tls_handshake_server_hello(tls_session* session)
-    : tls_handshake(tls_handshake_type_t::server_hello, session), _version(tls_version_t{}), _compression_method(0) {}
+    : tls_handshake(tls_handshake_type_t::server_hello, session),
+      _version(tls_version_t{}),
+      _compression_method(0),
+      _original_tls_version(tls_version_t{}),
+      _original_cipher_suite(0),
+      _original_session_tls_version(0),
+      _server_hello_state_snapshot(false) {}
 
 tls_handshake_server_hello::~tls_handshake_server_hello() {}
 
@@ -169,12 +197,24 @@ return_t tls_handshake_server_hello::set_cipher_suite(uint16 cs) {
         }
 
         auto& protection = session->get_tls_protection();
+        // Refuse an unoffered local selection before changing the session's
+        // negotiated cipher-suite state. The write-body check remains defense in depth.
+        if (false == server_hello_cipher_suite_offered(session, cs)) {
+            ret = errorcode_t::bad_request;
+            __leave2;
+        }
         // RFC 8446 4.1.4: once HRR selected a cipher suite, the final
         // ServerHello must use that same suite. A second HRR is handled by
         // the normal unexpected_message path and is not constrained here.
         if ((tls_flow_t::hello_retry_request == protection.get_flow()) && (false == is_hello_retry_request_random(_random)) && (cs != protection.get_cipher_suite())) {
             ret = errorcode_t::bad_request;
             __leave2;
+        }
+        if (false == _server_hello_state_snapshot) {
+            _original_tls_version = protection.get_tls_version();
+            _original_cipher_suite = protection.get_cipher_suite();
+            _original_session_tls_version = session->get_keyvalue().get(session_tls_version);
+            _server_hello_state_snapshot = true;
         }
         protection.set_cipher_suite(cs);
     }
@@ -207,10 +247,20 @@ return_t tls_handshake_server_hello::set_cipher_suite(const char* cs) {
         }
 
         auto& protection = session->get_tls_protection();
+        if (false == server_hello_cipher_suite_offered(session, hint->code)) {
+            ret = errorcode_t::bad_request;
+            __leave2;
+        }
         if ((tls_flow_t::hello_retry_request == protection.get_flow()) && (false == is_hello_retry_request_random(_random)) &&
             (hint->code != protection.get_cipher_suite())) {
             ret = errorcode_t::bad_request;
             __leave2;
+        }
+        if (false == _server_hello_state_snapshot) {
+            _original_tls_version = protection.get_tls_version();
+            _original_cipher_suite = protection.get_cipher_suite();
+            _original_session_tls_version = session->get_keyvalue().get(session_tls_version);
+            _server_hello_state_snapshot = true;
         }
         protection.set_cipher_suite(hint->code);
     }
@@ -251,7 +301,21 @@ return_t tls_handshake_server_hello::do_preprocess(tls_direction_t dir, tls_io_o
             __leave2_trace(ret);
         }
     }
-    __finally2 {}
+    __finally2 {
+        if ((tls_io_operation_t::write == opdir) && (errorcode_t::success != ret)) {
+            auto session = get_session();
+            auto& protection = session->get_tls_protection();
+            if (protection.is_kindof_tls1_3()) {
+                rollback_server_hello_psk_state(session, protection.get_flow());
+            }
+            if (_server_hello_state_snapshot) {
+                protection.set_tls_version(_original_tls_version);
+                protection.set_cipher_suite(_original_cipher_suite);
+                session->get_keyvalue().set(session_tls_version, _original_session_tls_version);
+                _server_hello_state_snapshot = false;
+            }
+        }
+    }
     return ret;
 }
 
@@ -858,7 +922,17 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
         // A valid HRR is a non-fatal retry result; every other failed
         // ServerHello must discard provisional PSK state.
         if ((from_server == dir) && (errorcode_t::success != ret) && (errorcode_t::warn_retry != ret)) {
-            rollback_server_hello_psk_state(get_session(), original_flow);
+            auto session = get_session();
+            rollback_server_hello_psk_state(session, original_flow);
+            if (_server_hello_state_snapshot) {
+                auto& protection = session->get_tls_protection();
+                protection.set_tls_version(_original_tls_version);
+                protection.set_cipher_suite(_original_cipher_suite);
+                session->get_keyvalue().set(session_tls_version, _original_session_tls_version);
+                _server_hello_state_snapshot = false;
+            }
+        } else if ((from_server == dir) && ((errorcode_t::success == ret) || (errorcode_t::warn_retry == ret))) {
+            _server_hello_state_snapshot = false;
         }
     }
     return ret;
@@ -905,6 +979,12 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
             original_flow = protection.get_flow();
             auto& secrets = protection.get_secrets();
             auto& kv = session->get_keyvalue();
+            if ((from_server == dir) && (false == _server_hello_state_snapshot)) {
+                _original_tls_version = protection.get_tls_version();
+                _original_cipher_suite = protection.get_cipher_suite();
+                _original_session_tls_version = session->get_keyvalue().get(session_tls_version);
+                _server_hello_state_snapshot = true;
+            }
             const size_t body_end = offsetof_body() + get_body_size();
             if ((body_end > size) || (pos > body_end)) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
@@ -929,22 +1009,19 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
             binary_t session_id;
             // uint8 session_ids = 0;
             uint16 cipher_suite = 0;
-#if defined DEBUG
             uint8 compression_method = 0;
-#endif
             uint16 extension_len = 0;
 
             binary_t bin_server_hello;
 
             {
                 payload pl;
-                pl << new payload_member(uint16(0), true, constexpr_version)         //
-                   << new payload_member(binary_t(), constexpr_random)               //
-                   << new payload_member(uint8(0), constexpr_session_id_len)         //
-                   << new payload_member(binary_t(), constexpr_session_id)           //
-                   << new payload_member(uint16(0), true, constexpr_cipher_suite)    //
-                   << new payload_member(uint8(0), constexpr_compression_method)     //
-                   << new payload_member(uint16(0), true, constexpr_extension_len);  //
+                pl << new payload_member(uint16(0), true, constexpr_version)       //
+                   << new payload_member(binary_t(), constexpr_random)             //
+                   << new payload_member(uint8(0), constexpr_session_id_len)       //
+                   << new payload_member(binary_t(), constexpr_session_id)         //
+                   << new payload_member(uint16(0), true, constexpr_cipher_suite)  //
+                   << new payload_member(uint8(0), constexpr_compression_method);  //
 
                 pl.set_group(constexpr_group_dtls, tlsadvisor->is_kindof_dtls(legacy_version));
 
@@ -996,10 +1073,38 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
                     ret = errorcode_t::handshake_failure;
                     __leave2_trace(ret);
                 }
-#if defined DEBUG
                 compression_method = pl.t_value_of<uint8>(constexpr_compression_method);
-#endif
-                extension_len = pl.t_value_of<uint16>(constexpr_extension_len);
+                _compression_method = compression_method;
+            }
+
+            // RFC 5246 7.4.1.3: this implementation offered only
+            // CompressionMethod.null(0), so any other peer selection is
+            // an unoffered compression method.
+            if (0 != compression_method) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+
+            // RFC 5246 7.4.1.3: ServerHello extensions are optional. Detect
+            // the field from bytes remaining after compression_method; when
+            // present, a zero-length vector is valid.
+            if (pos < body_end) {
+                if (body_end - pos < sizeof(uint16)) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
+                    session->reset_session_status();
+                    ret = errorcode_t::bad_format;
+                    __leave2_trace(ret);
+                }
+                extension_len = t_binary_to_integer<uint16>(stream + pos, sizeof(uint16));
+                pos += sizeof(uint16);
+                if (extension_len != body_end - pos) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
+                    session->reset_session_status();
+                    ret = errorcode_t::bad_format;
+                    __leave2_trace(ret);
+                }
             }
 
             t_enum_type<tls_version_t> etversion(version);
@@ -1101,19 +1206,10 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
                 }
             }
 
-            // RFC 8446: the ServerHello cipher suite must be one of the
-            // cipher suites offered in the corresponding ClientHello.
-            if (protection.is_kindof_tls1_3()) {
-                bool has_offered_cipher_suites = false;
-                bool selected_cipher_suite_offered = false;
-                protection.get_protection_context().for_each_cipher_suites([&](uint16 offered, bool* stop) -> void {
-                    has_offered_cipher_suites = true;
-                    if (offered == cipher_suite) {
-                        selected_cipher_suite_offered = true;
-                        *stop = true;
-                    }
-                });
-                if (has_offered_cipher_suites && (false == selected_cipher_suite_offered)) {
+            // RFC 5246 §7.4.1.3 and RFC 8446: the selected ServerHello
+            // cipher suite must be present in the corresponding ClientHello offer.
+            {
+                if (false == server_hello_cipher_suite_offered(session, cipher_suite)) {
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
                     session->reset_session_status();
                     ret = errorcode_t::handshake_failure;
@@ -1140,7 +1236,15 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
     }
     __finally2 {
         if ((from_server == dir) && (errorcode_t::success != ret) && (errorcode_t::no_more != ret)) {
-            rollback_server_hello_psk_state(get_session(), original_flow);
+            auto session = get_session();
+            rollback_server_hello_psk_state(session, original_flow);
+            if (_server_hello_state_snapshot) {
+                auto& protection = session->get_tls_protection();
+                protection.set_tls_version(_original_tls_version);
+                protection.set_cipher_suite(_original_cipher_suite);
+                session->get_keyvalue().set(session_tls_version, _original_session_tls_version);
+                _server_hello_state_snapshot = false;
+            }
         }
     }
     return ret;
@@ -1172,19 +1276,10 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
             get_extensions().add(tls_extension_type_t::session_ticket, dir, this, nullptr);
         }
 
-        // RFC 8446: never emit a TLS 1.3 cipher suite that was not offered
-        // by the peer. The ClientHello processing path populates this list.
-        if (protection.is_kindof_tls1_3()) {
-            bool has_offered_cipher_suites = false;
-            bool selected_cipher_suite_offered = false;
-            protection.get_protection_context().for_each_cipher_suites([&](uint16 offered, bool* stop) -> void {
-                has_offered_cipher_suites = true;
-                if (offered == cs) {
-                    selected_cipher_suite_offered = true;
-                    *stop = true;
-                }
-            });
-            if (has_offered_cipher_suites && (false == selected_cipher_suite_offered)) {
+        // RFC 5246 §7.4.1.3 and RFC 8446: never emit a cipher suite
+        // that was not offered by the peer's corresponding ClientHello.
+        {
+            if (false == server_hello_cipher_suite_offered(session, cs)) {
                 ret = errorcode_t::bad_request;
                 __leave2;
             }
@@ -1406,11 +1501,21 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
 #endif
     }
     __finally2 {
-        // do_write_body can reject an inconsistent PSK selection before
-        // do_postprocess() is entered. Retire the provisional binder state
-        // here as well, so a failed ServerHello write cannot leave it usable.
-        if ((from_server == dir) && get_session()->get_tls_protection().is_kindof_tls1_3() && (errorcode_t::success != ret) && (errorcode_t::warn_retry != ret)) {
-            rollback_server_hello_psk_state(get_session(), original_flow);
+        if ((from_server == dir) && (errorcode_t::success != ret) && (errorcode_t::warn_retry != ret)) {
+            auto session = get_session();
+            auto& protection = session->get_tls_protection();
+            // A failed TLS 1.3 ServerHello must discard provisional PSK state.
+            if (protection.is_kindof_tls1_3()) {
+                rollback_server_hello_psk_state(session, original_flow);
+            }
+            // set_cipher_suite() commits the local choice before serialization.
+            // Restore the prior negotiated state if serialization fails.
+            if (_server_hello_state_snapshot) {
+                protection.set_tls_version(_original_tls_version);
+                protection.set_cipher_suite(_original_cipher_suite);
+                session->get_keyvalue().set(session_tls_version, _original_session_tls_version);
+                _server_hello_state_snapshot = false;
+            }
         }
     }
     return ret;

@@ -144,8 +144,6 @@ void test_write_u16(binary_t& bin, size_t pos, uint16 value);
 void test_write_u24(binary_t& bin, size_t pos, uint32 value);
 bool test_rewrite_client_hello_supported_versions(binary_t& bin, uint8 vector_len, const binary_t& versions);
 bool test_remove_client_hello_supported_versions(binary_t& bin);
-void test_client_supported_versions_vector(const char* name, uint8 vector_len, const binary_t& versions, bool expect_success);
-void test_serverhello_unoffered_supported_version();
 return_t test_build_tls12_serverhello(tls_session& client, tls_session& server, tls_version_t client_min, tls_version_t client_max, binary_t& wire,
                                       bool tls12_only_supported_versions = false);
 bool test_set_tls_serverhello_random_suffix(binary_t& wire, const byte_t suffix[8]);

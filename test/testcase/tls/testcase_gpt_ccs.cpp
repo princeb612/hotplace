@@ -1,8 +1,8 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
- * @file   testcase_gpt_early_data_ccs.cpp
+ * @file   testcase_gpt_ccs.cpp
  * @author GPT
- * @desc   TLS 1.3 early-data interaction with the compatibility ChangeCipherSpec message.
+ * @desc   TLS ChangeCipherSpec compatibility windows and phase validation.
  */
 
 #include <atomic>
@@ -10,56 +10,6 @@
 #include <thread>
 
 #include "testcase_gpt_common.hpp"
-
-static void test_tls13_early_data_extension_controls_client_protection() {
-    // Scenario: Verify the early_data extension is the sole trigger for the client early-data protection transition.
-    // Action: Run ClientHello scheduling with and without early_data, and verify protection state and record-number handling.
-    // Expected: Only an actual early_data offer activates client-direction protection and resets its record sequence.
-    _test_case.begin("TLS 1.3 early_data extension controls client-direction protection");
-    {
-        tls_session session;
-        session.set_type(session_type_t::tls);
-        session.get_tls_protection().set_tls_version(tls1_3);
-        session.get_tls_protection().set_flow(tls_flow_t::zero_rtt);
-        session.get_session_info(from_server).get_keyvalue().set(session_early_data_limit, 4096);
-        session.set_recordno(from_client, 9);
-
-        tls_handshake_client_hello client_hello(&session);
-        client_hello.get_extensions().add(new tls_extension_early_data(&client_hello));
-        client_hello.run_scheduled(from_client);
-
-        _test_case.assert(session.get_session_info(from_client).apply_protection(), __FUNCTION__, "activate client-direction protection for offered early data");
-        _test_case.assert(false == session.get_session_info(from_server).apply_protection(), __FUNCTION__,
-                          "do not activate server-direction protection for client early data");
-        _test_case.assert(0 == session.get_recordno(from_client), __FUNCTION__, "reset client early-data record number");
-    }
-
-    {
-        tls_session session;
-        session.set_type(session_type_t::tls);
-        session.get_tls_protection().set_tls_version(tls1_3);
-        session.get_tls_protection().set_flow(tls_flow_t::zero_rtt);
-
-        tls_handshake_client_hello client_hello(&session);
-        client_hello.run_scheduled(from_client);
-        _test_case.assert(false == session.get_session_info(from_client).apply_protection(), __FUNCTION__,
-                          "do not activate early-data protection without early_data extension");
-    }
-
-    {
-        tls_session session;
-        session.set_type(session_type_t::tls);
-        session.get_tls_protection().get_protection_context().add_supported_version(tls1_3);
-        session.update_session_status(session_status_client_hello);
-        session.set_recordno(from_client, 4);
-        binary_t ccs{0x14, 0x03, 0x03, 0x00, 0x01, 0x01};
-        tls_records records;
-        return_t ret = records.read(&session, from_client, ccs);
-        _test_case.test(ret, __FUNCTION__, "accept TLS 1.3 compatibility CCS before ServerHello");
-        _test_case.assert(false == session.get_session_info(from_client).apply_protection(), __FUNCTION__, "ignore TLS 1.3 compatibility CCS before version negotiation");
-        _test_case.assert(4 == session.get_recordno(from_client), __FUNCTION__, "do not reset TLS 1.3 record number for compatibility CCS");
-    }
-}
 
 static void test_tls13_compatibility_ccs_handshake_window() {
     // Scenario: Verify TLS 1.3 compatibility CCS is accepted in the permitted handshake window without activating record protection.
@@ -221,9 +171,9 @@ static void test_tls12_ccs_valid_client_transition(const char* function_name) {
 }
 
 static void test_tls12_ccs_rejects_premature_client_transition(const char* function_name) {
-    // Scenario under test: valid TLS 1.2 client ChangeCipherSpec transition.
-    // Action: read and write CCS after both key-exchange messages.
-    // Expected: activate protection and reset the corresponding record sequence.
+    // Scenario under test: a TLS 1.2 client sends ChangeCipherSpec before ClientKeyExchange.
+    // Action: attempt inbound and outbound client-direction CCS while the key-exchange phase is incomplete.
+    // Expected: reject both transitions, keep protection inactive, and preserve the record sequence.
     {
         tls_session reader;
         reader.set_type(session_type_t::tls);
@@ -491,11 +441,11 @@ static void test_tls12_ccs_phase_validation() {
     test_tls12_ccs_phase_protected_record_sequence(__FUNCTION__);
 }
 
-static void test_tls12_ccs_protected_record_sequence() {
-    // Scenario: Verify a valid TLS 1.2 CCS switches both peers to protected records with independent directional sequence numbers.
-    // Action: Exchange protected client and server application-data records on both directions after their respective CCS transitions.
-    // Expected: Both peers recover the original application data and advance only the active direction's sequence.
-    _test_case.begin("TLS 1.2 CCS resets independent protected-record sequences");
+static void test_tls12_duplicate_ccs_rejection() {
+    // Scenario under test: a second TLS 1.2 ChangeCipherSpec cannot reactivate a direction whose protection is already active.
+    // Action: submit duplicate inbound and outbound CCS records after protection has begun.
+    // Expected: reject both duplicates with unexpected_message and retain the active protection state.
+    _test_case.begin("TLS 1.2 duplicate CCS rejection");
     {
         tls_session session;
         session.set_type(session_type_t::tls);
@@ -523,11 +473,11 @@ static void test_tls12_ccs_protected_record_sequence() {
     }
 }
 
-static void test_tls12_duplicate_ccs_rejection() {
-    // Scenario: Verify a second plaintext ChangeCipherSpec cannot reactivate an already active TLS 1.2 direction.
-    // Action: Read and write duplicate CCS after protection has begun.
-    // Expected: The duplicate is rejected with fatal unexpected_message and does not disable active protection.
-    _test_case.begin("TLS 1.2 duplicate CCS rejection");
+static void test_tls13_compatibility_ccs_rejected_before_client_hello() {
+    // Scenario under test: TLS 1.3 compatibility ChangeCipherSpec arrives before the first ClientHello.
+    // Action: read a plaintext compatibility CCS while the session has not entered the TLS 1.3 handshake window.
+    // Expected: reject it with fatal unexpected_message before accepting any compatibility CCS.
+    _test_case.begin("TLS 1.3 compatibility CCS rejected before ClientHello");
     {
         tls_session session;
         session.set_type(session_type_t::tls);
@@ -539,6 +489,26 @@ static void test_tls12_duplicate_ccs_rejection() {
         _test_case.assert(errorcode_t::unexpected == ret, __FUNCTION__, "reject TLS 1.3 compatibility CCS before the first ClientHello");
         size_t fatal_count = test_count_fatal_alert(session, from_client, tls_alertdesc_t::unexpected_message);
         _test_case.assert(1 == fatal_count, __FUNCTION__, "queue fatal unexpected_message for pre-ClientHello CCS");
+    }
+}
+
+static void test_tls13_compatibility_ccs_before_server_hello() {
+    // Scenario under test: TLS 1.3 compatibility ChangeCipherSpec arrives after ClientHello but before ServerHello.
+    // Action: read a plaintext compatibility CCS during the initial ClientHello processing window.
+    // Expected: accept and ignore the CCS without activating record protection or resetting the client record sequence.
+    _test_case.begin("TLS 1.3 compatibility CCS before ServerHello");
+    {
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        session.get_tls_protection().get_protection_context().add_supported_version(tls1_3);
+        session.update_session_status(session_status_client_hello);
+        session.set_recordno(from_client, 4);
+        binary_t ccs{0x14, 0x03, 0x03, 0x00, 0x01, 0x01};
+        tls_records records;
+        return_t ret = records.read(&session, from_client, ccs);
+        _test_case.test(ret, __FUNCTION__, "accept TLS 1.3 compatibility CCS before ServerHello");
+        _test_case.assert(false == session.get_session_info(from_client).apply_protection(), __FUNCTION__, "ignore TLS 1.3 compatibility CCS before version negotiation");
+        _test_case.assert(4 == session.get_recordno(from_client), __FUNCTION__, "do not reset TLS 1.3 record number for compatibility CCS");
     }
 }
 
@@ -733,13 +703,13 @@ static void test_tls12_malformed_ccs_body_rejection() {
     }
 }
 
-void testcase_gpt_early_data_ccs() {
-    test_tls13_early_data_extension_controls_client_protection();
+void testcase_gpt_ccs() {
     test_tls13_compatibility_ccs_handshake_window();
     test_tls13_compatibility_ccs_respects_handshake_fragment_boundary();
     test_tls12_ccs_phase_validation();
-    test_tls12_ccs_protected_record_sequence();
     test_tls12_duplicate_ccs_rejection();
+    test_tls13_compatibility_ccs_rejected_before_client_hello();
+    test_tls13_compatibility_ccs_before_server_hello();
     test_tls13_compatibility_ccs_invalid_phase_and_body();
     test_tls12_malformed_ccs_body_rejection();
 }

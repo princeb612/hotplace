@@ -1041,7 +1041,7 @@ static void test_tls12_hello_request_secure_renegotiation() {
 }
 
 static void test_tls12_renegotiation_policy_and_binding() {
-    // TLS 1.2 renegotiation is policy-gated and requires the RFC 5746 binding.
+    // Scenario under test: TLS 1.2 renegotiation is policy-gated and requires the RFC 5746 binding.
     // Action: serialize and parse a post-handshake ClientHello with both gates enabled.
     // Expected: enter the renegotiation flow and carry the previous client Finished verify_data.
     _test_case.begin("TLS 1.2 renegotiation policy gate and binding validation");

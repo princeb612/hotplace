@@ -1083,6 +1083,10 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
         session->get_keyvalue().set(session_client_psk_hash, psk_hash);
 
         auto& protection_context = protection.get_protection_context();
+        // Replace the prior handshake's offer with the exact cipher_suites
+        // vector from this ClientHello (including ClientHello2/renegotiation).
+        protection_context.clear_cipher_suites();
+        session->get_keyvalue().set(session_client_cipher_suites_offer_observed, 1);
         {
             bool secure_renegotiation_offered = (nullptr != get_extensions().get(tls_extension_type_t::renegotiation_info));
             bool renegotiation_scsv_offered = false;
@@ -1288,8 +1292,7 @@ return_t tls_handshake_client_hello::do_read_body(tls_direction_t dir, const byt
                << new payload_member(uint16(0), true, constexpr_cipher_suite_len)           //
                << new payload_member(binary_t(), constexpr_cipher_suite)                    //
                << new payload_member(uint8(0), constexpr_compression_method_len)            //
-               << new payload_member(binary_t(), constexpr_compression_method)              //
-               << new payload_member(uint16(0), true, constexpr_extension_len);             //
+               << new payload_member(binary_t(), constexpr_compression_method);             //
 
             pl.set_group(constexpr_group_dtls, tlsadvisor->is_kindof_dtls(legacy_version));
 
@@ -1327,9 +1330,50 @@ return_t tls_handshake_client_hello::do_read_body(tls_direction_t dir, const byt
             pl.get_binary(constexpr_cookie, cookie);
             cipher_suite_len = pl.t_value_of<uint16>(constexpr_cipher_suite_len);
             pl.get_binary(constexpr_cipher_suite, cipher_suites);
+            if ((cipher_suite_len < sizeof(uint16)) || (cipher_suite_len > 0xfffe) || (0 != (cipher_suite_len % sizeof(uint16))) ||
+                (cipher_suite_len != cipher_suites.size())) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
+                session->reset_session_status();
+                ret = errorcode_t::bad_format;
+                __leave2_trace(ret);
+            }
             compression_method_len = pl.t_value_of<uint8>(constexpr_compression_method_len);
             pl.get_binary(constexpr_compression_method, compression_methods);
-            extension_len = pl.t_value_of<uint16>(constexpr_extension_len);
+        }
+
+        // RFC 5246 7.4.1.2: the compression_methods vector is non-empty and
+        // every implementation must support CompressionMethod.null(0).
+        if ((0 == compression_method_len) || (compression_method_len != compression_methods.size())) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
+            session->reset_session_status();
+            ret = errorcode_t::bad_format;
+            __leave2_trace(ret);
+        }
+        if (compression_methods.end() == std::find(compression_methods.begin(), compression_methods.end(), 0)) {
+            // This implementation supports only null compression. Without it
+            // there is no common compression method to select for ServerHello.
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+            session->reset_session_status();
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
+
+        // RFC 5246 7.4.1.2: the extensions field is optional. Its presence
+        // is determined by whether bytes remain after compression_methods.
+        // If present, its uint16 length may be zero.
+        if (pos < message_end) {
+            if (message_end - pos < sizeof(uint16)) {
+                ret = errorcode_t::bad_format;
+                malformed_extension_vector = true;
+                __leave2_trace(ret);
+            }
+            extension_len = t_binary_to_integer<uint16>(stream + pos, sizeof(uint16));
+            pos += sizeof(uint16);
+            if (extension_len != message_end - pos) {
+                ret = errorcode_t::bad_format;
+                malformed_extension_vector = true;
+                __leave2_trace(ret);
+            }
         }
 
         {
@@ -1389,34 +1433,31 @@ return_t tls_handshake_client_hello::do_read_body(tls_direction_t dir, const byt
         }
 #endif
 
-        if (0 == extension_len) {
+        // The optional field may be absent, or present with a zero-length
+        // vector. In either case there is no extension block to parse.
+        if (0 != extension_len) {
+            ret = get_extensions().read(this, dir, stream, message_end, pos);
+            if (errorcode_t::no_more == ret) {
+                // The complete ClientHello has already been assembled and its
+                // extension vector is bounded by message_end. A truncated
+                // extension header/body here is malformed wire input, not
+                // transport fragmentation.
+                ret = errorcode_t::bad_format;
+                malformed_extension_vector = true;
+                __leave2_trace(ret);
+            }
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        }
+
+        // TLS 1.3 ClientHello2 (after HRR) and an active 0-RTT offer still
+        // require their extension block; do not relax those continuation paths.
+        if ((0 == extension_len) && ((tls_flow_t::hello_retry_request == protection.get_flow()) || (tls_flow_t::zero_rtt == protection.get_flow()))) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::missing_extension);
             session->reset_session_status();
             ret = errorcode_t::handshake_failure;
             __leave2_trace(ret);
-        }
-
-        // The extension vector is the final field of ClientHello. Bound it
-        // by this handshake message, not by the enclosing record (which may
-        // contain bytes belonging to a following handshake message).
-        if ((pos > message_end) || (extension_len != message_end - pos)) {
-            ret = errorcode_t::bad_format;
-            malformed_extension_vector = true;
-            __leave2_trace(ret);
-        }
-
-        ret = get_extensions().read(this, dir, stream, message_end, pos);
-        if (errorcode_t::no_more == ret) {
-            // The complete ClientHello has already been assembled and its
-            // extension vector is bounded by message_end. A truncated
-            // extension header/body here is malformed wire input, not
-            // transport fragmentation.
-            ret = errorcode_t::bad_format;
-            malformed_extension_vector = true;
-            __leave2_trace(ret);
-        }
-        if (errorcode_t::success != ret) {
-            __leave2;
         }
 
         if (tls_flow_t::renegotiation == protection.get_flow()) {
@@ -1637,6 +1678,10 @@ return_t tls_handshake_client_hello::do_write_body(tls_direction_t dir, binary_t
         if ((false == renegotiation_flow) && (false == renegotiation_extension_offered) && tls12_suite_offered && (false == scsv_offered)) {
             binary_append(cipher_suites, constexpr_tls_empty_renegotiation_info_scsv, hton16);
             scsv_offered = true;
+        }
+        if ((cipher_suites.size() < sizeof(uint16)) || (cipher_suites.size() > 0xfffe) || (0 != (cipher_suites.size() % sizeof(uint16)))) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
         }
         session->get_keyvalue().set(session_tls12_secure_renegotiation_offered, (scsv_offered || renegotiation_extension_offered || renegotiation_flow) ? 1 : 0);
 

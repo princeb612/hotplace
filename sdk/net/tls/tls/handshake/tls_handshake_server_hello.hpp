@@ -87,6 +87,10 @@ class HOTPLACE_NET_API tls_handshake_server_hello : public tls_handshake {
     binary_t _random;  // 32 bytes
     binary_t _session_id;
     uint8 _compression_method;
+    tls_version_t _original_tls_version;
+    uint16 _original_cipher_suite;
+    uint64 _original_session_tls_version;
+    bool _server_hello_state_snapshot;
 };
 
 }  // namespace net

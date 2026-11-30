@@ -339,9 +339,9 @@ static bool do_test_mutate_server_hello_key_share(binary_t& bin, tls_group_t gro
 
 // GPT Generated testcase
 static void test_server_hello_key_share_validation(const char* name, const char* omit_supported_group, bool mutate_group) {
-    // Scenario under test: the named test-case variant.
-    // Action: client hello.
-    // Expected: mutate ServerHello key_share group.
+    // Scenario under test: ServerHello selects a key_share group the client did not offer or support.
+    // Action: vary the ClientHello supported_groups extension and the selected ServerHello key_share group.
+    // Expected: reject either invalid selection with exactly one fatal illegal_parameter.
     _test_case.begin(name);
 
     tls_session session_client;
@@ -421,9 +421,9 @@ static void test_server_hello_key_share_rejects_empty_key_exchange() {
 
 // GPT Generated testcase
 static void test_hello_retry_request_group_validation(const char* name, const char* omit_supported_group, tls_group_t selected_group) {
-    // Scenario under test: the named test-case variant.
-    // Action: client hello.
-    // Expected: mutate HelloRetryRequest selected_group.
+    // Scenario under test: HelloRetryRequest selects a group the client does not support or has already offered.
+    // Action: vary the ClientHello supported_groups extension and the HRR selected_group.
+    // Expected: reject either invalid selection with exactly one fatal illegal_parameter.
     _test_case.begin(name);
 
     tls_session session_client;
