@@ -14,7 +14,23 @@
 namespace hotplace {
 namespace net {
 
-//
+class HOTPLACE_NET_API tls_handshake_key_update : public tls_handshake {
+   public:
+    explicit tls_handshake_key_update(tls_session* session);
+    virtual ~tls_handshake_key_update();
+
+    uint8 get_request_update() const;
+    void set_request_update(uint8 request_update);
+
+   protected:
+    virtual return_t do_postprocess(tls_direction_t dir, tls_io_operation_t opdir, const byte_t* stream, size_t size);
+    virtual return_t do_preprocess(tls_direction_t dir, tls_io_operation_t opdir);
+    virtual return_t do_read_body(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
+    virtual return_t do_write_body(tls_direction_t dir, binary_t& bin);
+
+   private:
+    uint8 _request_update;
+};
 
 }  // namespace net
 }  // namespace hotplace

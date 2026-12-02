@@ -36,6 +36,16 @@ return_t tls_handshakes::read(tls_session* session, tls_direction_t dir, const b
             }
 
             tls_handshake_type_t hs = (tls_handshake_type_t)stream[pos];
+            if ((session_type_t::tls == session->get_type()) && session->get_tls_protection().is_kindof_tls1_3() && (tls_handshake_type_t::key_update == hs)) {
+                // RFC 9846 5.1: the KeyUpdate message immediately precedes
+                // a key change, so it must end at this record boundary.
+                const uint32 message_size = ((uint32)stream[pos + 1] << 16) | ((uint32)stream[pos + 2] << 8) | (uint32)stream[pos + 3];
+                if (size - pos != (4 + message_size)) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                    ret = errorcode_t::handshake_failure;
+                    break;
+                }
+            }
             tls_handshake_builder builder;
             auto handshake = builder.set(hs).set(session).build();
             if (handshake) {

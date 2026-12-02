@@ -50,6 +50,8 @@ class HOTPLACE_NET_API tls_composer {
     // Client-side non-empty Certificate + CertificateVerify + Finished PHA response.
     // The session must have a configured client certificate/private key and a matching pending request.
     return_t authenticate_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_session*, binary_t&)> send);
+    // Send the mandatory request_update=0 response to a received TLS 1.3 KeyUpdate request.
+    return_t send_key_update_response(tls_direction_t dir, std::function<return_t(tls_session*, binary_t&)> send);
 
     // from_server
     return_t session_status_changed(uint32 session_status, tls_direction_t dir, uint32 wto, std::function<return_t(tls_session*, binary_t&)> func);

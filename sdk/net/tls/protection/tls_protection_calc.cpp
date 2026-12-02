@@ -37,6 +37,152 @@ constexpr char constexpr_quic2_key[] = "quicv2 key";
 constexpr char constexpr_quic2_iv[] = "quicv2 iv";
 constexpr char constexpr_quic2_hp[] = "quicv2 hp";
 
+return_t tls_protection::derive_next_application_traffic_material(tls_session* session, tls_direction_t dir, binary_t& traffic_secret, binary_t& key, binary_t& iv) {
+    return_t ret = errorcode_t::success;
+    binary_t next_traffic_secret;
+    binary_t next_key;
+    binary_t next_iv;
+    __try2 {
+        if ((nullptr == session) || ((session_type_t::tls != session->get_type()) && (session_type_t::dtls != session->get_type())) || (false == is_kindof_tls1_3()) ||
+            ((from_client != dir) && (from_server != dir))) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        const auto secret_type = is_clientinitiated(dir) ? tls_secret_t::c_ap_traffic : tls_secret_t::s_ap_traffic;
+        const binary_t current_traffic_secret = get_secrets().get(secret_type);
+        if (current_traffic_secret.empty()) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        const uint16 cipher_suite = get_cipher_suite(session, dir);
+        tls_advisor* tlsadvisor = tls_advisor::get_instance();
+        crypto_advisor* cryptoadvisor = crypto_advisor::get_instance();
+        const tls_cipher_suite_t* hint_tls_alg = tlsadvisor->hintof_cipher_suite(cipher_suite);
+        if (nullptr == hint_tls_alg) {
+            ret = errorcode_t::not_supported;
+            __leave2;
+        }
+        const hint_blockcipher_t* hint_blockcipher = tlsadvisor->hintof_blockcipher(cipher_suite);
+        const hint_digest_t* hint_mac = cryptoadvisor->hintof_digest(hint_tls_alg->mac);
+        if ((nullptr == hint_blockcipher) || (nullptr == hint_mac) || (nullptr == hint_mac->fetchname) || (current_traffic_secret.size() != hint_mac->digest_size)) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        openssl_kdf kdf;
+        binary_t empty;
+        if (is_kindof_dtls()) {
+            ret = kdf.hkdf_expand_dtls13_label(next_traffic_secret, hint_mac->fetchname, hint_mac->digest_size, current_traffic_secret, "traffic upd", empty);
+        } else {
+            ret = kdf.hkdf_expand_tls13_label(next_traffic_secret, hint_mac->fetchname, hint_mac->digest_size, current_traffic_secret, "traffic upd", empty);
+        }
+        if (errorcode_t::success != ret) {
+            __leave2_trace(ret);
+        }
+
+        if (is_kindof_dtls()) {
+            ret = kdf.hkdf_expand_dtls13_label(next_key, hint_mac->fetchname, hint_blockcipher->keysize, next_traffic_secret, "key", empty);
+        } else {
+            ret = kdf.hkdf_expand_tls13_label(next_key, hint_mac->fetchname, hint_blockcipher->keysize, next_traffic_secret, "key", empty);
+        }
+        if (errorcode_t::success != ret) {
+            __leave2_trace(ret);
+        }
+
+        if (is_kindof_dtls()) {
+            ret = kdf.hkdf_expand_dtls13_label(next_iv, hint_mac->fetchname, 12, next_traffic_secret, "iv", empty);
+        } else {
+            ret = kdf.hkdf_expand_tls13_label(next_iv, hint_mac->fetchname, 12, next_traffic_secret, "iv", empty);
+        }
+        if (errorcode_t::success != ret) {
+            __leave2_trace(ret);
+        }
+
+        traffic_secret = std::move(next_traffic_secret);
+        key = std::move(next_key);
+        iv = std::move(next_iv);
+    }
+    __finally2 {}
+    return ret;
+}
+
+return_t tls_protection::activate_application_traffic_material(tls_session* session, tls_direction_t dir, const binary_t& traffic_secret, const binary_t& key,
+                                                               const binary_t& iv) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        if ((nullptr == session) || (session_type_t::tls != session->get_type()) || (false == is_kindof_tls1_3()) || ((from_client != dir) && (from_server != dir))) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        critical_section_guard guard(get_record_protection_lock(dir));
+        const uint16 cipher_suite = get_cipher_suite(session, dir);
+        tls_advisor* tlsadvisor = tls_advisor::get_instance();
+        crypto_advisor* cryptoadvisor = crypto_advisor::get_instance();
+        const tls_cipher_suite_t* hint_tls_alg = tlsadvisor->hintof_cipher_suite(cipher_suite);
+        const hint_blockcipher_t* hint_blockcipher = tlsadvisor->hintof_blockcipher(cipher_suite);
+        const hint_digest_t* hint_mac = (nullptr != hint_tls_alg) ? cryptoadvisor->hintof_digest(hint_tls_alg->mac) : nullptr;
+        if ((nullptr == hint_blockcipher) || (nullptr == hint_mac) || (traffic_secret.size() != hint_mac->digest_size) || (key.size() != hint_blockcipher->keysize) ||
+            (12 != iv.size())) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& secrets = get_secrets();
+        if (from_client == dir) {
+            secrets.assign(tls_secret_t::c_ap_traffic, traffic_secret);
+            secrets.assign(tls_secret_t::application_client_key, key);
+            secrets.assign(tls_secret_t::application_client_iv, iv);
+        } else {
+            secrets.assign(tls_secret_t::s_ap_traffic, traffic_secret);
+            secrets.assign(tls_secret_t::application_server_key, key);
+            secrets.assign(tls_secret_t::application_server_iv, iv);
+        }
+
+        // TLS 1.3 starts each new sending/receiving traffic-key generation at
+        // record sequence number zero and resets the per-key plaintext counter.
+        session->reset_recordno(dir);
+        session->get_session_info(dir).get_keyvalue().set(session_tls13_key_usage_bytes, 0);
+    }
+    __finally2 {}
+    return ret;
+}
+
+return_t tls_protection::activate_next_application_traffic_material(tls_session* session, tls_direction_t dir) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        if ((nullptr == session) || (session_type_t::tls != session->get_type()) || (false == is_kindof_tls1_3()) || ((from_client != dir) && (from_server != dir))) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        critical_section_guard guard(get_record_protection_lock(dir));
+        binary_t next_traffic_secret;
+        binary_t next_key;
+        binary_t next_iv;
+        ret = derive_next_application_traffic_material(session, dir, next_traffic_secret, next_key, next_iv);
+        if (errorcode_t::success != ret) {
+            __leave2_trace(ret);
+        }
+
+        ret = activate_application_traffic_material(session, dir, next_traffic_secret, next_key, next_iv);
+    }
+    __finally2 {}
+    return ret;
+}
+
+critical_section& tls_protection::get_record_protection_lock(tls_direction_t dir) {
+    if (from_client == dir) {
+        return _client_record_protection_lock;
+    }
+    if (from_server == dir) {
+        return _server_record_protection_lock;
+    }
+    return _lock;
+}
+
 return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, tls_direction_t dir) {
     return_t ret = errorcode_t::success;
     // RFC 8446 7.1.  Key Schedule

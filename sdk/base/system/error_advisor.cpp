@@ -270,9 +270,29 @@ const error_description error_descriptions[] = {
     errordef(invalid_grant, "invalid_grant"),                                           // RFC 6749 5.2. Error Response
     errordef(invalid_client, "invalid_client"),                                         // RFC 6749 5.2. Error Response
 
+    errordef(internal_error_0, "internal error #0"),
+    errordef(internal_error_1, "internal error #1"),
+    errordef(internal_error_2, "internal error #2"),
+    errordef(internal_error_3, "internal error #3"),
+    errordef(internal_error_4, "internal error #4"),
+    errordef(internal_error_5, "internal error #5"),
+    errordef(internal_error_6, "internal error #6"),
+    errordef(internal_error_7, "internal error #7"),
+    errordef(internal_error_8, "internal error #8"),
+    errordef(internal_error_9, "internal error #9"),
+    errordef(internal_error_10, "internal error #10"),
+    errordef(internal_error_11, "internal error #11"),
+    errordef(internal_error_12, "internal error #12"),
+    errordef(internal_error_13, "internal error #13"),
+    errordef(internal_error_14, "internal error #14"),
+    errordef(internal_error_15, "internal error #15"),
+
+    errordef(error_openssl_inside, "openssl inside"),
+
     errordef(not_supported, "not supported"),
     errordef(expect_failure, "expect failure (negative test)"),
     errordef(low_security, "low security"),
+
     errordef(debug, "debug"),
     errordef(do_nothing, "nothing to do"),
     errordef(warn_retry, "retry"),

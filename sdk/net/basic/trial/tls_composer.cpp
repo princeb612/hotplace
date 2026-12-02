@@ -18,6 +18,7 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_request.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_verify.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_finished.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_key_update.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_records.hpp>
@@ -377,6 +378,95 @@ return_t tls_composer::authenticate_post_handshake_auth(const binary_t& request_
         if (finished) {
             finished->release();
         }
+        if (record) {
+            record->release();
+        }
+    }
+    return ret;
+}
+
+return_t tls_composer::send_key_update_response(tls_direction_t dir, std::function<return_t(tls_session*, binary_t&)> send) {
+    return_t ret = errorcode_t::success;
+    tls_record* record = nullptr;
+    bool send_attempted = false;
+    __try2 {
+        auto session = get_session();
+        if ((nullptr == session) || (nullptr == send)) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        auto& protection = session->get_tls_protection();
+        if ((session_type_t::tls != session->get_type()) || (false == protection.is_kindof_tls1_3()) || ((from_client != dir) && (from_server != dir))) {
+            ret = errorcode_t::not_supported;
+            __leave2_trace(ret);
+        }
+        if (session->is_terminal()) {
+            ret = errorcode_t::disconnect;
+            __leave2;
+        }
+
+        critical_section_guard io_guard(session->get_tls_io_lock());
+        const uint32 finished_status = session_status_client_finished | session_status_server_finished;
+        const uint32 current_status = session->get_session_status();
+        if ((tls_flow_t::one_rtt != protection.get_flow()) || (finished_status != (current_status & finished_status)) ||
+            (false == session->get_session_info(dir).apply_protection()) || (false == session->get_session_info(dir).has_pending_key_update_response())) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        auto& response_state = session->get_session_info(dir);
+        const uint64 generation = response_state.get_keyvalue().get(session_tls13_key_update_generation);
+        if (generation >= tls13_key_update_generation_limit) {
+            // RFC 9846 §4.7.3: ignore update_requested when the response
+            // would exceed the sender-side generation limit. Consume only
+            // the current pending obligation; preserve any newer request.
+            if (response_state.take_pending_key_update_response()) {
+                response_state.complete_key_update_response();
+                ret = errorcode_t::success;
+            } else {
+                ret = errorcode_t::bad_request;
+            }
+            __leave2;
+        }
+
+        tls_record_builder builder;
+        record = builder.set(dir).construct().set_protected(true).build(tls_content_type_t::handshake, session);
+        if (nullptr == record) {
+            ret = errorcode_t::internal_error;
+            __leave2;
+        }
+
+        record->add(tls_handshake_type_t::key_update, session, [](tls_handshake* handshake) -> return_t {
+            auto update = dynamic_cast<tls_handshake_key_update*>(handshake);
+            if (nullptr == update) {
+                return errorcode_t::invalid_parameter;
+            }
+            update->set_request_update(0);
+            return errorcode_t::success;
+        });
+
+        if (false == response_state.take_pending_key_update_response()) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
+        ret = do_tls_compose(record, dir, [&](tls_session* current, binary_t& wire) -> return_t {
+            send_attempted = true;
+            return send(current, wire);
+        });
+        if (errorcode_t::success == ret) {
+            response_state.complete_key_update_response();
+        } else if (send_attempted) {
+            // The KeyUpdate record has already advanced this direction's key.
+            // A failed transport callback makes delivery ambiguous; do not reuse it.
+            session->mark_terminal();
+        } else {
+            // Record construction failed before transport handoff. Restore the
+            // obligation without erasing any newer request received meanwhile.
+            response_state.restore_key_update_response();
+        }
+    }
+    __finally2 {
         if (record) {
             record->release();
         }

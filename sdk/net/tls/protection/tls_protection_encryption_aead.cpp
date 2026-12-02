@@ -454,6 +454,7 @@ return_t tls_protection::encrypt_aead(tls_session* session, tls_direction_t dir,
             __leave2;
         }
 
+        critical_section_guard protection_guard(get_record_protection_lock(dir));
         tls_advisor* tlsadvisor = tls_advisor::get_instance();
 
         uint16 cs = 0;
@@ -622,6 +623,7 @@ return_t tls_protection::decrypt_aead(tls_session* session, tls_direction_t dir,
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
+        critical_section_guard protection_guard(get_record_protection_lock(dir));
         if (size < pos) {
             ret = errorcode_t::bad_data;
             __leave2;

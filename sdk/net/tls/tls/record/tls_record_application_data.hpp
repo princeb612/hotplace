@@ -46,6 +46,7 @@ class HOTPLACE_NET_API tls_record_application_data : public tls_record {
    protected:
     virtual return_t do_preprocess(tls_direction_t dir);
     virtual return_t do_read_body(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
+    virtual return_t do_postprocess(tls_direction_t dir);
     virtual return_t do_write_body(tls_direction_t dir, binary_t& bin);
     virtual return_t do_write_header(tls_direction_t dir, binary_t& bin, const binary_t& body);
     virtual bool apply_protection() const;
@@ -56,6 +57,14 @@ class HOTPLACE_NET_API tls_record_application_data : public tls_record {
     tls_handshakes _handshakes;
     tls_records _records;
     binary_t _bin;
+    bool _key_update_transition_pending;
+    bool _key_update_response_requested;
+    bool _key_update_received;
+    bool _key_update_request_sent;
+    bool _key_update_material_prepared;
+    binary_t _key_update_next_traffic_secret;
+    binary_t _key_update_next_key;
+    binary_t _key_update_next_iv;
 };
 
 }  // namespace net

@@ -478,6 +478,10 @@ void tls_session::discard_pending_handshake_state() {
     // TLS handshake message from the previous protocol state.
     get_session_info(from_client).clear_handshake_fragment();
     get_session_info(from_server).clear_handshake_fragment();
+    get_session_info(from_client).clear_key_update_response();
+    get_session_info(from_server).clear_key_update_response();
+    get_session_info(from_client).clear_key_update_request();
+    get_session_info(from_server).clear_key_update_request();
 
     // A failed handshake must not carry an unauthenticated TLS 1.2 ticket
     // into a later connection. Keep an already activated ticket untouched.
@@ -897,6 +901,55 @@ void tls_session::session_info::set_handshake_fragment(const binary_t& fragment)
 void tls_session::session_info::clear_handshake_fragment() {
     critical_section_guard guard(_info_lock);
     _handshake_fragment.clear();
+}
+
+void tls_session::session_info::request_key_update_response() {
+    critical_section_guard guard(_info_lock);
+    _key_update_response_state |= 0x01;
+}
+
+bool tls_session::session_info::has_pending_key_update_response() {
+    critical_section_guard guard(_info_lock);
+    return (0 != _key_update_response_state);
+}
+
+bool tls_session::session_info::take_pending_key_update_response() {
+    critical_section_guard guard(_info_lock);
+    if (0 == (_key_update_response_state & 0x01)) {
+        return false;
+    }
+    _key_update_response_state = static_cast<uint8>((_key_update_response_state & ~0x01) | 0x02);
+    return true;
+}
+
+void tls_session::session_info::complete_key_update_response() {
+    critical_section_guard guard(_info_lock);
+    _key_update_response_state = static_cast<uint8>(_key_update_response_state & ~0x02);
+}
+
+void tls_session::session_info::restore_key_update_response() {
+    critical_section_guard guard(_info_lock);
+    _key_update_response_state = static_cast<uint8>((_key_update_response_state | 0x01) & ~0x02);
+}
+
+void tls_session::session_info::clear_key_update_response() {
+    critical_section_guard guard(_info_lock);
+    _key_update_response_state = 0;
+}
+
+void tls_session::session_info::mark_key_update_request_outstanding() {
+    critical_section_guard guard(_info_lock);
+    _key_update_request_outstanding = true;
+}
+
+bool tls_session::session_info::has_outstanding_key_update_request() {
+    critical_section_guard guard(_info_lock);
+    return _key_update_request_outstanding;
+}
+
+void tls_session::session_info::clear_key_update_request() {
+    critical_section_guard guard(_info_lock);
+    _key_update_request_outstanding = false;
 }
 
 void tls_session::schedule(tls_handshake* handshake) {

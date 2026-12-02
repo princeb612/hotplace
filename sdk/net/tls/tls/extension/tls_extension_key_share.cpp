@@ -436,7 +436,7 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
             });
 
             if (false == group_only) {
-                if (false == is_offered_sg || false == is_offered_ks) {
+                if (false == is_offered_sg || false == is_offered_ks || (nullptr == hint)) {
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
                     session->reset_session_status();
                     ret = errorcode_t::handshake_failure;
@@ -456,7 +456,7 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
                     // and then ECDHE, HRR (see calc)
                 }
             } else {
-                if (false == is_offered_sg || is_offered_ks) {
+                if (false == is_offered_sg || is_offered_ks || (nullptr == hint)) {
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
                     session->reset_session_status();
                     ret = errorcode_t::handshake_failure;

@@ -137,7 +137,11 @@ enum sessioninfo_conf_t : uint8 {
     session_ticket_pending_lifetime = 23,       // RFC 5077: pending ticket lifetime_hint
     session_ticket_pending_timestamp = 24,      // Local receipt time for the pending TLS 1.2 ticket
     session_tls12_renegotiation_ccs = 25,       // RFC 5746: this direction activated renegotiation keys at CCS
+    session_tls13_key_update_generation = 26,   // RFC 9846: active application traffic-key generation for this wire direction
 };
+
+// RFC 9846 §4.7.3: sending KeyUpdate MUST NOT advance beyond this generation.
+constexpr uint64 tls13_key_update_generation_limit = (static_cast<uint64>(1) << 48) - 1;
 enum session_conf_t : uint16 {
     // uint16, session->get_keyvalue()
     // config
@@ -294,6 +298,17 @@ class HOTPLACE_NET_API tls_session {
         void set_handshake_fragment(const binary_t& fragment);
         void clear_handshake_fragment();
 
+        void request_key_update_response();
+        bool has_pending_key_update_response();
+        bool take_pending_key_update_response();
+        void complete_key_update_response();
+        void restore_key_update_response();
+        void clear_key_update_response();
+
+        void mark_key_update_request_outstanding();
+        bool has_outstanding_key_update_request();
+        void clear_key_update_request();
+
        private:
         std::atomic<tls_handshake_type_t> _hstype;
         bool _protection;
@@ -304,6 +319,8 @@ class HOTPLACE_NET_API tls_session {
         critical_section _info_lock;
         std::list<alert> _alerts;
         binary_t _handshake_fragment;
+        uint8 _key_update_response_state = 0;  // bit 0: pending, bit 1: response send in progress
+        bool _key_update_request_outstanding = false;
         t_key_value<uint8, uint64> _kv;  // sessioninfo_conf_t
     };
 

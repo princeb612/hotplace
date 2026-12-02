@@ -12,7 +12,9 @@ void testcase_gpt_record_sequence();
 void testcase_gpt_handshake_protection();
 void testcase_gpt_record();
 void testcase_gpt_finished();
+void testcase_gpt_key_update();
 void testcase_gpt_session_ticket();
+void testcase_gpt_session_ticket_tls13();
 void testcase_gpt_psk_ticket_age();
 void testcase_gpt_psk();
 void testcase_gpt_psk_binder();
@@ -25,6 +27,7 @@ void testcase_gpt_early_data_buffer();
 void testcase_gpt_renegotiation();
 void testcase_gpt_secure_prosumer();
 void testcase_gpt_loopback_tcp();
+void testcase_gpt_loopback_tcp_tls12();
 
 void testcase_gpt() {
     // Basic handshake negotiation and certificate policy.
@@ -38,8 +41,12 @@ void testcase_gpt() {
     testcase_gpt_record();
     testcase_gpt_finished();
 
+    // TLS 1.3 post-handshake traffic-key transition.
+    testcase_gpt_key_update();
+
     // Ticket and PSK foundations, followed by HRR and offer integration.
     testcase_gpt_session_ticket();
+    testcase_gpt_session_ticket_tls13();
     testcase_gpt_psk_ticket_age();
     testcase_gpt_psk();
     testcase_gpt_psk_binder();
@@ -56,4 +63,5 @@ void testcase_gpt() {
     // Local queue lifecycle, then live transport integration.
     testcase_gpt_secure_prosumer();
     testcase_gpt_loopback_tcp();
+    testcase_gpt_loopback_tcp_tls12();
 }

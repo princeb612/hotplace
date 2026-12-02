@@ -15,6 +15,7 @@
 #include <hotplace/sdk/crypto/advisor/crypto_advisor.hpp>
 #include <hotplace/sdk/crypto/basic/openssl_prng.hpp>
 #include <hotplace/sdk/io/basic/payload.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_key_update.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_alert.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_application_data.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
@@ -50,6 +51,70 @@ static size_t tls13_complete_handshake_prefix(const binary_t& stream) {
     return cursor;
 }
 
+static bool tls13_key_update_requests_response(const binary_t& stream, size_t complete_size) {
+    size_t cursor = 0;
+    while (cursor < complete_size) {
+        if (complete_size - cursor < tls_handshake_header_size) {
+            break;
+        }
+
+        auto type = (tls_handshake_type_t)stream[cursor];
+        uint32 message_size = ((uint32)stream[cursor + 1] << 16) | ((uint32)stream[cursor + 2] << 8) | (uint32)stream[cursor + 3];
+        size_t message_total = tls_handshake_header_size + static_cast<size_t>(message_size);
+        if (message_total > complete_size - cursor) {
+            break;
+        }
+        if ((tls_handshake_type_t::key_update == type) && (1 == message_size)) {
+            return (1 == stream[cursor + tls_handshake_header_size]);
+        }
+        cursor += message_total;
+    }
+    return false;
+}
+
+static bool tls13_key_update_in_prefix(const binary_t& stream, size_t complete_size) {
+    size_t cursor = 0;
+    while (cursor < complete_size) {
+        if (complete_size - cursor < tls_handshake_header_size) {
+            break;
+        }
+
+        auto type = (tls_handshake_type_t)stream[cursor];
+        uint32 message_size = ((uint32)stream[cursor + 1] << 16) | ((uint32)stream[cursor + 2] << 8) | (uint32)stream[cursor + 3];
+        size_t message_total = tls_handshake_header_size + static_cast<size_t>(message_size);
+        if (message_total > complete_size - cursor) {
+            break;
+        }
+        if (tls_handshake_type_t::key_update == type) {
+            return true;
+        }
+        cursor += message_total;
+    }
+    return false;
+}
+
+static bool tls13_key_update_record_boundary_violation(const binary_t& stream, size_t complete_size, const binary_t& pending_fragment) {
+    size_t cursor = 0;
+    while (cursor < complete_size) {
+        if (complete_size - cursor < tls_handshake_header_size) {
+            break;
+        }
+
+        auto type = (tls_handshake_type_t)stream[cursor];
+        uint32 message_size = ((uint32)stream[cursor + 1] << 16) | ((uint32)stream[cursor + 2] << 8) | (uint32)stream[cursor + 3];
+        size_t message_total = tls_handshake_header_size + static_cast<size_t>(message_size);
+        if ((tls_handshake_type_t::key_update == type) && ((cursor + message_total != complete_size) || (false == pending_fragment.empty()))) {
+            return true;
+        }
+        cursor += message_total;
+    }
+
+    // An incomplete Handshake message may continue in the next record.
+    // If it is KeyUpdate, its eventual completion must still end its record;
+    // that condition is checked when the complete message is available.
+    return false;
+}
+
 static return_t validate_tls13_finished_message_order(const byte_t* stream, size_t size, bool incomplete_suffix) {
     if (nullptr == stream) {
         return errorcode_t::invalid_parameter;
@@ -81,18 +146,41 @@ static return_t validate_tls13_finished_message_order(const byte_t* stream, size
     return errorcode_t::success;
 }
 
-tls_record_application_data::tls_record_application_data(tls_session* session) : tls_record(tls_content_type_t::application_data, session) {}
+tls_record_application_data::tls_record_application_data(tls_session* session)
+    : tls_record(tls_content_type_t::application_data, session),
+      _key_update_transition_pending(false),
+      _key_update_response_requested(false),
+      _key_update_received(false),
+      _key_update_request_sent(false),
+      _key_update_material_prepared(false) {}
 
-tls_record_application_data::tls_record_application_data(tls_session* session, const std::string& data) : tls_record(tls_content_type_t::application_data, session) {
+tls_record_application_data::tls_record_application_data(tls_session* session, const std::string& data)
+    : tls_record(tls_content_type_t::application_data, session),
+      _key_update_transition_pending(false),
+      _key_update_response_requested(false),
+      _key_update_received(false),
+      _key_update_request_sent(false),
+      _key_update_material_prepared(false) {
     binary_append(_bin, data);
 }
 
-tls_record_application_data::tls_record_application_data(tls_session* session, const binary_t& data) : tls_record(tls_content_type_t::application_data, session) {
+tls_record_application_data::tls_record_application_data(tls_session* session, const binary_t& data)
+    : tls_record(tls_content_type_t::application_data, session),
+      _key_update_transition_pending(false),
+      _key_update_response_requested(false),
+      _key_update_received(false),
+      _key_update_request_sent(false),
+      _key_update_material_prepared(false) {
     _bin = data;
 }
 
 tls_record_application_data::tls_record_application_data(tls_session* session, const byte_t* data, size_t size)
-    : tls_record(tls_content_type_t::application_data, session) {
+    : tls_record(tls_content_type_t::application_data, session),
+      _key_update_transition_pending(false),
+      _key_update_response_requested(false),
+      _key_update_received(false),
+      _key_update_request_sent(false),
+      _key_update_material_prepared(false) {
     binary_append(_bin, data, size);
 }
 
@@ -170,6 +258,14 @@ return_t tls_record_application_data::do_preprocess(tls_direction_t dir) {
 
 return_t tls_record_application_data::do_read_body(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos) {
     return_t ret = errorcode_t::success;
+    _key_update_transition_pending = false;
+    _key_update_response_requested = false;
+    _key_update_received = false;
+    _key_update_request_sent = false;
+    _key_update_material_prepared = false;
+    _key_update_next_traffic_secret.clear();
+    _key_update_next_key.clear();
+    _key_update_next_iv.clear();
     __try2 {
         auto session = get_session();
         tls_protection& protection = session->get_tls_protection();
@@ -358,6 +454,17 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
                     size_t complete_size = tls13_complete_handshake_prefix(handshake_stream);
                     binary_t pending_fragment(handshake_stream.begin() + complete_size, handshake_stream.end());
 
+                    if (protection.is_kindof_tls1_3() && tls13_key_update_record_boundary_violation(handshake_stream, complete_size, pending_fragment)) {
+                        // RFC 8446 4.6.3: a complete KeyUpdate must be the final
+                        // Handshake message in its protected record. An incomplete
+                        // fragment may continue in a consecutive Handshake record.
+                        handshake_state.clear_handshake_fragment();
+                        session->reset_session_status();
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                        ret = errorcode_t::unexpected;
+                        __leave2;
+                    }
+
                     if (complete_size) {
                         ret = validate_tls13_finished_message_order(handshake_stream.data(), complete_size, false == pending_fragment.empty());
                         if (errorcode_t::unexpected == ret) {
@@ -376,6 +483,9 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
                             handshake_state.clear_handshake_fragment();
                             __leave2_trace(ret);
                         }
+                        _key_update_transition_pending = tls13_key_update_in_prefix(handshake_stream, complete_size);
+                        _key_update_response_requested = tls13_key_update_requests_response(handshake_stream, complete_size);
+                        _key_update_received = _key_update_transition_pending;
                     }
                     handshake_state.set_handshake_fragment(pending_fragment);
                 } else if (tls_content_type_t::application_data == ettype) {
@@ -489,6 +599,83 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
     return ret;
 }
 
+return_t tls_record_application_data::do_postprocess(tls_direction_t dir) {
+    auto session = get_session();
+    return_t ret = tls_record::do_postprocess(dir);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    auto& protection = session->get_tls_protection();
+    if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3() && _key_update_transition_pending) {
+        if (false == session->get_session_info(dir).apply_protection()) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            return errorcode_t::unexpected;
+        }
+
+        // read(): parsing and old-key decryption have completed.
+        // write(): old-key encryption has completed.
+        // The record's direction lock is already held by tls_record::read/write;
+        // the protection lock is recursive on supported platforms.
+        if (_key_update_received) {
+            ret = protection.activate_next_application_traffic_material(session, dir);
+        } else if (_key_update_material_prepared) {
+            ret = protection.activate_application_traffic_material(session, dir, _key_update_next_traffic_secret, _key_update_next_key, _key_update_next_iv);
+        } else {
+            ret = errorcode_t::internal_error;
+        }
+        // An unsupported negotiated suite is a fatal local processing failure
+        // here, not a skippable capability result: the peer has already sent
+        // (or this endpoint has already encrypted) a protected KeyUpdate.
+        if (errorcode_t::not_supported == ret) {
+            ret = errorcode_t::internal_error;
+        }
+        _key_update_material_prepared = false;
+        _key_update_next_traffic_secret.clear();
+        _key_update_next_key.clear();
+        _key_update_next_iv.clear();
+        if (errorcode_t::success == ret) {
+            auto& generation_state = session->get_session_info(dir).get_keyvalue();
+            uint64 generation = generation_state.get(session_tls13_key_update_generation);
+            generation_state.set(session_tls13_key_update_generation, generation + 1);
+
+            if (_key_update_received) {
+                const tls_direction_t peer_outbound_dir = (from_client == dir) ? from_server : from_client;
+                // Any subsequent peer KeyUpdate acknowledges our outstanding
+                // update_requested, independently of its own request_update bit.
+                session->get_session_info(peer_outbound_dir).clear_key_update_request();
+                if (_key_update_response_requested) {
+                    session->get_session_info(peer_outbound_dir).request_key_update_response();
+                }
+            }
+            if (_key_update_request_sent) {
+                // Record encryption completed under the old key. Only now is
+                // this update_requested outstanding on the wire.
+                session->get_session_info(dir).mark_key_update_request_outstanding();
+            }
+            _key_update_received = false;
+            _key_update_request_sent = false;
+        }
+        if (errorcode_t::success != ret) {
+            if (_key_update_received) {
+                if (false == session->get_session_info(dir).has_alert(tls_alertlevel_t::fatal)) {
+                    // The peer's record has been consumed under the old key.
+                    // Keep that material active so the transport can send an
+                    // alert in the opposite direction.
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                }
+            } else {
+                // Local record encryption consumed an old-key sequence number,
+                // but the outer writer will roll back its bytes. If the
+                // prederived material cannot be committed, this session cannot
+                // safely continue or serialize an alert at the peer's sequence.
+                session->mark_terminal();
+            }
+        }
+    }
+    return ret;
+}
+
 return_t tls_record_application_data::do_write_header(tls_direction_t dir, binary_t& bin, const binary_t& body) {
     auto session = get_session();
     auto& protection = session->get_tls_protection();
@@ -549,12 +736,80 @@ return_t tls_record_application_data::do_write_header(tls_direction_t dir, binar
 
 return_t tls_record_application_data::do_write_body(tls_direction_t dir, binary_t& bin) {
     return_t ret = errorcode_t::success;
+    _key_update_transition_pending = false;
+    _key_update_response_requested = false;
+    _key_update_received = false;
+    _key_update_request_sent = false;
+    _key_update_material_prepared = false;
+    _key_update_next_traffic_secret.clear();
+    _key_update_next_key.clear();
+    _key_update_next_iv.clear();
+    auto session = get_session();
     auto& handshakes = get_handshakes();
     auto& records = get_records();
-    auto session = get_session();
+    bool contains_application_data = handshakes.empty() && records.empty();
+    if (handshakes.empty() && (false == contains_application_data)) {
+        records.for_each([&contains_application_data](tls_record* record) -> return_t {
+            if (record && (tls_content_type_t::application_data == record->get_type())) {
+                contains_application_data = true;
+            }
+            return errorcode_t::success;
+        });
+    }
+    if (contains_application_data && session->get_tls_protection().is_kindof_tls1_3() && (session_type_t::tls == session->get_type()) &&
+        session->get_session_info(dir).has_pending_key_update_response()) {
+        // A requested KeyUpdate response must be sent before this direction
+        // emits further Application Data. The composer owns response delivery.
+        return errorcode_t::unexpected;
+    }
     auto& protection = session->get_tls_protection();
     auto is_tls13 = protection.is_kindof_tls1_3() || protection.is_kindof_tls1_3_early_data(session);
     if (handshakes.size()) {
+        if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3()) {
+            // Protected TLS 1.3 Handshake messages are carried by this
+            // application_data record wrapper. KeyUpdate must be the final
+            // handshake message in the enclosing record.
+            for (size_t i = 0; i < handshakes.size(); ++i) {
+                auto handshake = handshakes.getat(i);
+                if (handshake && (tls_handshake_type_t::key_update == handshake->get_type())) {
+                    _key_update_transition_pending = true;
+                    auto key_update = dynamic_cast<tls_handshake_key_update*>(handshake);
+                    if ((nullptr == key_update) || (key_update->get_request_update() > 1)) {
+                        ret = errorcode_t::invalid_parameter;
+                        break;
+                    }
+                    if (1 == key_update->get_request_update()) {
+                        _key_update_request_sent = true;
+                    }
+                    if (i + 1 != handshakes.size()) {
+                        ret = errorcode_t::invalid_parameter;
+                        break;
+                    }
+                }
+            }
+            if (errorcode_t::success != ret) {
+                return ret;
+            }
+            if (_key_update_transition_pending) {
+                if (false == session->get_session_info(dir).apply_protection()) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                    return errorcode_t::unexpected;
+                }
+                ret = protection.derive_next_application_traffic_material(session, dir, _key_update_next_traffic_secret, _key_update_next_key, _key_update_next_iv);
+                if (errorcode_t::success != ret) {
+                    // A negotiated suite that this endpoint cannot resolve is
+                    // an internal KeyUpdate processing failure, not a skip.
+                    if (errorcode_t::not_supported == ret) {
+                        ret = errorcode_t::internal_error;
+                    }
+                    if (false == session->get_session_info(dir).has_alert(tls_alertlevel_t::fatal)) {
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                    }
+                    return ret;
+                }
+                _key_update_material_prepared = true;
+            }
+        }
         if (is_tls13) {
             bool finished_seen = false;
             for (size_t i = 0; i < handshakes.size(); ++i) {

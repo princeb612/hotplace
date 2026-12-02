@@ -168,6 +168,13 @@ class HOTPLACE_NET_API tls_protection {
     bool use_pre_master_secret();
 
     t_binaries<tls_secret_t>& get_secrets();
+    // Derive the next directional TLS 1.3 application traffic secret, key, and IV without activating them.
+    return_t derive_next_application_traffic_material(tls_session* session, tls_direction_t dir, binary_t& traffic_secret, binary_t& key, binary_t& iv);
+    // Atomically replace one TLS 1.3 direction's application traffic material and reset its record epoch.
+    return_t activate_next_application_traffic_material(tls_session* session, tls_direction_t dir);
+    return_t activate_application_traffic_material(tls_session* session, tls_direction_t dir, const binary_t& traffic_secret, const binary_t& key, const binary_t& iv);
+    // Serialize complete record transitions and AEAD access to one wire direction's active key slots.
+    critical_section& get_record_protection_lock(tls_direction_t dir);
 
     size_t get_header_size();
     static return_t negotiate(tls_session* session, uint16& ciphersuite, tls_version_t& tlsversion);
@@ -351,6 +358,8 @@ class HOTPLACE_NET_API tls_protection {
     tls_version_t _version;             // negotiated version
     transcript_hash* _transcript_hash;  // transcript hash
     critical_section _lock;             // lock
+    critical_section _client_record_protection_lock;
+    critical_section _server_record_protection_lock;
     crypto_key _key;                    // key
     crypto_keyexchange _keyexchange;    // keyexchange
     t_binaries<tls_secret_t> _secrets;  // secrets

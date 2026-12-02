@@ -37,17 +37,15 @@ tls_extension_supported_groups::~tls_extension_supported_groups() {}
 
 return_t tls_extension_supported_groups::do_postprocess(tls_direction_t dir) {
     return_t ret = errorcode_t::success;
-    auto advisor = crypto_advisor::get_instance();
     auto session = get_handshake()->get_session();
     auto& protection = session->get_tls_protection();
     auto& protection_context = protection.get_protection_context();
 
+    // Preserve the peer's complete Supported Groups offer. Local capability
+    // filtering belongs to negotiation and local serialization, not parsing.
     protection_context.clear_supported_groups();
     for (const auto& curve : _supported_groups) {
-        auto hint = advisor->hintof_tls_group(curve);
-        if (hint && (tls_flag_support & hint->flags)) {
-            protection_context.add_supported_group(curve);
-        }
+        protection_context.add_supported_group(curve);
     }
     return ret;
 }
@@ -90,8 +88,10 @@ return_t tls_extension_supported_groups::do_read_body(tls_direction_t dir, const
             curves = vector_len >> 1;
             for (auto i = 0; i < curves; i++) {
                 auto curve = t_binary_to_integer<uint16>(&supported_groups[i << 1], sizeof(uint16));
-                t_enum_type<tls_group_t> etcurve(curve);
-                add(etcurve);
+                // Keep unknown and locally unsupported NamedGroup values in
+                // the peer offer; capability filtering is applied when selecting
+                // a group for an actual key exchange.
+                _supported_groups.push_back(static_cast<tls_group_t>(curve));
             }
         }
 

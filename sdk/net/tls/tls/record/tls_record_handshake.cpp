@@ -214,6 +214,18 @@ return_t tls_record_handshake::do_write_body(tls_direction_t dir, binary_t& bin)
         auto& handshakes = get_handshakes();
         auto session = get_session();
         auto& protection = session->get_tls_protection();
+        if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3()) {
+            for (size_t i = 0; i < handshakes.size(); ++i) {
+                auto handshake = handshakes.getat(i);
+                if (handshake && (tls_handshake_type_t::key_update == handshake->get_type()) && (i + 1 != handshakes.size())) {
+                    ret = errorcode_t::invalid_parameter;
+                    break;
+                }
+            }
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        }
         auto& protection_state = session->get_session_info(dir);
         if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3()) {
             if (false == protection_state.apply_protection()) {

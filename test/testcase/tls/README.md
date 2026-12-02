@@ -12,7 +12,7 @@ Documented with GPT-6
 
 ## 1. What
 
-`test/testcase/tls/` is the TLS/DTLS testcase group. Its entry point, `sample.cpp`, registers tests for TLS 1.2 and TLS 1.3 processing, DTLS construction and fragmentation, selected RFC 8448 handshake traces, pre-master/traffic-secret handling, TLS 1.2 AEAD record protection, ML-KEM encoding, alerts, HelloRetryRequest, TLS 1.3 ticket/PSK binder and early-data behavior, and YAML-driven record replay.
+`test/testcase/tls/` is the TLS/DTLS testcase group. Its entry point, `sample.cpp`, registers tests for TLS 1.2 and TLS 1.3 processing, DTLS construction and fragmentation, selected RFC 8448 handshake traces, pre-master/traffic-secret handling, TLS 1.2 AEAD record protection, ML-KEM encoding, alerts, HelloRetryRequest, TLS 1.3 KeyUpdate, ticket/PSK binder, and early-data behavior, and YAML-driven record replay.
 
 This directory is not one end-to-end network interoperability test. Most executable cases drive implementation APIs with constructed or captured record bytes; separate subdirectories preserve packet captures and client/server debug logs from particular experiments.
 
@@ -61,16 +61,17 @@ Use this map to distinguish a fixed expected-value assertion from a parser/statu
 ### 2.1 Test dispatch and build inputs
 
 1. The testcase entry point in `sample.cpp` initializes the shared testcase harness, logger, command-line options, and OpenSSL support.
-2. In the normal test mode, it runs resource validation; TLS 1.3, TLS 1.2, and DTLS walkthroughs; selected RFC 8448 examples; pre-master-secret processing; TLS 1.2 AEAD and ML-KEM encoding; the `testcase_gpt()` group (including PSK, ticket, binder, HRR and early-data cases); YAML record replay; HelloRetryRequest and alert cases; and TLS/DTLS record-construction tests.
+2. In the normal test mode, it runs resource validation; TLS 1.3, TLS 1.2, and DTLS walkthroughs; selected RFC 8448 examples; pre-master-secret processing; TLS 1.2 AEAD and ML-KEM encoding; the `testcase_gpt()` group (including Finished, KeyUpdate, PSK, ticket, binder, HRR and early-data cases); YAML record replay; HelloRetryRequest and alert cases; and TLS/DTLS record-construction tests.
 
 The `testcase_gpt()` dispatcher runs its groups in increasing integration complexity:
 
 1. **Handshake negotiation and certificate policy:** `testcase_gpt_negotiation.cpp`, `testcase_gpt_certificate.cpp`.
-2. **Record-state foundations:** `testcase_gpt_ccs.cpp`, `testcase_gpt_record_sequence.cpp`, `testcase_gpt_handshake_protection.cpp`, `testcase_gpt_record.cpp`, `testcase_gpt_finished.cpp`.
-3. **Ticket and PSK foundations:** `testcase_gpt_session_ticket.cpp`, `testcase_gpt_psk_ticket_age.cpp`, `testcase_gpt_psk.cpp`, `testcase_gpt_psk_binder.cpp`.
-4. **HRR and PSK-offer integration:** `testcase_gpt_helloretryrequest.cpp`, `testcase_gpt_psk_hrr_suite.cpp`, `testcase_gpt_psk_hrr_binder.cpp`, `testcase_gpt_psk_offer.cpp`.
-5. **Early-data and renegotiation flows:** `testcase_gpt_early_data.cpp`, `testcase_gpt_early_data_buffer.cpp`, `testcase_gpt_renegotiation.cpp`.
-6. **Transport integration:** `testcase_gpt_secure_prosumer.cpp`, then live `testcase_gpt_loopback_tcp.cpp`.
+2. **Record-state foundations:** `testcase_gpt_ccs.cpp`, `testcase_gpt_record_sequence.cpp`, `testcase_gpt_handshake_protection.cpp`, `testcase_gpt_record.cpp`, and the `testcase_gpt_finished.cpp` dispatcher with its state, PHA, and validation feature sources.
+3. **TLS 1.3 KeyUpdate traffic-key transition:** `testcase_gpt_key_update.cpp`.
+4. **Ticket and PSK foundations:** `testcase_gpt_session_ticket.cpp`, `testcase_gpt_session_ticket_tls13.cpp`, `testcase_gpt_psk_ticket_age.cpp`, `testcase_gpt_psk.cpp`, `testcase_gpt_psk_binder.cpp`.
+5. **HRR and PSK-offer integration:** `testcase_gpt_helloretryrequest.cpp` (with its validation TU), `testcase_gpt_psk_hrr_suite.cpp`, `testcase_gpt_psk_hrr_binder.cpp`, `testcase_gpt_psk_offer.cpp`.
+6. **Early-data and renegotiation flows:** `testcase_gpt_early_data.cpp`, the three `testcase_gpt_early_data_buffer_*` feature sources, and `testcase_gpt_renegotiation.cpp`.
+7. **Transport integration:** `testcase_gpt_secure_prosumer.cpp`, then live `testcase_gpt_loopback_tcp.cpp`.
 
 The `negotiation` and `record` dispatchers explicitly order basic vector/record invariants before more integrated cases. Other groups keep related protocol subcases together. Parameterized malformed-vector helpers in `common`, `negotiation`, and `certificate` create fresh sessions for each variant; the CBC timing diagnostics are separate test functions. Test scenarios must initialize their own sessions and fixtures; a preceding case's negotiated state or result must not be a precondition for a later case.
 
@@ -80,28 +81,98 @@ The `negotiation` and `record` dispatchers explicitly order basic vector/record 
 |---|---|
 | `testcase_gpt.cpp` | Declare and dispatch the GPT testcase groups in the documented order |
 | `testcase_gpt_common.cpp/.hpp` | Shared wire parsing/mutation helpers, session fixtures, and test support; no standalone testcase group |
-| `testcase_gpt_negotiation.cpp` | ClientHello/ServerHello vector framing, version/cipher/compression offer selection, and composer/session-status behavior |
-| `testcase_gpt_certificate.cpp` | Signature-scheme policy, CertificateRequest/CertificateVerify, and PHA Certificate state/composition |
+| `testcase_gpt_negotiation.cpp` | Ordered dispatcher for negotiation vectors, supported-version policy, TLS 1.2 selection, downgrade, and session-status groups |
+| `testcase_gpt_negotiation_vectors.cpp` | ClientHello/ServerHello cipher-suite vector framing and optional extensions-field boundaries |
+| `testcase_gpt_negotiation_versions.cpp` | `supported_versions` vector validation, unknown-version handling, TLS 1.2 fallback, PSK cipher-suite preference, and downgrade-sentinel validation; exposes two ordered phases |
+| `testcase_gpt_negotiation_selection.cpp` | TLS 1.2 ServerHello cipher-suite offer validation and compression-method selection |
+| `testcase_gpt_negotiation_status.cpp` | Composer send/wait error propagation and session-status wait, reset, and hook behavior |
+| `testcase_gpt_certificate.cpp` | Dispatch CertificateVerify, CertificateRequest, and PHA feature groups without changing scenario order |
+| `testcase_gpt_certificate_verify.cpp` | TLS 1.3 CertificateVerify signature-scheme policy and signature validation; TLS 1.2 ClientHello signature_algorithms vector compatibility |
+| `testcase_gpt_certificate_request.cpp` | CertificateRequest signature_algorithms, main-handshake PSK compatibility, direction, ordering, and handshake-state gates |
+| `testcase_gpt_post_handshake_auth.cpp` | PHA Certificate response context, empty decline, signature-policy correlation, and pending-request context lifecycle |
+| `testcase_gpt_post_handshake_auth_request.cpp` | PHA CertificateRequest ordering/context validation, ClientHello offer lifecycle and HRR consistency, malformed offers, direction checks, and request composer/gate |
+| `testcase_gpt_post_handshake_auth_composer.cpp` | PHA client Certificate authentication composer, client-identity setup, and ticket-resumed PHA composer flow |
 | `testcase_gpt_ccs.cpp` | TLS 1.2 ChangeCipherSpec transitions and TLS 1.3 compatibility CCS windows |
 | `testcase_gpt_record_sequence.cpp` | TLS 1.2 directional record-sequence exhaustion and reserve behavior |
 | `testcase_gpt_handshake_protection.cpp` | TLS 1.3 handshake plaintext/protected-record phase transition |
-| `testcase_gpt_record.cpp` | TLS/DTLS record framing, protection limits, fragmentation, interleaving, and send-failure propagation |
-| `testcase_gpt_finished.cpp` | Finished verification, traffic epochs, record sequence transitions, and PHA completion |
-| `testcase_gpt_session_ticket.cpp` | TLS 1.2 SessionTicket/RFC 5077 and TLS 1.3 NewSessionTicket lifecycle |
+| `testcase_gpt_record.cpp` | Dispatcher preserving the original TLS/DTLS record scenario order across feature sources |
+| `testcase_gpt_record_protection.cpp` | TLS 1.2 directional CCS/cipher state, truncated AEAD input, TLS 1.3 inner-plaintext parsing, AEAD key-usage limits, and early-data byte accounting; exposes two ordered dispatcher phases |
+| `testcase_gpt_record_cbc_mte.cpp` | TLS 1.2 CBC MtE padding validation, one-byte padding boundary, and optional timing diagnostics |
+| `testcase_gpt_record_limits.cpp` | TLS record plaintext/ciphertext framing limits and negotiated `record_size_limit` enforcement |
+| `testcase_gpt_record_dtls.cpp` | DTLS 1.3 plaintext content-type demultiplexing, minimum ciphertext sample/padding, and DTLS publisher segment/PMTU boundaries |
+| `testcase_gpt_record_fragmentation.cpp` | TLS 1.3 protected Handshake fragmentation, PHA reassembly, and interleaved-message rejection |
+| `testcase_gpt_record_transport.cpp` | TLS record writer, DTLS publisher, and trial socket send-failure propagation |
+| `testcase_gpt_finished.cpp` | Ordered dispatcher preserving the original 16 TLS 1.2/TLS 1.3 Finished scenario calls |
+| `testcase_gpt_finished_state.cpp` | Finished prerequisites, record sequence transitions, and TLS 1.3 handshake-to-application epoch integration |
+| `testcase_gpt_finished_pha.cpp` | TLS 1.3 PHA Finished completion, failure-state retention, CertificateVerify ordering, interleaving rejection, and PSK Finished without certificate authentication |
+| `testcase_gpt_finished_validation.cpp` | TLS 1.2/TLS 1.3 invalid Finished verify_data handling, protected alert direction, and TLS 1.2 record-sequence integration |
+| `testcase_gpt_key_update.cpp` | Ordered dispatcher preserving the original TLS 1.3 KeyUpdate scenario order |
+| `testcase_gpt_key_update_codec.cpp` | KeyUpdate payload encoding/decoding and sender Finished/version prerequisites |
+| `testcase_gpt_key_update_record.cpp` | Plaintext KeyUpdate record-final boundary and protected-record receive framing |
+| `testcase_gpt_key_update_traffic.cpp` | Directional traffic-material derivation/activation and generation limits |
+| `testcase_gpt_key_update_flow.cpp` | Protected-record failure atomicity, sender request/response coordination, and PHA transcript continuity |
+| `testcase_gpt_session_ticket.cpp` | TLS 1.2 SessionTicket dispatcher preserving negotiation and abbreviated-resumption scenario order |
+| `testcase_gpt_session_ticket_negotiation.cpp` | Ordered dispatcher preserving the original 13 TLS 1.2 SessionTicket negotiation scenario calls |
+| `testcase_gpt_session_ticket_store.cpp` | TLS 1.2 NewSessionTicket wire format, issuance prerequisites, and server-side ticket staging/confirmation lifecycle |
+| `testcase_gpt_session_ticket_wire.cpp` | TLS 1.2 EMS and SessionTicket extension wire validation, ClientKeyExchange postprocess failure, and handshake-level offer/acknowledgement tracing |
+| `testcase_gpt_session_ticket_policy.cpp` | TLS 1.2 ticket eligibility, mixed-version suppression, cached SNI/ALPN/cipher/EtM binding, EMS transition/mismatch policy, and Session ID length boundaries |
+| `testcase_gpt_session_ticket_resumption.cpp` | TLS 1.2 abbreviated handshake, renewed resumption, unknown/expired ticket fallback, and renewal publication/discard behavior around authenticated Finished messages |
+| `testcase_gpt_session_ticket_tls13.cpp` | Ordered dispatcher preserving the original six TLS 1.3 NewSessionTicket scenario calls |
+| `testcase_gpt_session_ticket_tls13_validation.cpp` | NewSessionTicket lifetime bounds, malformed/truncated wire fields, empty identity, missing resumption secret, and advertised PSK-mode validation |
+| `testcase_gpt_session_ticket_tls13_early_data.cpp` | Per-ticket early-data allowance issuance/caching and fresh-connection 0-RTT resumption/accounting |
+| `testcase_gpt_session_ticket_tls13_cache.cpp` | Independent client ticket-cache entries, per-ticket metadata, and server-issued ticket nonce uniqueness |
 | `testcase_gpt_psk_ticket_age.cpp` | TLS 1.3 PSK ticket-age and lifetime eligibility |
-| `testcase_gpt_psk.cpp` | TLS 1.3 PSK selection, modes, ticket-PSK derivation, and PSK key schedule |
+| `testcase_gpt_psk.cpp` | Dispatcher preserving the original TLS 1.3 PSK scenario execution order |
+| `testcase_gpt_psk_extension.cpp` | PSK extension vector framing, key-exchange-modes encoding/context validation, malformed-length handling, and EncryptedExtensions PSK-state rollback |
+| `testcase_gpt_psk_selection.cpp` | Initial PSK selection consistency, unoffered identity/mode/cipher rejection, server/client selection validation, and unusable-offer fallback |
+| `testcase_gpt_psk_handshake.cpp` | Ordered dispatcher preserving the original HRR CertificateRequest, PSK server-flight, and PSK-KE key-schedule scenario order |
+| `testcase_gpt_psk_handshake_hrr.cpp` | HRR CertificateRequest gate when the provisional PSK candidate is selected or declined |
+| `testcase_gpt_psk_handshake_flight.cpp` | PSK-selected TLS 1.3 server flight omitting Certificate and CertificateVerify |
+| `testcase_gpt_psk_handshake_key_schedule.cpp` | TLS 1.3 PSK-KE key-schedule derivation and round-trip validation |
+| `testcase_gpt_psk_ticket.cpp` | Server/client ticket issuance, per-ticket PSK derivation, fresh-connection ticket restoration, and ticket-backed early-data selection/decline |
 | `testcase_gpt_psk_binder.cpp` | TLS 1.3 PSK binder encoding, known-answer vectors, and basic round trip |
-| `testcase_gpt_helloretryrequest.cpp` | HRR key_share and selected-group validation/flow |
-| `testcase_gpt_psk_hrr_suite.cpp` | HRR cipher-suite hash selection and PSK ticket compatibility |
-| `testcase_gpt_psk_hrr_binder.cpp` | ClientHello1-HRR-ClientHello2 binder transcript and PSK identity continuity |
-| `testcase_gpt_psk_offer.cpp` | Multi-ticket PSK offers, selected_identity, SNI binding, and PSK-mode selection |
-| `testcase_gpt_early_data.cpp` | TLS 1.3 0-RTT offer/acceptance policy and EndOfEarlyData |
-| `testcase_gpt_early_data_buffer.cpp` | Buffered, fragmented, rejected, and HRR-carried in-flight early-data records |
-| `testcase_gpt_renegotiation.cpp` | TLS 1.2 RFC 5746 renegotiation policy, state, and composer behavior |
+| `testcase_gpt_helloretryrequest.cpp` | HRR key_share retry-flow integration and PSK-decline/full-handshake schedule; dispatches key_share validation first |
+| `testcase_gpt_helloretryrequest_validation.cpp` | ServerHello/HRR selected-group validation and ClientHello2 key_share presence, cardinality, and entry validation; uses the shared wire-construction helpers declared by the flow TU |
+| `testcase_gpt_psk_hrr_suite.cpp` | Ordered dispatcher preserving the four original HRR cipher-suite/PSK-hash scenario calls |
+| `testcase_gpt_psk_hrr_suite_hash.cpp` | HRR PSK hash compatibility and ClientHello2 suppression of incompatible ticket hashes |
+| `testcase_gpt_psk_hrr_suite_cache.cpp` | Mixed ticket-cache filtering, ClientHello2 identity omission/order, and psk_key_exchange_modes continuity |
+| `testcase_gpt_psk_hrr_suite_selection.cpp` | HRR selected cipher-suite preservation and final ServerHello suite consistency |
+| `testcase_gpt_psk_hrr_binder.cpp` | Dispatcher preserving the original seven HRR/PSK-binder scenarios in their original order |
+| `testcase_gpt_psk_hrr_binder_transcript.cpp` | Synthetic message_hash + HRR + truncated ClientHello2 transcript construction and independent binder known-answer/mutation validation |
+| `testcase_gpt_psk_hrr_binder_selection.cpp` | Mixed-hash selected_identity mapping and ClientHello2 PSK identity filtering/removal |
+| `testcase_gpt_psk_hrr_binder_flow.cpp` | Ordered dispatcher preserving the three original HRR/PSK-binder flow calls |
+| `testcase_gpt_psk_hrr_binder_flow_transcript.cpp` | HRR transcript-hash transition, second-HRR rejection, and post-HRR zero-PSK fallback handshake |
+| `testcase_gpt_psk_hrr_binder_flow_validation.cpp` | ClientHello2 selected-identity/PSK-mode/identity validation, early-data discard budget, and binder verification |
+| `testcase_gpt_psk_hrr_binder_flow_selection.cpp` | Post-HRR PSK selection, Finished-flight completion, PSK decline/fallback, and early-data acceptance validation |
+| `testcase_gpt_psk_offer.cpp` | Dispatcher preserving the original 14-scenario order across the PSK-offer feature groups |
+| `testcase_gpt_psk_offer_session.cpp` | Fresh resumption-session state, HRR hash filtering, early-data serialization eligibility, and terminal early key-schedule failures |
+| `testcase_gpt_psk_offer_ticket.cpp` | Ticket-age/lifetime eligibility, binder verification, expired/hash-incompatible ticket filtering, and selected_identity encoding/range/hash mapping |
+| `testcase_gpt_psk_offer_modes.cpp` | Server-decline fallback, psk_ke ServerHello, key-exchange-mode vector/message scope, and ticket SNI binding |
+| `testcase_gpt_early_data.cpp` | Ordered dispatcher preserving the original 16 TLS 1.3 early-data scenario calls |
+| `testcase_gpt_early_data_flow.cpp` | Fatal-reset/HRR cleanup, EndOfEarlyData state and record-sequence transition, and Application Data Finished-direction policy |
+| `testcase_gpt_early_data_server.cpp` | Server-side EncryptedExtensions parsing/serialization, PSK selected-identity and ticket-permission checks, and early-data offer acceptance |
+| `testcase_gpt_early_data_client.cpp` | Client-side PSK/early_data offer prerequisites, acceptance-parameter validation, bounded 0-RTT writes, and client protection activation |
+| `testcase_gpt_early_data_buffer.cpp` | Dispatcher for in-flight and rejected TLS 1.3 early-data tests |
+| `testcase_gpt_early_data_buffer_pending.cpp` | Pending ciphertext limits, fragmented input, EncryptedExtensions decision, and accepted in-flight data delivery |
+| `testcase_gpt_early_data_buffer_hrr.cpp` | HRR buffered-data draining, ClientHello/ClientHello2 discard-counter lifecycle, and HRR discard bounds |
+| `testcase_gpt_early_data_buffer_rejected.cpp` | Rejected 0-RTT discard limits, trial decryption, and handshake-key record continuation |
+| `testcase_gpt_renegotiation.cpp` | Dispatcher preserving the original TLS renegotiation scenario order |
+| `testcase_gpt_renegotiation_negotiation.cpp` | TLS 1.2 RFC 5746 negotiation policy, SCSV/renegotiation_info signaling, HelloRequest, and directional CCS state transitions; TLS 1.3 ignored-option compatibility |
+| `testcase_gpt_renegotiation_composer.cpp` | TLS 1.2 composer refusal, client/server socket-send integration, server-initiated composer flow, and outbound reservation policy |
 | `testcase_gpt_secure_prosumer.cpp` | Secure-prosumer fatal-alert, application queue, and transport-disconnect lifecycle |
-| `testcase_gpt_loopback_tcp.cpp` | Live loopback TCP integration for TLS 1.2 renegotiation and TLS 1.3 PHA/session flows |
+| `testcase_gpt_loopback_tcp.cpp` | Ordered dispatcher preserving TLS 1.3 PHA/ticket and Finished-failure scenario order |
+| `testcase_gpt_loopback_tcp_pha.cpp` | Ordered dispatcher preserving the original seven TLS 1.3 PHA/ticket loopback scenario calls |
+| `testcase_gpt_loopback_tcp_pha_ticket.cpp` | TLS 1.3 full-handshake ticket issuance and fresh-connection resumption over loopback TCP; owns its server-identity and ticket-client fixtures |
+| `testcase_gpt_loopback_tcp_pha_policy.cpp` | PHA ClientHello TLS-version offer policy and ticket-backed PSK provenance gate for CertificateRequest composition |
+| `testcase_gpt_loopback_tcp_pha_exchange.cpp` | Production loopback PHA request delivery, authenticated client response, unoffered-request alert, and explicit client decline flows |
+| `testcase_gpt_loopback_tcp_pha_failure.cpp` | Two production network-server scenarios covering invalid PHA CertificateVerify and Finished, protected fatal-alert delivery, and accepted-session retirement |
+| `testcase_gpt_loopback_tcp_finished.cpp` | Two TLS 1.3 Finished verification-failure scenarios covering protected alerts and client/server network-session retirement |
+| `testcase_gpt_loopback_tcp_tls12.cpp` | Ordered dispatcher for TLS 1.2 loopback renegotiation and network-server retirement groups |
+| `testcase_gpt_loopback_tcp_tls12_renegotiation.cpp` | Five TLS 1.2 live loopback scenarios covering HelloRequest, cipher-suite offer replacement, client/server-initiated renegotiation, and concurrent Application Data sends |
+| `testcase_gpt_loopback_tcp_tls12_retirement.cpp` | Seven TLS 1.2 live loopback scenarios covering peer fatal alert/timeout/malformed ClientHello and server-flight callback/OS-send/short-write/network-event-loop retirement |
+| `testcase_gpt_loopback_tcp_common.hpp` | Shared network-server retirement state, socket fixture, and callback |
 
-A testcase belongs in the source that owns its protocol responsibility. Shared helpers stay in `common`; scenario tests are registered by their owning group. The ServerHello unoffered-version parser scenario is therefore kept in `negotiation`, not in `common`.
+A testcase belongs in the source that owns its protocol responsibility. Shared helpers stay in `common`; scenario tests are registered by their owning group. The negotiation dispatcher preserves its original interleaving: supported-version boundary/fallback cases run before TLS 1.2 cipher-suite/compression selection, followed by PSK cipher-suite preference and downgrade-sentinel checks, then composer/session-status cases. The version source exposes two ordered phases around the selection group for this reason. The record dispatcher calls the protection source's foundational-state phase before CBC MtE, then its TLS 1.3 protected-record phase afterward; this preserves the original scenario execution order while keeping the shared implementation helpers private to their translation unit. The ServerHello unoffered-version parser scenario is therefore kept in `negotiation`, not in `common`. The TLS 1.2 loopback dispatcher preserves the original five renegotiation/concurrent-send scenarios followed by seven server-retirement scenarios. Its three shared TLS 1.2 peer/configuration helpers are duplicated identically in the two feature translation units to retain internal linkage; the network-server retirement state, socket fixture, and callback remain in `testcase_gpt_loopback_tcp_common.hpp`. The TLS 1.3 loopback dispatcher preserves the original 11-scenario order through PHA/ticket, PHA verification-failure/alert-retirement, and Finished verification-failure/retirement groups. Within the seven-scenario PHA/ticket group, the dispatcher preserves the original call order across ticket, policy, and exchange feature translation units. The PHA session-configuration helper is duplicated identically between the PHA policy and exchange translation units to retain `static` internal linkage; the ticket identity helper/client fixture and PHA socket fixture remain private to their owning translation units. The Finished fixture and helpers remain private to their feature translation unit. The common network-server retirement state, socket fixture, and callback remain in `testcase_gpt_loopback_tcp_common.hpp`.
 
 3. The TLS directory's `CMakeLists.txt` collects top-level `.cpp` files into the `tls` testcase target and copies top-level `.yml` files into the build tree's TLS testcase directory.
 4. `testvector_pcap.cpp` opens the copied YAML files by their configured filenames. The ML-KEM TLS 1.3 vector is included only when `OPENSSL_VERSION_NUMBER >= 0x30500000L`.
@@ -133,12 +204,19 @@ A testcase belongs in the source that owns its protocol responsibility. Shared h
 
 ### 2.5 TLS 1.3 PSK, ticket, and early-data paths
 
-The `sample.cpp` entry point invokes `testcase_gpt()`, which dispatches `testcase_gpt_psk()`, `testcase_gpt_psk_offer()`, and `testcase_gpt_early_data()` in addition to negotiation, certificate, record, session-ticket, and Finished groups.
+The `sample.cpp` entry point invokes `testcase_gpt()`, which dispatches `testcase_gpt_psk()`, `testcase_gpt_psk_offer()`, `testcase_gpt_early_data()`, and `testcase_gpt_key_update()` in addition to negotiation, certificate, record, and session-ticket groups.
 
-- `testcase_gpt_psk.cpp` covers server/client ticket PSK derivation, per-ticket binder hashes, fresh-connection binder validation, RFC 8448 binder vectors, HRR transcript binders, ClientHello2 binder round trips, incompatible PSK hashes after HRR, and rejection of unoffered PSK modes.
-- `testcase_gpt_psk_offer.cpp` covers ticket-age/lifetime eligibility, expired-ticket full-handshake fallback, selected_identity encoding and range, multiple-ticket offers, PSK-KE ServerHello, key-exchange-mode requirements, and SNI binding.
-- `testcase_gpt_early_data.cpp` covers EndOfEarlyData prerequisites, identity-zero selection, ticket permission, ALPN/version/cipher compatibility, early-data offer/accept/reject behavior, bounded client early data, rejected-record discard, pending in-flight records until EncryptedExtensions, and buffered-record handling across HRR.
-- The early-data test also checks `secure_prosumer`'s default 1 MiB pending-ciphertext limit, a configured byte limit, the fixed 64-record hard ceiling, configured-limit overflow, hard-ceiling overflow, session reset, and release of buffered plaintext only after the EncryptedExtensions decision.
+- `testcase_gpt_psk_extension.cpp` covers PSK extension framing, message-context checks, key-exchange-modes vector validation, malformed lengths, and rollback when EncryptedExtensions serialization fails.
+- `testcase_gpt_psk_selection.cpp` covers initial PSK selection consistency, selected-identity and mode validation, unoffered cipher/mode rejection, and suppression of unusable initial offers.
+- `testcase_gpt_psk_handshake.cpp` covers PSK-selected server-flight composition, the PSK-only key schedule, and the HRR CertificateRequest gate.
+- `testcase_gpt_psk_ticket.cpp` covers server/client ticket PSK derivation, restored-ticket resumption, and ticket-backed early-data selection/decline.
+- `testcase_gpt_psk_binder.cpp` retains TLS 1.3 PSK binder encoding and known-answer vectors. The `testcase_gpt_psk_hrr_binder.cpp` dispatcher preserves the seven original HRR/binder scenarios across `testcase_gpt_psk_hrr_binder_transcript.cpp` (transcript-prefix and binder validation), `testcase_gpt_psk_hrr_binder_selection.cpp` (mixed-hash identity mapping and ClientHello2 identity filtering), and `testcase_gpt_psk_hrr_binder_flow.cpp` (HRR transcript transition, ClientHello2 validation, PSK decline/selection, and Finished-flight integration). The `testcase_gpt_psk_hrr_suite.cpp` dispatcher preserves the four original HRR cipher-suite/PSK-hash scenario calls across `testcase_gpt_psk_hrr_suite_hash.cpp` (incompatible-hash rejection and client ticket suppression), `testcase_gpt_psk_hrr_suite_cache.cpp` (mixed-cache filtering and ClientHello2 identity/mode continuity), and `testcase_gpt_psk_hrr_suite_selection.cpp` (selected cipher-suite preservation and final ServerHello consistency).
+- `testcase_gpt_psk_offer.cpp` remains the dispatcher and preserves the original 14-scenario execution order. Its feature sources separate fresh-session/HRR/early-data failure edges (`testcase_gpt_psk_offer_session.cpp`), ticket eligibility/binder/selected_identity mapping (`testcase_gpt_psk_offer_ticket.cpp`), and decline fallback/PSK-KE/key-exchange-mode/SNI behavior (`testcase_gpt_psk_offer_modes.cpp`).
+- `testcase_gpt_early_data_flow.cpp` covers fatal-reset/HRR flow cleanup, EndOfEarlyData prerequisites/read validation and directional key-usage reset, plus Application Data Finished-direction policy.
+- `testcase_gpt_early_data_server.cpp` covers server-side EncryptedExtensions failure cleanup and framing, selected-identity-zero and ticket-permission gates, early-data offer parsing, and consistency between serialized acceptance and session state.
+- `testcase_gpt_early_data_client.cpp` covers the PSK prerequisite for offering early_data, validation of accepted ticket parameters, bounded 0-RTT writes, and activation of client-direction early-data protection.
+- `testcase_gpt_early_data.cpp` is the ordered dispatcher; it calls all 16 scenario entry points in their original execution order across the three feature translation units.
+- `testcase_gpt_early_data_buffer_pending.cpp` checks pending-ciphertext byte/record limits, fragmented TLS record input, session reset on overflow, and release of accepted buffered plaintext only after the EncryptedExtensions decision. `testcase_gpt_early_data_buffer_hrr.cpp` covers HRR carry-over/draining and the discard-counter lifecycle across a fresh ClientHello versus ClientHello2. `testcase_gpt_early_data_buffer_rejected.cpp` covers rejected-record byte/record discard bounds, trial decryption, and continuation into handshake-key-protected records.
 
 These are source-level assertions in the registered testcase group. They do not establish that the tests were executed in this documentation audit or that every TLS 1.3 RFC requirement is implemented.
 

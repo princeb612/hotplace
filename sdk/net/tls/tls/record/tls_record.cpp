@@ -64,6 +64,7 @@ tls_record::~tls_record() {
 return_t tls_record::read(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos) {
     return_t ret = errorcode_t::success;
     auto session = get_session();
+    critical_section_guard record_guard(session->get_tls_protection().get_record_protection_lock(dir));
     __try2 {
         if (session->is_terminal()) {
             ret = errorcode_t::disconnect;
@@ -96,6 +97,7 @@ return_t tls_record::read(tls_direction_t dir, const byte_t* stream, size_t size
 return_t tls_record::write(tls_direction_t dir, binary_t& bin) {
     return_t ret = errorcode_t::success;
     auto session = get_session();
+    critical_section_guard record_guard(session->get_tls_protection().get_record_protection_lock(dir));
     auto snapshot = bin.size();
     bool write_body_started = false;
     __try2 {

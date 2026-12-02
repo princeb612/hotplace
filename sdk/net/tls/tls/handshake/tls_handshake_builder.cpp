@@ -19,6 +19,7 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_end_of_early_data.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_finished.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_hello_verify_request.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_key_update.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_new_session_ticket.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_server_hello.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_server_hello_done.hpp>
@@ -90,13 +91,15 @@ tls_handshake* tls_handshake_builder::build() {
         case tls_handshake_type_t::finished: {
             handshake = new tls_handshake_finished(session);
         } break;
+        case tls_handshake_type_t::key_update: {
+            handshake = new tls_handshake_key_update(session);
+        } break;
         case tls_handshake_type_t::hello_request:
         case tls_handshake_type_t::request_connection_id:
         case tls_handshake_type_t::new_connection_id:
         case tls_handshake_type_t::client_certificate_request:
         case tls_handshake_type_t::certificate_url:
         case tls_handshake_type_t::certificate_status:
-        case tls_handshake_type_t::key_update:
         case tls_handshake_type_t::compressed_certificate:
         default: {
             handshake = new tls_handshake_unknown(hstype, session);
