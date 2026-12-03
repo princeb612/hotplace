@@ -100,6 +100,7 @@ void test_tls13_psk_finished_without_certificate_authentication() {
 void test_tls13_pha_finished_uses_client_application_traffic_secret() {
     // Scenario under test: client Finished completing an active TLS 1.3 PHA response.
     // Inputs: independently initialized TLS 1.3 PSK sessions with distinct handshake and application secrets.
+    // Action: serialize a PHA Finished with the client application traffic secret and verify it at the peer.
     // Expected: PHA Finished uses client_application_traffic_secret_0 and is verified by the peer.
     _test_case.begin("TLS 1.3 PHA Finished uses the client application traffic secret");
 
@@ -249,7 +250,7 @@ void test_tls13_pha_finished_uses_client_application_traffic_secret() {
 
 void test_tls13_pha_finished_failure_keeps_request_pending() {
     // Scenario under test: TLS 1.3 PHA Finished authentication failure retains the active response and pending request.
-    // Objective: keep a PHA request pending when peer Finished authentication fails.
+    // Action: keep a PHA request pending when peer Finished authentication fails.
     // Inputs/preconditions: independent TLS 1.3 sessions with one pending request and an active, verified Certificate response.
     // Execution: serialize a valid PHA Finished, corrupt only verify_data, and process it at the peer.
     // Expected: reject Finished and retain the active response, pending request, and correlated signature policy.
@@ -302,7 +303,7 @@ void test_tls13_pha_finished_failure_keeps_request_pending() {
 
 void test_tls13_pha_finished_requires_certificate_verify_after_nonempty_certificate() {
     // Scenario under test: TLS 1.3 PHA Finished is rejected when a non-empty Certificate response omits CertificateVerify.
-    // Objective: reject PHA Finished when the active response supplied a certificate but omitted CertificateVerify.
+    // Action: reject PHA Finished when the active response supplied a certificate but omitted CertificateVerify.
     // Inputs/preconditions: independently initialized TLS 1.3 sessions, both main-handshake Finished states set,
     // and an active PHA response whose Certificate list was non-empty.
     // Execution: attempt to write and read Client Finished without marking the PHA CertificateVerify complete.
@@ -353,7 +354,7 @@ void test_tls13_pha_finished_requires_certificate_verify_after_nonempty_certific
 
 void test_tls13_pha_response_rejects_interleaved_handshake_messages() {
     // Scenario under test: TLS 1.3 PHA response rejects an interleaved handshake message before CertificateVerify or Finished.
-    // Objective: reject a client handshake message inserted inside a PHA Certificate response.
+    // Action: reject a client handshake message inserted inside a PHA Certificate response.
     // Inputs/preconditions: TLS 1.3 sessions with both main-handshake Finished states set and an active PHA response.
     // Execution: attempt to write and read KeyUpdate before the required CertificateVerify or Finished.
     // Expected: both paths return handshake_failure, emit no writer bytes, and queue one fatal unexpected_message.

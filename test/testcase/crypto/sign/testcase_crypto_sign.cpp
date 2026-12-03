@@ -156,9 +156,19 @@ void test_crypto_sign() {
                     _test_case.ntest(ret, __FUNCTION__, "%s kid:%s alg:%s #verify-fail", text, kid, algname);
                 }
 
+                if (kty_ec == kty && hash_algorithm_t::sha1 == alg) {
+                    binary_t signature_der;
+                    ret = sign->sign(pkey, bin_sample, signature_der, sign_flag_format_der);
+                    _test_case.test(ret, __FUNCTION__, "%s kid:%s alg:%s #sign-der", text, kid, algname);
+                    if (errorcode_t::success == ret) {
+                        ret = sign->verify(pkey, bin_sample, signature_der, sign_flag_format_der);
+                        _test_case.test(ret, __FUNCTION__, "%s kid:%s alg:%s #verify-der", text, kid, algname);
+                    }
+                }
+
                 uint16 siglen = 0;
                 if (kty_ec == kty) {
-                    siglen = advisor->sizeof_ecdsa(alg);
+                    siglen = advisor->sizeof_ecdsa(pkey);
                     _test_case.assert(signature2.size() == siglen, __FUNCTION__, "%s kid:%s signature length %i <> %zi", text, kid, siglen, signature2.size());
                 }
 
@@ -172,12 +182,13 @@ void test_crypto_sign() {
     lambda_sign_kid("EdDSA", "Ed25519", kty_okp, sig_category_t::eddsa, hash_algorithm_t{}, true);
     lambda_sign_kid("EdDSA", "Ed448", kty_okp, sig_category_t::eddsa, hash_algorithm_t{}, true);
     lambda_sign_kid("ECDSA", "P-521", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_512, true);
-    lambda_sign_kid("ECDSA", "P-521", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_384, false);
-    lambda_sign_kid("ECDSA", "P-521", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_256, false);
+    lambda_sign_kid("ECDSA", "P-521", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_384, true);
+    lambda_sign_kid("ECDSA", "P-521", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_256, true);
     lambda_sign_kid("ECDSA", "P-384", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_512, true);
     lambda_sign_kid("ECDSA", "P-384", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_384, true);
-    lambda_sign_kid("ECDSA", "P-384", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_256, false);
+    lambda_sign_kid("ECDSA", "P-384", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_256, true);
     lambda_sign_kid("ECDSA", "P-256", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_256, true);
+    lambda_sign_kid("ECDSA", "P-256", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha1, true);
     lambda_sign_kid("ECDSA", "P-256", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_384, true);
     lambda_sign_kid("ECDSA", "P-256", kty_ec, sig_category_t::ecdsa, hash_algorithm_t::sha2_512, true);
     lambda_sign_kid("RSA.RSA", "RSA", kty_rsa, sig_category_t::rsassa_pkcs15, hash_algorithm_t::sha2_256, true);

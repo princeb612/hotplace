@@ -178,7 +178,8 @@ enum session_conf_t : uint16 {
     session_server_psk_is_resumption = 0x201A,              // TLS 1.3: selected server PSK came from a resumption ticket
     session_client_cipher_suites_offer_observed = 0x201B,   // ClientHello cipher_suites vector was processed
     // debug
-    session_debug_deprecated_ciphersuite = 0x3001,  // to test unsupported cipher suite
+    session_debug_deprecated_ciphersuite = 0x3001,        // to test unsupported cipher suite
+    session_debug_unsupported_signature_scheme = 0x3002,  // exact SignatureScheme value to test unsupported scheme handling
 };
 
 enum class tls_session_copy_t {

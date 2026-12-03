@@ -161,9 +161,9 @@ void crypto_key::erase(const std::string& kid) {
     critical_section_guard guard(_lock);
     auto range = _key_map.equal_range(kid);
     for (auto iter = range.first; iter != range.second;) {
-        auto pkey = iter->second.get_pkey();
+        crypto_key_object& keyobj = iter->second;
+        keyobj.release();  // reference counter --
         _key_map.erase(iter++);
-        EVP_PKEY_free((EVP_PKEY*)pkey);  // reference counter --
     }
 }
 

@@ -57,12 +57,32 @@ void do_test_ecdsa(const test_vector_nist_cavp_ecdsa_t* entry) {
         keychain.add_ec_b16(&key, entry->curve.c_str(), entry->x.c_str(), entry->y.c_str(), entry->d.c_str(), keydesc());
         auto pkey = key.any();
 
-        // R || S
+        // R || S uses the fixed component width derived from the EC group order.
         binary_t signature;
         binary_t bin_r = base16_decode(entry->r);
         binary_t bin_s = base16_decode(entry->s);
-        signature.insert(signature.end(), bin_r.begin(), bin_r.end());
-        signature.insert(signature.end(), bin_s.begin(), bin_s.end());
+        auto unitsize = advisor->unitsizeof_ecdsa(pkey);
+        if (0 == unitsize) {
+            _test_case.assert(false, __FUNCTION__, "cannot determine ECDSA component width");
+            __leave2;
+        }
+
+        auto append_component = [&](const binary_t& component) -> bool {
+            auto first = std::find_if(component.begin(), component.end(), [](binary_t::value_type value) { return 0 != value; });
+            auto significant_size = static_cast<size_t>(std::distance(first, component.end()));
+            if (significant_size > unitsize) {
+                return false;
+            }
+
+            signature.insert(signature.end(), unitsize - significant_size, 0);
+            signature.insert(signature.end(), first, component.end());
+            return true;
+        };
+
+        if (false == append_component(bin_r) || false == append_component(bin_s)) {
+            _test_case.assert(false, __FUNCTION__, "ECDSA test vector component exceeds the curve order width");
+            __leave2;
+        }
 
         _logger->writeln("curve %s", entry->curve.c_str());
         _logger->writeln("al    %s", entry->alg.c_str());

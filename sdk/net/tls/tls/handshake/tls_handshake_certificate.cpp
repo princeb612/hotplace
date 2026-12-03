@@ -11,6 +11,7 @@
 #include <hotplace/sdk/base/basic/dump_memory.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
+#include <hotplace/sdk/crypto/advisor/crypto_advisor.hpp>
 #include <hotplace/sdk/crypto/basic/crypto_keychain.hpp>
 #include <hotplace/sdk/crypto/basic/evp_pkey.hpp>
 #include <hotplace/sdk/io/basic/payload.hpp>
@@ -396,7 +397,22 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
             kid = KID_TLS_CLIENT_CERTIFICATE_PUBLIC;
         }
 
-        auto x509 = _empty_certificate ? nullptr : tlsadvisor->get_cert(session, kid);
+        const X509* x509 = nullptr;
+        if (false == _empty_certificate) {
+            if ((from_server == dir) && (false == is_tls13)) {
+                tls_signature_identity_t identity;
+                ret = tlsadvisor->select_tls12_server_signature_identity(session, identity);
+                if (errorcode_t::success != ret) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+                    session->reset_session_status();
+                    ret = errorcode_t::handshake_failure;
+                    __leave2;
+                }
+                x509 = identity.certificate;
+            } else {
+                x509 = tlsadvisor->get_cert(session, kid);
+            }
+        }
         binary_t certificate;
         if (nullptr == x509) {
             if ((false == is_tls13) || (from_server == dir)) {

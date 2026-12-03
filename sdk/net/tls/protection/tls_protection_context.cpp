@@ -21,7 +21,7 @@
 namespace hotplace {
 namespace net {
 
-protection_context::protection_context() : _cipher_suite(0) {}
+protection_context::protection_context() : _signature_algorithms_offered(false), _cipher_suite(0) {}
 
 return_t protection_context::negotiate(tls_session* session, tls_version_t minspec, tls_version_t maxspec, uint16& cs, tls_version_t& tlsver) {
     return_t ret = errorcode_t::success;
@@ -51,6 +51,7 @@ protection_context& protection_context::add_cipher_suite(uint16 cs) {
 
 protection_context& protection_context::add_signature_algorithm(tls_sigscheme_t sa) {
     _signature_algorithms.push_back(sa);
+    _signature_algorithms_offered = true;
     return *this;
 }
 
@@ -77,7 +78,12 @@ protection_context& protection_context::add_keyshare_group(tls_group_t group) {
 
 void protection_context::clear_cipher_suites() { _cipher_suites.clear(); }
 
-void protection_context::clear_signature_algorithms() { _signature_algorithms.clear(); }
+void protection_context::clear_signature_algorithms() {
+    _signature_algorithms.clear();
+    _signature_algorithms_offered = false;
+}
+
+void protection_context::set_signature_algorithms_offered(bool offered) { _signature_algorithms_offered = offered; }
 
 void protection_context::add_certificate_request_signature_algorithm(tls_sigscheme_t sa) { _certificate_request_signature_algorithms.push_back(sa); }
 
@@ -105,6 +111,9 @@ void protection_context::for_each_cipher_suites(std::function<void(uint16, bool*
 }
 
 void protection_context::for_each_signature_algorithms(std::function<void(tls_sigscheme_t, bool*)> fn) const {
+    if (false == _signature_algorithms_offered) {
+        return;
+    }
     bool cont = false;
     for (const auto& item : _signature_algorithms) {
         fn(item, &cont);
@@ -164,6 +173,62 @@ void protection_context::clear() {
     clear_keyshare_groups();
 }
 
+static bool tls12_signature_scheme_compatible(const protection_context& peer, const std::set<std::pair<crypto_kty_t, uint32>>& cert_keys, auth_t auth,
+                                              crypto_advisor* advisor, tls_advisor* tlsadvisor, uint16 debug_unsupported_scheme) {
+    std::set<crypto_kty_t> auth_key_types;
+    tls_sigscheme_t default_scheme = tls_sigscheme_t::unknown;
+    switch (auth) {
+        case auth_t::rsa:
+            auth_key_types.insert(kty_rsa);
+            auth_key_types.insert(kty_rsapss);
+            default_scheme = tls_sigscheme_t::rsa_pkcs1_sha1;
+            break;
+        case auth_t::dss:
+            auth_key_types.insert(kty_dsa);
+            default_scheme = static_cast<tls_sigscheme_t>(0x0202);  // dsa_sha1
+            break;
+        case auth_t::ecdsa:
+            auth_key_types.insert(kty_ec);
+            default_scheme = tls_sigscheme_t::ecdsa_sha1;
+            break;
+        default:
+            return true;  // PSK and anonymous suites do not carry a signed ServerKeyExchange.
+    }
+
+    if (peer.has_signature_algorithms()) {
+        bool compatible = false;
+        peer.for_each_signature_algorithms([&](tls_sigscheme_t scheme, bool* stop) -> void {
+            for (const auto& cert_key : cert_keys) {
+                if (auth_key_types.end() == auth_key_types.find(cert_key.first) || tlsadvisor->is_deprecated_tls12_signature_scheme(scheme)) {
+                    continue;
+                }
+                bool allow_unsupported = (static_cast<uint16>(scheme) == debug_unsupported_scheme);
+                if (peer.is_signature_algorithm_compatible(scheme, cert_key.first, cert_key.second, false, allow_unsupported)) {
+                    compatible = true;
+                    *stop = true;
+                    break;
+                }
+            }
+        });
+        return compatible;
+    }
+
+    if (tlsadvisor->is_deprecated_tls12_signature_scheme(default_scheme)) {
+        return false;
+    }
+    auto default_hint = advisor->hintof_sigscheme(default_scheme);
+    if (nullptr == default_hint) {
+        return false;
+    }
+    for (const auto& cert_key : cert_keys) {
+        if ((auth_key_types.end() != auth_key_types.find(cert_key.first)) && (default_hint->kty == cert_key.first) &&
+            ((0 == default_hint->nid) || (default_hint->nid == cert_key.second))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 return_t protection_context::select_from(const protection_context& other, tls_session* session, tls_version_t minspec, tls_version_t maxspec) {
     return_t ret = errorcode_t::success;
     __try2 {
@@ -182,7 +247,7 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         std::set<tls_version_t> clispecs;
         std::set<tls_version_t> specs;
         std::set<crypto_kty_t> certkty_set;
-        std::set<uint32> certnid_set;
+        std::set<std::pair<crypto_kty_t, uint32>> cert_key_set;
         std::map<uint16, std::list<uint16>> cs_map;
 
         // TLS specification
@@ -198,12 +263,12 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         {
             // check certificate type(s), see load_certificate
             auto& keys = tlsadvisor->get_certs();
-            auto lambda = [&advisor, &certkty_set, &certnid_set](const crypto_key_object* k, void* param) -> void {
+            auto lambda = [&advisor, &certkty_set, &cert_key_set](const crypto_key_object* k, void* param) -> void {
                 auto pkey = k->get_pkey();
                 hint_advisor_t hint;
                 advisor->hintof_pkey(pkey, hint);
                 certkty_set.insert(hint.kty);  // EC, RSA, DH, OKP, MLDSA
-                certnid_set.insert(hint.nid);
+                cert_key_set.insert(std::make_pair(hint.kty, hint.nid));
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_net)) {
                     trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
@@ -214,7 +279,21 @@ return_t protection_context::select_from(const protection_context& other, tls_se
                 }
 #endif
             };
-            keys.for_each(lambda);
+            // Server identity lookup uses only the designated private signing key with signing usage.
+            // Apply the same identity filter to both stores before building cipher-suite candidates.
+            auto server_signing_key = [&lambda](const crypto_key_object* k, void* param) -> void {
+                if (nullptr == k) {
+                    return;
+                }
+                const auto& desc = k->get_desc();
+                if ((desc.get_kid_str() != KID_TLS_SERVER_CERTIFICATE_PRIVATE) || (0 == (desc.get_use() & crypto_use_t::use_sig))) {
+                    return;
+                }
+                lambda(k, param);
+            };
+            auto& local_keys = session->get_tls_protection().get_key();
+            local_keys.for_each(server_signing_key);
+            keys.for_each(server_signing_key);
         }
 
         {
@@ -238,9 +317,13 @@ return_t protection_context::select_from(const protection_context& other, tls_se
                         }
                         switch (hint->auth) {
                             case auth_t::rsa: {
-                                // allow TLS_ECDHE_RSA if RSA certificate exist
-                                auto iter = certkty_set.find(kty_rsa);
-                                if (certkty_set.end() == iter) {
+                                // Allow RSA-authenticated suites with RSA or RSASSA-PSS certificates.
+                                if ((certkty_set.end() == certkty_set.find(kty_rsa)) && (certkty_set.end() == certkty_set.find(kty_rsapss))) {
+                                    continue;
+                                }
+                            } break;
+                            case auth_t::dss: {
+                                if (certkty_set.end() == certkty_set.find(kty_dsa)) {
                                     continue;
                                 }
                             } break;
@@ -253,6 +336,12 @@ return_t protection_context::select_from(const protection_context& other, tls_se
                             } break;
                             default:
                                 break;
+                        }
+                    }
+                    if ((tls1_2 == hint->spec) && ((auth_t::rsa == hint->auth) || (auth_t::dss == hint->auth) || (auth_t::ecdsa == hint->auth))) {
+                        if (false == tls12_signature_scheme_compatible(other, cert_key_set, hint->auth, advisor, tlsadvisor,
+                                                                       static_cast<uint16>(session->get_keyvalue().get(session_debug_unsupported_signature_scheme)))) {
+                            continue;
                         }
                     }
 #if defined DEBUG
@@ -371,6 +460,7 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         auto client_hello_signature_algorithms = other._signature_algorithms;
         auto certificate_request_signature_algorithms = other._certificate_request_signature_algorithms;
         _signature_algorithms = client_hello_signature_algorithms;
+        _signature_algorithms_offered = other._signature_algorithms_offered;
         _certificate_request_signature_algorithms = certificate_request_signature_algorithms;
     }
     __finally2 {}
@@ -416,6 +506,9 @@ tls_group_t protection_context::get0_keyshare_group() {
 tls_sigscheme_t protection_context::select_signature_algorithm(crypto_kty_t kty) { return select_signature_algorithm(kty, 0, false); }
 
 tls_sigscheme_t protection_context::select_signature_algorithm(crypto_kty_t kty, uint32 nid, bool tls13) {
+    if (false == _signature_algorithms_offered) {
+        return tls_sigscheme_t::unknown;
+    }
     for (const auto& item : _signature_algorithms) {
         if (is_signature_algorithm_compatible(item, kty, nid, tls13)) {
             return item;
@@ -424,10 +517,10 @@ tls_sigscheme_t protection_context::select_signature_algorithm(crypto_kty_t kty,
     return tls_sigscheme_t::unknown;
 }
 
-bool protection_context::has_signature_algorithms() const { return false == _signature_algorithms.empty(); }
+bool protection_context::has_signature_algorithms() const { return _signature_algorithms_offered; }
 
 bool protection_context::is_signature_algorithm_offered(tls_sigscheme_t scheme) const {
-    return _signature_algorithms.end() != std::find(_signature_algorithms.begin(), _signature_algorithms.end(), scheme);
+    return _signature_algorithms_offered && (_signature_algorithms.end() != std::find(_signature_algorithms.begin(), _signature_algorithms.end(), scheme));
 }
 
 tls_sigscheme_t protection_context::select_certificate_request_signature_algorithm(crypto_kty_t kty, uint32 nid, bool tls13) {
@@ -446,13 +539,13 @@ bool protection_context::is_certificate_request_signature_algorithm_offered(tls_
            std::find(_certificate_request_signature_algorithms.begin(), _certificate_request_signature_algorithms.end(), scheme);
 }
 
-bool protection_context::is_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const {
+bool protection_context::is_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13, bool allow_unsupported) const {
     auto advisor = crypto_advisor::get_instance();
     auto hint = advisor->hintof_sigscheme(scheme);
-    if (nullptr == hint || 0 == (tls_flag_support & hint->flags) || hint->kty != kty) {
+    if (nullptr == hint || (false == allow_unsupported && 0 == (tls_flag_support & hint->flags)) || hint->kty != kty) {
         return false;
     }
-    if (nid &&
+    if (nid && hint->nid &&
         (sig_category_t::ecdsa == hint->category || sig_category_t::brainpool == hint->category || sig_category_t::eddsa == hint->category ||
          sig_category_t::mldsa == hint->category || sig_category_t::slhdsa == hint->category) &&
         hint->nid != nid) {

@@ -1,8 +1,8 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
- * @file   testcase_gpt_psk_handshake.cpp
+ * @file   testcase_gpt_psk_handshake_key_schedule.cpp
  * @author GPT
- * @desc   TLS 1.3 PSK handshake selection, key schedule, and HRR CertificateRequest gate.
+ * @desc   TLS 1.3 PSK-KE key-schedule derivation and round-trip validation.
  */
 
 #include <algorithm>

@@ -1,8 +1,8 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
- * @file   testcase_gpt_psk_handshake.cpp
+ * @file   testcase_gpt_psk_handshake_hrr.cpp
  * @author GPT
- * @desc   TLS 1.3 PSK handshake selection, key schedule, and HRR CertificateRequest gate.
+ * @desc   TLS 1.3 PSK-selected and PSK-declined HelloRetryRequest CertificateRequest gates.
  */
 
 #include <algorithm>
@@ -307,6 +307,9 @@ static void test_tls13_psk_hrr_certificate_request_gate_case(bool select_psk) {
 }
 
 static void test_tls13_psk_hrr_certificate_request_gate() {
+    // Scenario under test: the final ServerHello after HRR determines whether main-handshake CertificateRequest is permitted.
+    // Action: run both binder-validated PSK selection and PSK-decline paths through CertificateRequest parsing.
+    // Expected: reject CertificateRequest only when the final ServerHello selects PSK.
     test_tls13_psk_hrr_certificate_request_gate_case(true);
     test_tls13_psk_hrr_certificate_request_gate_case(false);
 }

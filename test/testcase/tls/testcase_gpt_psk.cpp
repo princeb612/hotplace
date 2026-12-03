@@ -14,9 +14,11 @@ void testcase_gpt_psk_ticket();
 void testcase_gpt_psk_selection_fallback();
 
 void testcase_gpt_psk() {
+    // Start with extension framing and initial PSK selection invariants.
     testcase_gpt_psk_extensions();
     testcase_gpt_psk_selection_initial();
     testcase_gpt_psk_handshake();
+    // Exercise ticket-backed PSK setup before the final unusable-offer fallback cases.
     testcase_gpt_psk_ticket();
     testcase_gpt_psk_selection_fallback();
 }

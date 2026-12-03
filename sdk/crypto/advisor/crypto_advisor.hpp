@@ -301,8 +301,10 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
      */
     bool is_kindof(const EVP_PKEY* pkey, signature_t sig) const;
 
-    uint16 unitsizeof_ecdsa(hash_algorithm_t alg) const;
-    uint16 sizeof_ecdsa(hash_algorithm_t alg) const;
+    /** @brief ECDSA R/S component width in bytes, derived from the EC group order. */
+    uint16 unitsizeof_ecdsa(const EVP_PKEY* pkey) const;
+    /** @brief Fixed-width ECDSA signature size (R || S) in bytes. */
+    uint16 sizeof_ecdsa(const EVP_PKEY* pkey) const;
     uint16 sizeof_signature(signature_t sig) const;
 
     /**

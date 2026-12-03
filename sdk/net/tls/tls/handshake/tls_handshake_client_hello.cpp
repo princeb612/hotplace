@@ -158,6 +158,10 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         // Keep active connection metadata until ServerHello proves that the
         // peer accepted the new handshake; no_renegotiation must be reversible.
         const bool defer_active_state_reset = (tls_io_operation_t::write == opdir) && (tls_flow_t::renegotiation == protection.get_flow());
+        // A new ClientHello replaces the prior TLS 1.2 signature offer. Preserve it across HRR.
+        if (tls_flow_t::hello_retry_request != protection.get_flow()) {
+            protection.get_protection_context().set_signature_algorithms_offered(false);
+        }
         if (false == protection.is_kindof_tls1_3()) {
             // A fresh TLS 1.2 handshake/renegotiation must not activate a
             // ticket left pending by an earlier handshake that did not finish.

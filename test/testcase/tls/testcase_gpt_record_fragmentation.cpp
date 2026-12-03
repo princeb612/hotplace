@@ -9,7 +9,7 @@
 
 static void test_tls13_pha_response_reassembles_fragmented_handshake_messages() {
     // Scenario under test: TLS 1.3 PHA Certificate is fragmented across protected Handshake records and reassembled once complete.
-    // Objective: reassemble a TLS 1.3 PHA Certificate message split across protected Handshake records.
+    // Action: reassemble a TLS 1.3 PHA Certificate message split across protected Handshake records.
     // Inputs/preconditions: an independent one-RTT writer and a reader with one pending PHA request.
     // Execution: split the Certificate once inside its four-byte handshake header and once inside its body.
     // Expected: retain each incomplete prefix without parsing it, then parse the exact Certificate once the suffix arrives.
@@ -120,7 +120,7 @@ static void test_tls13_pha_response_reassembles_fragmented_handshake_messages() 
 
 static void test_tls13_pha_response_rejects_interleaved_client_application_data() {
     // Scenario under test: TLS 1.3 client Application Data is interleaved into an active PHA Certificate response.
-    // Objective: enforce RFC 8446 4.6.2 consecutive-on-the-wire client PHA response messages at the protected-record layer.
+    // Action: enforce RFC 8446 4.6.2 consecutive-on-the-wire client PHA response messages at the protected-record layer.
     // Inputs/preconditions: independent TLS 1.3 one-RTT peers with completed initial handshakes and an active PHA response.
     // Execution: attempt client Application Data serialization and process a valid client Application Data record at the peer.
     // Expected: reject both directions of the client Application Data record path with fatal unexpected_message and expose no plaintext.
@@ -187,7 +187,7 @@ static void test_tls13_pha_response_rejects_interleaved_client_application_data(
 
 static void test_tls13_protected_handshake_writer_fragments_to_peer_limit() {
     // Scenario under test: TLS 1.3 protected Handshake writer fragments messages to the peer's record_size_limit.
-    // Objective: fragment outbound protected TLS 1.3 Handshake messages without
+    // Action: fragment outbound protected TLS 1.3 Handshake messages without
     // repeating Handshake serialization, transcript updates, or PHA state changes.
     // Inputs/preconditions: independent one-RTT peers with active record protection;
     // PHA Certificate responses use a registered request_context, while the large
@@ -309,7 +309,7 @@ static void test_tls13_protected_handshake_writer_fragments_to_peer_limit() {
 
 static void test_tls13_pha_response_rejects_interleaved_alert_during_fragmentation() {
     // Scenario under test: TLS 1.3 Alert arrives between fragments of a protected PHA Handshake message.
-    // Objective: enforce TLS 1.3 Handshake-fragment contiguity for protected Alert records.
+    // Action: enforce TLS 1.3 Handshake-fragment contiguity for protected Alert records.
     // Inputs/preconditions: independent one-RTT writer/reader; reader has a pending PHA request.
     // Execution: receive a partial client PHA Certificate, then an authenticated close_notify Alert.
     // Expected: reject the interleaving before processing close_notify and clear the partial Handshake.

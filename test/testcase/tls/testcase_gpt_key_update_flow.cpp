@@ -1,8 +1,8 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
- * @file   testcase_gpt_key_update.cpp
+ * @file   testcase_gpt_key_update_flow.cpp
  * @author GPT
- * @desc   TLS 1.3 KeyUpdate payload, directional traffic-key rotation, response ordering, and transcript-continuity tests.
+ * @desc   TLS 1.3 KeyUpdate failure atomicity, request/response coordination, and PHA transcript continuity.
  */
 
 #include "testcase_gpt_common.hpp"

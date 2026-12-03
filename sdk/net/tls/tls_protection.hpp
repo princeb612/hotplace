@@ -66,6 +66,7 @@ class HOTPLACE_NET_API protection_context {
 
     void clear_cipher_suites();
     void clear_signature_algorithms();
+    void set_signature_algorithms_offered(bool offered);
     void add_certificate_request_signature_algorithm(tls_sigscheme_t sa);
     void clear_certificate_request_signature_algorithms();
     void clear_supported_groups();
@@ -107,7 +108,7 @@ class HOTPLACE_NET_API protection_context {
     bool has_certificate_request_signature_algorithms() const;
     bool is_signature_algorithm_offered(tls_sigscheme_t scheme) const;
     bool is_certificate_request_signature_algorithm_offered(tls_sigscheme_t scheme) const;
-    bool is_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
+    bool is_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13, bool allow_unsupported = false) const;
     bool is_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
     bool is_certificate_request_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
     tls_group_t get0_keyshare_group();
@@ -118,6 +119,7 @@ class HOTPLACE_NET_API protection_context {
    private:
     std::list<uint16> _cipher_suites;                                      // tls_handshake_client_hello
     std::list<tls_sigscheme_t> _signature_algorithms;                      // ClientHello signature_algorithms offer
+    bool _signature_algorithms_offered;                                    // presence of the current ClientHello extension
     std::list<tls_sigscheme_t> _certificate_request_signature_algorithms;  // CertificateRequest signature_algorithms offer
     std::list<tls_group_t> _supported_groups;                              // tls_extension_supported_groups
     std::list<tls_version_t> _supported_versions;                          // tls_extension_client_supported_versions

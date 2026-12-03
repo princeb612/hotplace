@@ -433,7 +433,7 @@ static void test_tls13_post_handshake_certificate_request_hrr_consistency(const 
 
 void test_tls13_post_handshake_certificate_request_composer() {
     // Scenario under test: TLS 1.3 server sends a protected PHA CertificateRequest and client declines with an empty Certificate.
-    // Objective: compose a protected server PHA CertificateRequest and a client empty-Certificate/Finished decline.
+    // Action: compose a protected server PHA CertificateRequest and a client empty-Certificate/Finished decline.
     // Inputs/preconditions: completed one-RTT certificate-authenticated TLS 1.3 peers; the client offered
     // post_handshake_auth, and the request uses a caller-supplied request_context.
     // Execution: deliver and parse the request, compose the client decline, then authenticate it at the server.

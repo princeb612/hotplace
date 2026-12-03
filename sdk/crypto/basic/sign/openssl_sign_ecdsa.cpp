@@ -57,7 +57,11 @@ return_t openssl_sign::sign_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t alg, co
         // NID_secp521r1
         // EC_KEY_free (ec);
 
-        unitsize = advisor->unitsizeof_ecdsa(alg);
+        unitsize = advisor->unitsizeof_ecdsa(pkey);
+        if (0 == unitsize) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
 
         signature.resize(unitsize * 2);
 
@@ -80,8 +84,8 @@ return_t openssl_sign::sign_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t alg, co
         int rlen = BN_num_bytes(bn_r);
         int slen = BN_num_bytes(bn_s);
 
-        if (unitsize < rlen) {
-            ret = errorcode_t::unknown;
+        if (unitsize < rlen || unitsize < slen) {
+            ret = errorcode_t::internal_error;
             __leave2;
         }
 
@@ -137,6 +141,12 @@ return_t openssl_sign::verify_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t alg, 
         hash.hash(hash_handle, stream, size, hash_value);
         hash.close(hash_handle);
 
+        int unitsize = advisor->unitsizeof_ecdsa(pkey);
+        if (0 == unitsize) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+
         ECDSA_SIG_ptr ecdsa_sig(ECDSA_SIG_new());
         if (nullptr == ecdsa_sig.get()) {
             ret = errorcode_t::out_of_memory;
@@ -150,15 +160,20 @@ return_t openssl_sign::verify_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t alg, 
 
         if (sign_flag_format_der & flags) {
             binary_t temp;
-            auto unitsize = advisor->unitsizeof_ecdsa(alg);
-            der2sig(signature, unitsize, temp);
-            size_t signature_size = temp.size();
-            bn_r = std::move(BN_ptr(BN_bin2bn(temp.data(), t_narrow_cast(signature_size / 2), nullptr)));
-            bn_s = std::move(BN_ptr(BN_bin2bn(&temp[signature_size / 2], t_narrow_cast(signature_size / 2), nullptr)));
+            ret = der2sig(signature, unitsize, temp);
+            if (errorcode_t::success != ret || temp.size() != static_cast<size_t>(unitsize * 2)) {
+                ret = errorcode_t::verification_failure;
+                __leave2;
+            }
+            bn_r = std::move(BN_ptr(BN_bin2bn(temp.data(), unitsize, nullptr)));
+            bn_s = std::move(BN_ptr(BN_bin2bn(&temp[unitsize], unitsize, nullptr)));
         } else {
-            size_t signature_size = signature.size();
-            bn_r = std::move(BN_ptr(BN_bin2bn(signature.data(), t_narrow_cast(signature_size / 2), nullptr)));
-            bn_s = std::move(BN_ptr(BN_bin2bn(&signature[signature_size / 2], t_narrow_cast(signature_size / 2), nullptr)));
+            if (signature.size() != static_cast<size_t>(unitsize * 2)) {
+                ret = errorcode_t::verification_failure;
+                __leave2;
+            }
+            bn_r = std::move(BN_ptr(BN_bin2bn(signature.data(), unitsize, nullptr)));
+            bn_s = std::move(BN_ptr(BN_bin2bn(&signature[unitsize], unitsize, nullptr)));
         }
 
         ECDSA_SIG_set0(ecdsa_sig.get(), bn_r.get(), bn_s.get());

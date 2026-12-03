@@ -25,6 +25,7 @@ void test_tls13_encrypted_extensions_rejects_truncated_extension_header();
 void test_tls13_early_data_extension_controls_client_protection();
 
 void testcase_gpt_early_data() {
+    // Begin with fatal-reset, HRR, and EndOfEarlyData state invariants.
     test_tls13_fatal_reset_clears_hrr_flow();
     test_tls13_encrypted_extensions_failure_after_hrr_disables_client_protection();
     test_tls13_encrypted_extensions_failure_clears_selected_psk_state();
@@ -33,6 +34,7 @@ void testcase_gpt_early_data() {
     test_tls13_end_of_early_data_read_validation();
     test_tls13_application_data_finished_direction_policy();
     test_tls13_server_rejects_early_data_for_nonzero_selected_identity();
+    // Server-side acceptance policy, then client offer/acceptance and bounded writes.
     test_tls13_server_requires_early_data_ticket_permission();
     test_tls13_client_requires_psk_for_early_data_offer();
     test_tls13_server_records_early_data_offer_during_extension_parse();

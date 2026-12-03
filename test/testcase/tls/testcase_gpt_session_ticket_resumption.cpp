@@ -511,6 +511,10 @@ static void test_tls12_composer_abbreviated_handshake_records() {
 
         auto client_hello = new tls_handshake_client_hello(&client);
         client_hello->get_extensions().add(tls_extension_type_t::extended_master_secret, from_client, client_hello, nullptr);
+        // RFC 9155: a TLS 1.2 ClientHello includes signature_algorithms and avoids SHA-1/MD5.
+        auto signature_algorithms = new tls_extension_signature_algorithms(client_hello);
+        signature_algorithms->add(tls_sigscheme_t::rsa_pkcs1_sha256).add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+        client_hello->get_extensions().add(signature_algorithms);
         auto supported_groups = new tls_extension_supported_groups(client_hello);
         supported_groups->add("secp256r1");
         client_hello->get_extensions().add(supported_groups);

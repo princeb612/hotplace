@@ -523,18 +523,73 @@ std::string tls_advisor::nameof_direction(tls_direction_t dir, uint32 flag) {
 
 crypto_key& tls_advisor::get_certs() { return _certs; }
 
+static bool tls_certificate_matches_private_key(const EVP_PKEY* private_key, const X509* certificate) {
+    if ((nullptr == private_key) || (nullptr == certificate)) {
+        return false;
+    }
+
+    crypto::EVP_PKEY_ptr certificate_key(X509_get_pubkey(const_cast<X509*>(certificate)));
+    if (nullptr == certificate_key) {
+        return false;
+    }
+
+    binary_t private_public_key;
+    binary_t certificate_public_key;
+    if (errorcode_t::success != crypto_key::get_asn1public_key(private_key, private_public_key)) {
+        return false;
+    }
+    if (errorcode_t::success != crypto_key::get_asn1public_key(certificate_key.get(), certificate_public_key)) {
+        return false;
+    }
+    return private_public_key == certificate_public_key;
+}
+
+static const X509* find_tls_certificate(tls_session* session, const char* kid, const EVP_PKEY* private_key, crypto_use_t use) {
+    if ((nullptr == session) || (nullptr == kid) || (nullptr == private_key)) {
+        return nullptr;
+    }
+
+    const X509* certificate = nullptr;
+    auto find_certificate = [&](crypto_key& keys) -> void {
+        keys.for_each([&](const crypto_key_object* item, void*) -> void {
+            if (nullptr != certificate) {
+                return;
+            }
+            if ((nullptr == item) || (item->get_desc().get_kid_str() != kid) || (0 == (item->get_desc().get_use() & use))) {
+                return;
+            }
+
+            auto candidate = item->get_x509();
+            if (tls_certificate_matches_private_key(private_key, candidate)) {
+                certificate = candidate;
+            }
+        });
+    };
+
+    auto& local_keys = session->get_tls_protection().get_key();
+    find_certificate(local_keys);
+    if (nullptr == certificate) {
+        find_certificate(tls_advisor::get_instance()->get_certs());
+    }
+    return certificate;
+}
+
 const EVP_PKEY* tls_advisor::get_key(tls_session* session, const char* kid) {
     const EVP_PKEY* ret_value = nullptr;
     __try2 {
-        if (nullptr == session || nullptr == kid) {
+        if ((nullptr == session) || (nullptr == kid)) {
             __leave2;
         }
 
         auto& protection = session->get_tls_protection();
+        auto hint = hintof_cipher_suite(protection.get_cipher_suite());
+        if (nullptr == hint) {
+            __leave2;
+        }
 
+        auto& local_keys = protection.get_key();
+        auto& global_keys = get_certs();
         auto kty = kty_unknown;
-        auto cs = protection.get_cipher_suite();
-        auto hint = hintof_cipher_suite(cs);
         switch (hint->auth) {
             case auth_t::rsa:
                 kty = kty_rsa;
@@ -546,9 +601,23 @@ const EVP_PKEY* tls_advisor::get_key(tls_session* session, const char* kid) {
                 break;
         }
 
-        ret_value = protection.get_key().find(kid, kty);
-        if (nullptr == ret_value) {
-            ret_value = get_certs().find(kid, kty);
+        if (auth_t::rsa == hint->auth) {
+            // Preserve the original session-local-before-global precedence across both RSA key types.
+            ret_value = local_keys.find(kid, kty_rsa);
+            if (nullptr == ret_value) {
+                ret_value = local_keys.find(kid, kty_rsapss);
+            }
+            if (nullptr == ret_value) {
+                ret_value = global_keys.find(kid, kty_rsa);
+            }
+            if (nullptr == ret_value) {
+                ret_value = global_keys.find(kid, kty_rsapss);
+            }
+        } else {
+            ret_value = local_keys.find(kid, kty);
+            if (nullptr == ret_value) {
+                ret_value = global_keys.find(kid, kty);
+            }
         }
     }
     __finally2 {}
@@ -558,15 +627,19 @@ const EVP_PKEY* tls_advisor::get_key(tls_session* session, const char* kid) {
 const X509* tls_advisor::get_cert(tls_session* session, const char* kid) {
     const X509* ret_value = nullptr;
     __try2 {
-        if (nullptr == session || nullptr == kid) {
+        if ((nullptr == session) || (nullptr == kid)) {
             __leave2;
         }
 
         auto& protection = session->get_tls_protection();
+        auto hint = hintof_cipher_suite(protection.get_cipher_suite());
+        if (nullptr == hint) {
+            __leave2;
+        }
 
+        auto& local_keys = protection.get_key();
+        auto& global_keys = get_certs();
         auto kty = kty_unknown;
-        auto cs = protection.get_cipher_suite();
-        auto hint = hintof_cipher_suite(cs);
         switch (hint->auth) {
             case auth_t::rsa:
                 kty = kty_rsa;
@@ -578,13 +651,155 @@ const X509* tls_advisor::get_cert(tls_session* session, const char* kid) {
                 break;
         }
 
-        ret_value = protection.get_key().find_x509(kid, kty);
-        if (nullptr == ret_value) {
-            ret_value = get_certs().find_x509(kid, kty);
+        if (auth_t::rsa == hint->auth) {
+            // Preserve the original session-local-before-global precedence across both RSA key types.
+            ret_value = local_keys.find_x509(kid, kty_rsa);
+            if (nullptr == ret_value) {
+                ret_value = local_keys.find_x509(kid, kty_rsapss);
+            }
+            if (nullptr == ret_value) {
+                ret_value = global_keys.find_x509(kid, kty_rsa);
+            }
+            if (nullptr == ret_value) {
+                ret_value = global_keys.find_x509(kid, kty_rsapss);
+            }
+        } else {
+            ret_value = local_keys.find_x509(kid, kty);
+            if (nullptr == ret_value) {
+                ret_value = global_keys.find_x509(kid, kty);
+            }
         }
     }
     __finally2 {}
     return ret_value;
+}
+bool tls_advisor::is_deprecated_tls12_signature_scheme(tls_sigscheme_t scheme) {
+    uint16 code = static_cast<uint16>(scheme);
+    uint8 hash_algorithm = static_cast<uint8>(code >> 8);
+    return (0x01 == hash_algorithm) || (0x02 == hash_algorithm);  // MD5 or SHA-1 in TLS 1.2 SignatureAndHashAlgorithm
+}
+
+tls_sigscheme_t tls_advisor::get_default_tls12_signature_scheme(uint16 cipher_suite) {
+    auto suite = hintof_cipher_suite(cipher_suite);
+    if (nullptr == suite) {
+        return tls_sigscheme_t::unknown;
+    }
+
+    switch (suite->auth) {
+        case auth_t::rsa:
+            return tls_sigscheme_t::rsa_pkcs1_sha1;
+        case auth_t::dss:
+            return static_cast<tls_sigscheme_t>(0x0202);  // dsa_sha1
+        case auth_t::ecdsa:
+            return tls_sigscheme_t::ecdsa_sha1;
+        default:
+            return tls_sigscheme_t::unknown;
+    }
+}
+
+static bool tls12_server_auth_allows_key(auth_t auth, crypto_kty_t kty) {
+    switch (auth) {
+        case auth_t::rsa:
+            return (kty_rsa == kty) || (kty_rsapss == kty);
+        case auth_t::dss:
+            return kty_dsa == kty;
+        case auth_t::ecdsa:
+            return kty_ec == kty;
+        default:
+            return false;
+    }
+}
+
+return_t tls_advisor::select_tls12_server_signature_identity(tls_session* session, tls_signature_identity_t& identity) {
+    return_t ret = errorcode_t::success;
+    identity = tls_signature_identity_t{};
+
+    __try2 {
+        if (nullptr == session) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& protection = session->get_tls_protection();
+        auto suite = hintof_cipher_suite(protection.get_cipher_suite());
+        if (nullptr == suite) {
+            ret = errorcode_t::handshake_failure;
+            __leave2;
+        }
+
+        auto& context = protection.get_protection_context();
+        auto advisor = crypto_advisor::get_instance();
+
+        auto select_scheme = [&](tls_sigscheme_t scheme, bool* stop, bool offered) -> void {
+            auto scheme_hint = advisor->hintof_sigscheme(scheme);
+            if ((nullptr == scheme_hint) || is_deprecated_tls12_signature_scheme(scheme) || (false == tls12_server_auth_allows_key(suite->auth, scheme_hint->kty))) {
+                return;
+            }
+
+            const EVP_PKEY* candidate = nullptr;
+            auto find_compatible_key = [&](crypto_key& keys) -> void {
+                keys.for_each([&](const crypto_key_object* item, void*) -> void {
+                    if ((nullptr != candidate) || (nullptr == item)) {
+                        return;
+                    }
+
+                    const auto& desc = item->get_desc();
+                    if ((desc.get_kid_str() != KID_TLS_SERVER_CERTIFICATE_PRIVATE) || (0 == (desc.get_use() & crypto_use_t::use_sig))) {
+                        return;
+                    }
+
+                    auto key = item->get_pkey();
+                    if (nullptr == key) {
+                        return;
+                    }
+
+                    hint_advisor_t candidate_hint;
+                    advisor->hintof_pkey(key, candidate_hint);
+                    if (candidate_hint.kty != scheme_hint->kty) {
+                        return;
+                    }
+
+                    bool compatible = false;
+                    if (offered) {
+                        bool allow_unsupported = (static_cast<uint16>(scheme) == session->get_keyvalue().get(session_debug_unsupported_signature_scheme));
+                        compatible = context.is_signature_algorithm_compatible(scheme, candidate_hint.kty, candidate_hint.nid, false, allow_unsupported);
+                    } else {
+                        compatible = (candidate_hint.kty == scheme_hint->kty);
+                    }
+                    if (compatible) {
+                        candidate = key;
+                    }
+                });
+            };
+
+            auto& local_keys = protection.get_key();
+            find_compatible_key(local_keys);
+            if (nullptr == candidate) {
+                find_compatible_key(get_certs());
+            }
+            if (nullptr != candidate) {
+                identity.scheme = scheme;
+                identity.key_type = scheme_hint->kty;
+                identity.private_key = candidate;
+                identity.certificate = find_tls_certificate(session, KID_TLS_SERVER_CERTIFICATE_PUBLIC, candidate, crypto_use_t::use_sig);
+                *stop = true;
+            }
+        };
+
+        if (context.has_signature_algorithms()) {
+            auto select_offered_scheme = [&](tls_sigscheme_t scheme, bool* stop) -> void { select_scheme(scheme, stop, true); };
+            context.for_each_signature_algorithms(select_offered_scheme);
+        } else {
+            bool stop = false;
+            select_scheme(get_default_tls12_signature_scheme(protection.get_cipher_suite()), &stop, false);
+        }
+        if (nullptr == identity.private_key) {
+            ret = errorcode_t::handshake_failure;
+            __leave2;
+        }
+    }
+    __finally2 {}
+    return ret;
 }
 
 return_t tls_advisor::set_ciphersuites(const char* ciphersuites) {

@@ -59,7 +59,7 @@ bool test_install_tls13_client_identity(tls_session& session) {
 
 void test_tls13_post_handshake_certificate_authentication_composer() {
     // Scenario under test: TLS 1.3 client completes a non-empty PHA Certificate, CertificateVerify, and Finished response.
-    // Objective: compose and authenticate a complete non-empty client PHA response.
+    // Action: compose and authenticate a complete non-empty client PHA response.
     // Inputs: a pending request with a request-scoped RSA-PSS scheme and a configured client identity.
     // Expected: Certificate echoes request_context, CertificateVerify uses the request policy,
     // and Finished authenticates with the client application traffic secret.
@@ -298,7 +298,7 @@ void test_tls13_post_handshake_certificate_authentication_composer() {
 
 void test_tls13_pha_client_composer_accepts_ticket_resumption() {
     // Scenario under test: TLS 1.3 ticket-resumed client completes both PHA response forms without a server Certificate status bit.
-    // Objective: complete both client PHA response forms after ticket-backed PSK resumption.
+    // Action: restore the ticket-backed PSK session and compose both client PHA response forms.
     // Expected: the selected ticket authenticates the server without a server Certificate status bit.
     _test_case.begin("TLS 1.3 PHA client response composer accepts ticket-backed PSK resumption");
 

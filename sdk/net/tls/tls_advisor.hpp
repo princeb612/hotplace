@@ -131,6 +131,15 @@ HOTPLACE_NET_API hash_algorithm_t algof_mac(const tls_cipher_suite_t* info);
 
 declare_tls_resource(quic_packet_type_code, uint8);
 
+class tls_session;
+
+struct tls_signature_identity_t {
+    tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
+    crypto_kty_t key_type = kty_unknown;
+    const EVP_PKEY* private_key = nullptr;
+    const X509* certificate = nullptr;
+};
+
 class HOTPLACE_NET_API tls_advisor {
    public:
     static tls_advisor* get_instance();
@@ -217,6 +226,9 @@ class HOTPLACE_NET_API tls_advisor {
 
     const EVP_PKEY* get_key(tls_session* session, const char* kid);
     const X509* get_cert(tls_session* session, const char* kid);
+    tls_sigscheme_t get_default_tls12_signature_scheme(uint16 cipher_suite);
+    bool is_deprecated_tls12_signature_scheme(tls_sigscheme_t scheme);
+    return_t select_tls12_server_signature_identity(tls_session* session, tls_signature_identity_t& identity);
 
     /**
      * @brief   ciphersuite

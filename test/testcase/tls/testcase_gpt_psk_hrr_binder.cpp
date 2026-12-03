@@ -12,7 +12,9 @@ void testcase_gpt_psk_hrr_binder_selection();
 void testcase_gpt_psk_hrr_binder_flow();
 
 void testcase_gpt_psk_hrr_binder() {
+    // Build and validate the transcript prefix before testing identity mapping.
     testcase_gpt_psk_hrr_binder_transcript();
     testcase_gpt_psk_hrr_binder_selection();
+    // Complete the integrated HRR/PSK binder flow after the focused checks.
     testcase_gpt_psk_hrr_binder_flow();
 }

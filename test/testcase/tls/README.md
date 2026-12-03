@@ -75,6 +75,16 @@ The `testcase_gpt()` dispatcher runs its groups in increasing integration comple
 
 The `negotiation` and `record` dispatchers explicitly order basic vector/record invariants before more integrated cases. Other groups keep related protocol subcases together. Parameterized malformed-vector helpers in `common`, `negotiation`, and `certificate` create fresh sessions for each variant; the CBC timing diagnostics are separate test functions. Test scenarios must initialize their own sessions and fixtures; a preceding case's negotiated state or result must not be a precondition for a later case.
 
+### Scenario documentation, isolation, and file size
+
+- Each independently registered testcase function starts with a concise `Scenario`, `Action`, and `Expected` description. Fixture/build helpers and dispatcher functions are not standalone scenarios.
+- Each scenario creates its own session and mutable fixture state. A testcase must not depend on negotiated state, alerts, counters, keys, tickets, or return values left by an earlier testcase.
+- If a test modifies process-wide singleton state (for example, the advisor's certificate-key store), preserve existing entries and restore the prior state with a scope-bound guard. Prefer RAII so restoration also occurs on early exits.
+- Any worker thread started by a testcase must be joined before that testcase returns. Keep asynchronous state local to the scenario.
+- Keep each source file at or below 100 KB. If it grows beyond that threshold, split it by feature module, TLS version, or a coherent subfeature; update the dispatcher and this ownership table together. Do not change build configuration merely to support source reorganization.
+- Dispatcher comments should explain the progression from basic framing/policy checks to stateful handshake flows and live transport integration. Preserve the established group order unless this document is deliberately revised with the code.
+
+
 ### GPT testcase source ownership
 
 | Source | Testcase responsibility |

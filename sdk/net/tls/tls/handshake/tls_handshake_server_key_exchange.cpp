@@ -33,6 +33,19 @@ constexpr char constexpr_signature[] = "signature";
 constexpr char constexpr_sig_len[] = "signature len";
 constexpr char constexpr_sig[] = "computed signature";
 
+static bool tls12_server_auth_allows_signature(auth_t auth, crypto_kty_t kty) {
+    switch (auth) {
+        case auth_t::rsa:
+            return (kty_rsa == kty) || (kty_rsapss == kty);
+        case auth_t::dss:
+            return kty_dsa == kty;
+        case auth_t::ecdsa:
+            return kty_ec == kty;
+        default:
+            return false;
+    }
+}
+
 tls_handshake_server_key_exchange::tls_handshake_server_key_exchange(tls_session* session) : tls_handshake(tls_handshake_type_t::server_key_exchange, session) {}
 
 tls_handshake_server_key_exchange::~tls_handshake_server_key_exchange() {}
@@ -148,10 +161,69 @@ return_t tls_handshake_server_key_exchange::do_read_body(tls_direction_t dir, co
             t_enum_type<tls_sigscheme_t> etsigalg(sigalg);
             t_enum_type<tls_group_t> etcurve(curve);
 
-            auto pkey = tlsadvisor->get_key(session, KID_TLS_SERVER_CERTIFICATE_PUBLIC);
+            auto& protection_context = protection.get_protection_context();
+            bool signature_allowed = false;
+            if (protection_context.has_signature_algorithms()) {
+                signature_allowed = protection_context.is_signature_algorithm_offered(etsigalg);
+            } else {
+                auto default_scheme = tlsadvisor->get_default_tls12_signature_scheme(protection.get_cipher_suite());
+                signature_allowed = (default_scheme == etsigalg);
+            }
+            if (false == signature_allowed) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+            auto scheme_hint = crypto_advisor::get_instance()->hintof_sigscheme(etsigalg);
+            if (nullptr == scheme_hint) {
+                bool deprecated_scheme = tlsadvisor->is_deprecated_tls12_signature_scheme(etsigalg);
+                session->push_alert(dir, tls_alertlevel_t::fatal, deprecated_scheme ? tls_alertdesc_t::insufficient_security : tls_alertdesc_t::handshake_failure);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+
+            auto suite = tlsadvisor->hintof_cipher_suite(protection.get_cipher_suite());
+            if ((nullptr == suite) || (false == tls12_server_auth_allows_signature(suite->auth, scheme_hint->kty))) {
+                // RFC 5246: the ServerKeyExchange signature algorithm must be
+                // compatible with the authentication algorithm of the cipher suite.
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+
+            // The received signature scheme identifies the certificate key type.
+            // Do not use the generic RSA-first lookup when RSA and RSA-PSS keys
+            // share the same key identifier.
+            // The verification key must come from the peer Certificate received
+            // in this session. Never substitute a process-wide configured identity.
+            auto pkey = tlskey.find(KID_TLS_SERVER_CERTIFICATE_PUBLIC, scheme_hint->kty);
             if (nullptr == pkey) {
                 ret = errorcode_t::invalid_context;
                 __leave2;
+            }
+
+            // RFC 5246 7.4.3: the signature scheme must be compatible with
+            // the actual public key from the peer's end-entity certificate,
+            // including the named curve for curve-specific ECDSA schemes.
+            hint_advisor_t peer_key_hint;
+            crypto_advisor::get_instance()->hintof_pkey(pkey, peer_key_hint);
+            bool deprecated_scheme = tlsadvisor->is_deprecated_tls12_signature_scheme(etsigalg);
+            bool allow_unsupported = deprecated_scheme || (static_cast<uint16>(etsigalg) == session->get_keyvalue().get(session_debug_unsupported_signature_scheme));
+            bool signature_compatible = protection_context.is_signature_algorithm_compatible(etsigalg, peer_key_hint.kty, peer_key_hint.nid, false, allow_unsupported);
+            if (false == signature_compatible) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+            if (tlsadvisor->is_deprecated_tls12_signature_scheme(etsigalg)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::insufficient_security);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
             }
 
             {
@@ -251,20 +323,18 @@ return_t tls_handshake_server_key_exchange::do_write_body(tls_direction_t dir, b
         protection_context.for_each_supported_groups(lambda);
     }
 
-    auto pkey_cert = tlsadvisor->get_key(session, KID_TLS_SERVER_CERTIFICATE_PRIVATE);
-    if (nullptr == pkey_cert) {
-        return errorcode_t::invalid_context;
+    tls_signature_identity_t identity;
+    ret = tlsadvisor->select_tls12_server_signature_identity(session, identity);
+    if (errorcode_t::success != ret) {
+        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+        return errorcode_t::handshake_failure;
     }
+    const EVP_PKEY* pkey_cert = identity.private_key;
+    tls_sigscheme_t sigalg = identity.scheme;
 
-    // RFC 5246 7.4.1.4.1 / RFC 8446 4.2.3:
-    // choose an offered signature scheme compatible with the actual certificate key,
-    // including the EC curve. Matching only the key type can select an ECDSA scheme
-    // for a different curve and make ServerKeyExchange signing fail.
-    hint_advisor_t key_hint;
-    advisor->hintof_pkey(pkey_cert, key_hint);
-    tls_sigscheme_t sigalg = protection_context.select_signature_algorithm(key_hint.kty, key_hint.nid, false);
-    if (tls_sigscheme_t::unknown == sigalg) {
-        return errorcode_t::not_supported;
+    if (nullptr == pkey_cert || tls_sigscheme_t::unknown == sigalg) {
+        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+        return errorcode_t::handshake_failure;
     }
 
     {
@@ -280,7 +350,8 @@ return_t tls_handshake_server_key_exchange::do_write_body(tls_direction_t dir, b
         crypto_sign_builder builder;
         auto sign = builder.set_tls_sign_scheme(sigalg).build();
         if (nullptr == sign) {
-            return errorcode_t::not_supported;
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+            return errorcode_t::handshake_failure;
         }
         ret = sign->sign(pkey_cert, message, sig, sign_flag_format_der);
         sign->release();

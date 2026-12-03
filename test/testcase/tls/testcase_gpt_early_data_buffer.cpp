@@ -17,10 +17,12 @@ void test_tls13_rejected_early_data_ccm_authentication();
 void test_tls13_hrr_rejected_early_data_discard_bounds();
 
 void testcase_gpt_early_data_buffer() {
+    // Pending/in-flight buffering and HRR carry-over state transitions.
     test_tls13_server_defers_inflight_early_data_until_encrypted_extensions();
     test_tls13_client_hello_resets_rejected_early_data_counters();
     test_tls13_hrr_drains_buffered_early_data();
     test_tls13_server_discards_rejected_early_data_records();
+    // Trial-decryption continuation and discard-budget boundaries.
     test_tls13_rejected_early_data_trial_decrypt_success();
     test_tls13_rejected_early_data_trial_decryption_sequence();
     test_tls13_rejected_early_data_ccm_authentication();

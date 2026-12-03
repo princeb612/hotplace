@@ -1,8 +1,8 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
- * @file   testcase_gpt_session_ticket_tls13.cpp
+ * @file   testcase_gpt_session_ticket_tls13_validation.cpp
  * @author GPT
- * @desc   TLS 1.3 NewSessionTicket lifecycle tests.
+ * @desc   TLS 1.3 NewSessionTicket lifetime, wire validation, and PSK-mode eligibility.
  */
 
 #include <algorithm>

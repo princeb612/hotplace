@@ -81,37 +81,37 @@ bool crypto_advisor::is_kindof(const EVP_PKEY* pkey, signature_t sig) const {
     return test;
 }
 
-uint16 crypto_advisor::unitsizeof_ecdsa(hash_algorithm_t alg) const {
+uint16 crypto_advisor::unitsizeof_ecdsa(const EVP_PKEY* pkey) const {
     uint16 ret_value = 0;
-    switch (alg) {
-        case hash_algorithm_t::sha1:
-            ret_value = 20;
-            break;
-        case hash_algorithm_t::sha2_224:
-            ret_value = 28;
-            break;
-        case hash_algorithm_t::sha2_256:
-            ret_value = 32;
-            break;
-        case hash_algorithm_t::sha2_384:
-            ret_value = 48;
-            break;
-        case hash_algorithm_t::sha2_512:
-            ret_value = 66;
-            break;
-        case hash_algorithm_t::sha2_512_224:
-            ret_value = 28;
-            break;
-        case hash_algorithm_t::sha2_512_256:
-            ret_value = 32;
-            break;
-        default:
-            break;
+    if (nullptr == pkey) {
+        return ret_value;
+    }
+
+    EC_KEY* ec_key = (EC_KEY*)EVP_PKEY_get0_EC_KEY((EVP_PKEY*)pkey);
+    if (nullptr == ec_key) {
+        return ret_value;
+    }
+
+    const EC_GROUP* group = EC_KEY_get0_group(ec_key);
+    if (nullptr == group) {
+        return ret_value;
+    }
+
+    BN_ptr order(BN_new());
+    if (nullptr == order.get()) {
+        return ret_value;
+    }
+
+    if (1 == EC_GROUP_get_order(group, order.get(), nullptr)) {
+        int unitsize = BN_num_bytes(order.get());
+        if (0 < unitsize) {
+            ret_value = t_narrow_cast(unitsize);
+        }
     }
     return ret_value;
 }
 
-uint16 crypto_advisor::sizeof_ecdsa(hash_algorithm_t alg) const { return unitsizeof_ecdsa(alg) << 1; }
+uint16 crypto_advisor::sizeof_ecdsa(const EVP_PKEY* pkey) const { return unitsizeof_ecdsa(pkey) << 1; }
 
 uint16 crypto_advisor::sizeof_signature(signature_t sig) const {
     uint16 ret_value = 0;
