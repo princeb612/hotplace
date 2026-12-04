@@ -502,6 +502,8 @@ static void test_tls13_server_finished_failure_retires_network_session_loopback_
 }
 
 void testcase_gpt_loopback_tcp_finished() {
+    // Verify server-side Finished failure and network-session retirement.
     test_tls13_server_finished_failure_retires_network_session_loopback_tcp();
+    // Then verify client-side fatal-alert flush to the peer over the live socket.
     test_tls13_client_finished_failure_sends_protected_alert_loopback_tcp();
 }

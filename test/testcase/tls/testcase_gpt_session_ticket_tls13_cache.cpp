@@ -13,9 +13,9 @@
 #include "testcase_gpt_common.hpp"
 
 static void test_tls13_multiple_new_session_tickets_are_cached_independently() {
-    // Scenario under test: TLS 1.3 client caches multiple NewSessionTicket messages independently.
-    // Action: receive the first NewSessionTicket.
-    // Expected: consume the first complete NewSessionTicket.
+    // Scenario under test: a TLS 1.3 client retains multiple NewSessionTicket identities independently on one connection.
+    // Action: receive two tickets with different nonces, identities, lifetimes, age_add values, SNI, and ALPN context.
+    // Expected: retain both independently derived PSKs and all per-ticket metadata without overwriting the earlier ticket.
     _test_case.begin("TLS 1.3 client caches multiple NewSessionTicket messages independently");
 
     tls_session session;
@@ -101,9 +101,9 @@ static void test_tls13_multiple_new_session_tickets_are_cached_independently() {
 }
 
 static void test_tls13_new_session_ticket_nonce_uniqueness() {
-    // Scenario under test: TLS 1.3 NewSessionTicket nonce uniqueness per connection.
-    // Action: serialize another NewSessionTicket on the same connection.
-    // Expected: emit a complete ticket nonce field.
+    // Scenario under test: TLS 1.3 NewSessionTicket nonces are unique within a connection and across connections of one server process.
+    // Action: issue multiple tickets on one connection and generate a nonce for a separate connection.
+    // Expected: emit complete nonces and never reuse a nonce within or across the tested connections.
     _test_case.begin("TLS 1.3 NewSessionTicket nonce uniqueness per connection");
 
     tls_session session;

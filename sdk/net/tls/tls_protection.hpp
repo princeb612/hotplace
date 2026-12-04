@@ -3,6 +3,9 @@
  * @file   tls_protection.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          Negotiated TLS/DTLS protection state and the cryptographic operations used
+ *          for record protection, transcript hashing, key derivation, and QUIC/DTLS
+ *          header protection.
  *
  * Revision History
  * Date         Name                Description
@@ -38,14 +41,26 @@ namespace net {
 #define KID_TLS_CLIENT_CERTIFICATE_PRIVATE "CC.priv"
 #define KID_TLS_SERVER_CERTIFICATE_PRIVATE "SC.priv"
 
-// Controls whether AEAD decryption failures are reported as TLS alerts.
+/**
+ * @brief Controls whether an AEAD decryption failure queues a TLS alert.
+ * @details `report` preserves the normal alert-reporting behavior; `suppress` lets
+ *          callers handle the failure without adding an alert to the session queue.
+ */
 enum class decrypt_alert_policy_t {
     report,
     suppress,
 };
 
+/**
+ * @brief Collected peer capabilities and the result of TLS parameter negotiation.
+ * @details The context tracks ClientHello cipher suites, versions, groups, key shares,
+ *          signature algorithms, and EC point formats. It also records the exact
+ *          ClientHello extension-type offer, including the distinction between an
+ *          observed empty extension block and an offer that has not been observed.
+ */
 class HOTPLACE_NET_API protection_context {
    public:
+    /** Construct an empty negotiation context. */
     protection_context();
 
     protection_context(const protection_context& other) = default;
@@ -54,15 +69,27 @@ class HOTPLACE_NET_API protection_context {
     protection_context& operator=(const protection_context& other) = default;
     protection_context& operator=(protection_context&& other) = default;
 
+    /** Select a mutually supported cipher suite and protocol version for a session. */
     return_t negotiate(tls_session* session, uint16& cs, tls_version_t& tlsver);
     return_t negotiate(tls_session* session, tls_version_t minspec, tls_version_t maxspec, uint16& cs, tls_version_t& tlsver);
 
+    /** Add a peer/local capability to the corresponding negotiation collection. */
     protection_context& add_cipher_suite(uint16 cs);
     protection_context& add_signature_algorithm(tls_sigscheme_t sa);
     protection_context& add_supported_group(tls_group_t sg);
     protection_context& add_supported_version(tls_version_t sv);
     protection_context& add_ec_point_format(uint8 epf);
     protection_context& add_keyshare_group(tls_group_t group);
+    /** Start recording the extension types in a new ClientHello offer. */
+    void begin_client_hello_extension_offer();
+    /** Clear the recorded ClientHello extension offer and its observed marker. */
+    void clear_client_hello_extension_offer();
+    /** Record one 16-bit extension type from the current ClientHello offer. */
+    protection_context& add_client_hello_extension_type(uint16 type);
+    /** Test whether the specified extension type was present in the current offer. */
+    bool is_client_hello_extension_type_offered(uint16 type) const;
+    /** True when a ClientHello offer was observed, even if its extension list was empty. */
+    bool has_client_hello_extension_offer() const;
 
     void clear_cipher_suites();
     void clear_signature_algorithms();
@@ -75,7 +102,10 @@ class HOTPLACE_NET_API protection_context {
     void clear_keyshare_groups();
 
     /**
-     * @brief   for each
+     * @brief Enumerate the collected capability values.
+     * @details The callback receives each value and a pointer to a stop flag; setting
+     *          that flag to true ends the enumeration.
+     * @remarks for each
      * @remarks
      *          auto lambda = [&](uint16 sigscheme, bool* brk) -> void {
      *              // ...
@@ -90,7 +120,9 @@ class HOTPLACE_NET_API protection_context {
     void for_each_keyshare_groups(std::function<void(tls_group_t, bool*)> fn) const;
     bool select_keyshare(tls_group_t group);
     /**
-     * @remarks negotiation
+     * @brief Select the negotiated values from another capability context.
+     * @details Applies the requested protocol-version range and session-specific
+     *          constraints while retaining the current ClientHello extension-offer record.
      */
     return_t select_from(const protection_context& other, tls_session* session, tls_version_t minspec = tls_version_t::tls1_2,
                          tls_version_t maxspec = tls_version_t::tls1_3);
@@ -120,6 +152,8 @@ class HOTPLACE_NET_API protection_context {
     std::list<uint16> _cipher_suites;                                      // tls_handshake_client_hello
     std::list<tls_sigscheme_t> _signature_algorithms;                      // ClientHello signature_algorithms offer
     bool _signature_algorithms_offered;                                    // presence of the current ClientHello extension
+    std::set<uint16> _client_hello_extension_types;                        // exact extension types in the current ClientHello
+    bool _client_hello_extension_offer_observed;                           // distinguishes an empty offer from no parsed/generated ClientHello
     std::list<tls_sigscheme_t> _certificate_request_signature_algorithms;  // CertificateRequest signature_algorithms offer
     std::list<tls_group_t> _supported_groups;                              // tls_extension_supported_groups
     std::list<tls_version_t> _supported_versions;                          // tls_extension_client_supported_versions
@@ -129,13 +163,18 @@ class HOTPLACE_NET_API protection_context {
     uint16 _cipher_suite;
 };
 
+/**
+ * @brief TLS record protection and handshake key-schedule state for one session.
+ * @details Owns the negotiated version and cipher suite, traffic/key material, key
+ *          exchange state, and transcript hash. It provides TLS record encryption and
+ *          decryption, TLS 1.2 key-block and TLS 1.3 secret calculations, PSK binder and
+ *          Finished verification helpers, and DTLS/QUIC header-protection operations.
+ */
 class HOTPLACE_NET_API tls_protection {
     friend class tls_session;
 
    public:
-    /**
-     * @brief    TLS protection
-     */
+    /** Construct protection state with no negotiated session parameters. */
     tls_protection();
     ~tls_protection();
 
@@ -143,12 +182,13 @@ class HOTPLACE_NET_API tls_protection {
     // basic
     ///////////////////////////////////////////////////////////////////////////
 
+    /** Get or set the current handshake flow (1-RTT, 0-RTT, HRR, or renegotiation). */
     tls_flow_t get_flow();
     void set_flow(tls_flow_t flow);
 
     /**
-     * @brief   cipher suite
-     * @remarks after server_hello
+     * @brief Get the negotiated cipher suite.
+     * @remarks The no-argument form is meaningful after ServerHello selection.
      */
     uint16 get_cipher_suite();
     uint16 get_cipher_suite(tls_session* session, tls_direction_t dir);
@@ -169,13 +209,14 @@ class HOTPLACE_NET_API tls_protection {
     void use_pre_master_secret(bool use);
     bool use_pre_master_secret();
 
+    /** Access the secret collection used by the active key schedule and record layer. */
     t_binaries<tls_secret_t>& get_secrets();
-    // Derive the next directional TLS 1.3 application traffic secret, key, and IV without activating them.
+    /** Derive the next generation's directional TLS 1.3 application traffic material without activating it. */
     return_t derive_next_application_traffic_material(tls_session* session, tls_direction_t dir, binary_t& traffic_secret, binary_t& key, binary_t& iv);
-    // Atomically replace one TLS 1.3 direction's application traffic material and reset its record epoch.
+    /** Activate the next generation for one direction and reset that direction's record epoch. */
     return_t activate_next_application_traffic_material(tls_session* session, tls_direction_t dir);
     return_t activate_application_traffic_material(tls_session* session, tls_direction_t dir, const binary_t& traffic_secret, const binary_t& key, const binary_t& iv);
-    // Serialize complete record transitions and AEAD access to one wire direction's active key slots.
+    /** Return the lock protecting record transitions and AEAD access for one wire direction. */
     critical_section& get_record_protection_lock(tls_direction_t dir);
 
     size_t get_header_size();
@@ -186,7 +227,11 @@ class HOTPLACE_NET_API tls_protection {
     // hash
     ///////////////////////////////////////////////////////////////////////////
     /**
-     * @brief   transcript hash
+     * @brief Access or update the handshake transcript hash.
+     * @details TLS 1.3 transcript processing includes the protocol-defined synthetic
+     *          message_hash handling for HelloRetryRequest; DTLS-specific fields are
+     *          excluded from the transcript input where required.
+     *
      * @sample
      *          auto hash = get_transcript_hash;
      *          if (hash) { // after server_hello
@@ -204,9 +249,7 @@ class HOTPLACE_NET_API tls_protection {
     return_t update_transcript_hash(tls_session* session, const byte_t* stream, size_t size);
     return_t calc_transcript_hash(tls_session* session, const byte_t* stream, size_t size, binary_t& digest);
     return_t reset_transcript_hash(tls_session* session);
-    /**
-     * calc partial context hash
-     */
+    /** Calculate a digest over the supplied handshake context using the selected hash. */
     return_t calc_context_hash(tls_session* session, hash_algorithm_t alg, const byte_t* stream, size_t size, binary_t& digest);
 
     /**
@@ -231,10 +274,10 @@ class HOTPLACE_NET_API tls_protection {
      *
      * uint16(epoch) || uint48(seq_num) || uint8(type) || uint16(version) || uint16(cipertext_wo_tag.size)
      */
-    // decrypt_aead TLS 1.2 AAD
+    /** Build the TLS 1.2 additional-authenticated-data value from a record header. */
     return_t build_tls1_2_aad_from_record(tls_session* session, tls_direction_t dir, binary_t& aad, const binary_t& record_header, uint64 record_no,
                                           uint8 size_nonce_explicit);
-    // tls_record::do_write_header
+    /** Build record AAD for TLS/DTLS using the supplied sequence and epoch values. */
     return_t write_aad(tls_session* session, tls_direction_t dir, binary_t& aad, tls_content_type_t content_type, tls_version_t version, uint64 recno, uint16 epoch,
                        uint64 dtlsseq, uint16 bodysize);
 
@@ -270,7 +313,7 @@ class HOTPLACE_NET_API tls_protection {
     return_t get_aead_key(tls_session* session, tls_direction_t dir, protection_space_t space, tls_secret_t& key, tls_secret_t& iv);
     return_t get_cbc_hmac_key(tls_session* session, tls_direction_t dir, tls_secret_t& key, tls_secret_t& mackey);
     /**
-     * @brief encrypt
+     * @brief Encrypt plaintext for the selected wire direction and protection space.
      * @param tls_session* session [in]
      * @param tls_direction_t dir [in]
      * @param const binary_t& plaintext [in]
@@ -284,14 +327,16 @@ class HOTPLACE_NET_API tls_protection {
     return_t encrypt(tls_session* session, tls_direction_t dir, const binary_t& plaintext, binary_t& ciphertext, const binary_t& additional, binary_t& tag,
                      protection_space_t space = protection_space_t::tls);
 
-    // stream include a tag
+    /** Decrypt a record fragment whose input includes the authentication tag. */
     return_t decrypt(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t pos, binary_t& plaintext,
                      protection_space_t space = protection_space_t::tls);
     return_t decrypt(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t pos, binary_t& plaintext, binary_t& aad,
                      protection_space_t space = protection_space_t::tls);
 
     /**
-     * @brief   TLS 1.3 decrypt
+     * @brief Decrypt a TLS 1.3 protected record.
+     * @details The direction identifies the sender of the protected record, not the
+     *          local endpoint. The input includes the AEAD tag.
      * @remarks
      *          application_data
      *          |   dir       | desc                    | client  | server  | key/iv        |
@@ -306,12 +351,11 @@ class HOTPLACE_NET_API tls_protection {
     return_t decrypt_aead(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t pos, binary_t& plaintext,
                           protection_space_t space = protection_space_t::tls, decrypt_alert_policy_t alert_policy = decrypt_alert_policy_t::report);
     /**
-     * @brief   decrypt
-     * @remarks stream do not include a tag
+     * @brief Decrypt an AEAD ciphertext whose tag and AAD are supplied separately.
      */
     return_t decrypt_aead(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t pos, binary_t& plaintext, const binary_t& aad,
                           const binary_t& tag, protection_space_t space = protection_space_t::tls, decrypt_alert_policy_t alert_policy = decrypt_alert_policy_t::report);
-    // stream do not include a tag
+    /** Decrypt a non-AEAD/TLS 1.2 fragment with separately supplied AAD and tag. */
     return_t decrypt(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t pos, binary_t& plaintext, const binary_t& aad,
                      const binary_t& tag, protection_space_t space = protection_space_t::tls);
 
@@ -319,9 +363,9 @@ class HOTPLACE_NET_API tls_protection {
     // calc
     ///////////////////////////////////////////////////////////////////////////
     /**
-     * @brief   calc
-     * @param   tls_session* session [in]
-     * @param   tls_handshake_type_t type [in]
+     * @brief Calculate or verify handshake-dependent key material.
+     * @param session Session whose negotiated state and secrets are used.
+     * @param type Handshake message that determines the key-schedule transition.
      */
     return_t calc(tls_session* session, tls_handshake_type_t type, tls_direction_t dir);
     return_t calc_keyblock(hash_algorithm_t hmac_alg, const binary_t& master_secret, const binary_t& client_hello_random, const binary_t& server_hello_random, uint16 cs);
@@ -335,7 +379,7 @@ class HOTPLACE_NET_API tls_protection {
                            tls_secret_t secret_override = tls_secret_t::unknown);
 
     ///////////////////////////////////////////////////////////////////////////
-    // mask for DTLS 1.3/QUIC header protection (aes-128-ecb)
+    // DTLS 1.3 and QUIC packet-number/header protection mask generation.
     ///////////////////////////////////////////////////////////////////////////
     return_t get_protection_mask_key(tls_session* session, tls_direction_t dir, protection_space_t space, tls_secret_t& secret);
     return_t protection_mask(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, binary_t& mask, size_t masklen,

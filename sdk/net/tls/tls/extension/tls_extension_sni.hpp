@@ -18,7 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   server_name (SNI, server name indicator, 0x0000)
+ * @brief Server Name Indication extension for the host_name name type.
+ *
+ * Stores the hostname bytes from the ServerNameList. A client offer carries
+ * the name; the TLS 1.3 server acknowledgment in EncryptedExtensions is
+ * represented by an empty extension body and is accepted by this parser.
  */
 class HOTPLACE_NET_API tls_extension_sni : public tls_extension {
    public:

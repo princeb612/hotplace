@@ -73,7 +73,8 @@ class test_network_server_socket : public trial_tls_server_socket {
     test_network_server_retirement_state* _state;
 };
 
-static return_t test_network_server_retirement_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* user_context) {
+[[maybe_unused]] static return_t test_network_server_retirement_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control,
+                                                                         void* user_context) {
     auto state = static_cast<test_network_server_retirement_state*>(user_context);
     if ((nullptr == state) || (nullptr == data_array) || (0 == data_count)) {
         return errorcode_t::invalid_parameter;

@@ -18,7 +18,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   psk_key_exchange_modes (0x002d)
+ * @brief RFC 5746 secure-renegotiation binding extension.
+ *
+ * Encodes or verifies the concatenated Finished verify_data values appropriate
+ * to the client or server side of renegotiation. Outside renegotiation, the
+ * initial-handshake form must be empty; inconsistent bindings raise a fatal
+ * illegal_parameter alert.
  */
 class HOTPLACE_NET_API tls_extension_renegotiation_info : public tls_extension {
    public:

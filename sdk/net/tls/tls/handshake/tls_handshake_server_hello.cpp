@@ -1164,6 +1164,30 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
                 __leave2_trace(ret);
             }
 
+            // RFC 5246 §7.4.1.4: a TLS 1.2 ServerHello may only contain
+            // extension types offered in the corresponding ClientHello. The
+            // RFC 5746 SCSV exception is already represented in the retained
+            // offer set as an allowed renegotiation_info response.
+            if ((session_type_t::tls == session->get_type()) && (tls1_2 == static_cast<tls_version_t>(version)) &&
+                (nullptr == get_extensions().get(tls_extension_type_t::supported_versions))) {
+                auto& client_hello_offer = protection.get_protection_context();
+                if (client_hello_offer.has_client_hello_extension_offer()) {
+                    bool unoffered_extension = false;
+                    get_extensions().for_each([&](tls_extension* extension) -> return_t {
+                        if (extension && (false == client_hello_offer.is_client_hello_extension_type_offered(static_cast<uint16>(extension->get_type())))) {
+                            unoffered_extension = true;
+                        }
+                        return errorcode_t::success;
+                    });
+                    if (unoffered_extension) {
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unsupported_extension);
+                        session->reset_session_status();
+                        ret = errorcode_t::handshake_failure;
+                        __leave2_trace(ret);
+                    }
+                }
+            }
+
             // RFC 8449: TLS 1.3 carries record_size_limit in EncryptedExtensions, not ServerHello.
             if (get_extensions().get(tls_extension_type_t::record_size_limit) && get_extensions().get(tls_extension_type_t::supported_versions) &&
                 session->get_tls_protection().is_kindof_tls1_3()) {
@@ -1387,6 +1411,40 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
         ret = get_extensions().write(dir, extensions);
         if (errorcode_t::success != ret) {
             __leave2;
+        }
+
+        // RFC 5246 §7.4.1.4: validate the actual serialized TLS 1.2
+        // ServerHello extension set after all automatic response additions.
+        // Inspect the local extension buffer before any ServerHello bytes are
+        // appended to the caller's output; configured extensions suppressed
+        // by the extension writer are therefore not treated as responses.
+        if ((session_type_t::tls == session->get_type()) && hint && (tls1_2 == hint->spec)) {
+            auto& client_hello_offer = protection.get_protection_context();
+            if (client_hello_offer.has_client_hello_extension_offer()) {
+                size_t extension_pos = 0;
+                bool unoffered_extension = false;
+                while (extension_pos < extensions.size()) {
+                    if (extensions.size() - extension_pos < 2 * sizeof(uint16)) {
+                        ret = errorcode_t::bad_format;
+                        __leave2;
+                    }
+                    uint16 extension_type = t_binary_to_integer<uint16>(extensions.data() + extension_pos, sizeof(uint16));
+                    uint16 extension_length = t_binary_to_integer<uint16>(extensions.data() + extension_pos + sizeof(uint16), sizeof(uint16));
+                    extension_pos += 2 * sizeof(uint16);
+                    if (extension_length > extensions.size() - extension_pos) {
+                        ret = errorcode_t::bad_format;
+                        __leave2;
+                    }
+                    if (false == client_hello_offer.is_client_hello_extension_type_offered(extension_type)) {
+                        unoffered_extension = true;
+                    }
+                    extension_pos += extension_length;
+                }
+                if (unoffered_extension) {
+                    ret = errorcode_t::bad_request;
+                    __leave2;
+                }
+            }
         }
 
         // A resumed TLS 1.2 session retains the ALPN protocol negotiated by

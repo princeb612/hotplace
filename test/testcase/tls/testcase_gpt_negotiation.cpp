@@ -14,9 +14,12 @@ void testcase_gpt_negotiation_versions_after_selection();
 void testcase_gpt_negotiation_status();
 
 void testcase_gpt_negotiation() {
+    // Validate the standalone ClientHello vectors and supported_versions offer.
     testcase_gpt_negotiation_vectors();
     testcase_gpt_negotiation_versions_before_selection();
+    // Exercise the selected values and their post-selection constraints.
     testcase_gpt_negotiation_selection();
     testcase_gpt_negotiation_versions_after_selection();
+    // Finish with handshake callback and status-wait integration.
     testcase_gpt_negotiation_status();
 }

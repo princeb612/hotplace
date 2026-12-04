@@ -18,7 +18,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   supported_groups (0x000a)
+ * @brief SupportedGroups (formerly Supported Elliptic Curves) extension.
+ *
+ * Retains the peer's complete 16-bit NamedGroup offer, including values not
+ * supported locally, and publishes it to the protection context. Local
+ * capability filtering is applied when constructing a serialized offer or
+ * selecting a group for key exchange.
  */
 class HOTPLACE_NET_API tls_extension_supported_groups : public tls_extension {
    public:

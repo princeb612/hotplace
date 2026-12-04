@@ -14,6 +14,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Fallback handler for handshake types without a dedicated class.
+ *
+ * Retains the received handshake type and provides the generic message path.
+ * The implementation has explicit HelloRequest handling for TLS 1.2 secure
+ * renegotiation; other unknown message bodies are not interpreted by this
+ * class and its generic writer emits an empty body.
+ */
 class HOTPLACE_NET_API tls_handshake_unknown : public tls_handshake {
    public:
     tls_handshake_unknown(tls_handshake_type_t type, tls_session* session);

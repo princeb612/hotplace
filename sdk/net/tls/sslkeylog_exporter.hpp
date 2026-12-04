@@ -3,6 +3,8 @@
  * @file   sslkeylog_exporter.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          Exports selected TLS session secrets in the NSS SSLKEYLOGFILE line format.
+ *          The application supplies a callback that receives each formatted key-log line.
  *
  * Revision History
  * Date         Name                Description
@@ -21,6 +23,11 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief   Process-wide exporter for TLS session secrets.
+ * @details The exporter does not own a log file. It formats supported secrets with the
+ *          session's ClientHello random and forwards each line to the registered callback.
+ *          Supported entries are TLS 1.2 CLIENT_RANDOM and the selected TLS 1.3
+ *          handshake, application-traffic, and exporter secrets.
  * @sample
  *          auto sslkeylog = sslkeylog_exporter::get_instance();
  *          auto lambda = [&](const char* line) -> void { _logger->writeln(line); };
@@ -30,11 +37,19 @@ class HOTPLACE_NET_API sslkeylog_exporter {
     friend class tls_protection;
 
    public:
+    /** @return The process-wide exporter instance. */
     static sslkeylog_exporter* get_instance();
 
+    /**
+     * @brief Register the callback used for formatted key-log lines.
+     * @param func Callback receiving one complete, null-terminated line.
+     * @return This exporter, allowing call chaining.
+     */
     sslkeylog_exporter& set(std::function<void(const char*)> func);
     /**
-     * SSL_CTX_set_keylog_callback
+     * @brief Forward a key-log line to the registered callback.
+     * @details Does nothing when the callback or line is null.
+     * @see SSL_CTX_set_keylog_callback
      */
     void log(const char* line);
 
@@ -42,7 +57,9 @@ class HOTPLACE_NET_API sslkeylog_exporter {
     sslkeylog_exporter();
 
     /**
-     * tls_protection key calcuration
+     * @brief Export one supported secret from a TLS session.
+     * @details Internal entry point used by tls_protection when a supported secret
+     *          becomes available. The ClientHello random is used as the key-log index.
      */
     return_t log(tls_session* session, tls_secret_t secret);
 

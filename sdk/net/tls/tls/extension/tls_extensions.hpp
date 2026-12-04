@@ -15,6 +15,15 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Ordered, distinct-type collection and codec for handshake extensions.
+ *
+ * Reads an extension block through tls_extension_builder, rejects duplicate
+ * types, and applies block-level ordering and context rules such as the
+ * ClientHello PSK-last requirement. Writing also filters ineligible PSK and
+ * early_data extensions while coordinating their provisional session state.
+ * The collection owns its entries through the TLS container.
+ */
 class HOTPLACE_NET_API tls_extensions {
    public:
     tls_extensions();

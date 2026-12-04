@@ -15,6 +15,12 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief TLS 1.3 EncryptedExtensions handshake message.
+ *
+ * Carries the server's negotiated extension responses after ServerHello.
+ * Processing validates the bounded extension vector, handles the server's
+ * early-data acceptance or rejection decision, updates the transcript and
+ * handshake status, and retires provisional 0-RTT state on failure.
  * @example
  *          tls_record_application_data record(session);
  *          auto handshake = new tls_handshake_encrypted_extensions(session);

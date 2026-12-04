@@ -11,8 +11,6 @@
 
 #include "testcase_gpt_common.hpp"
 
-void test_tls13_hrr_transcript_hash_switch();
-
 using tls_session_keyvalue_hook_t = t_key_value<uint16, uint16>;
 
 static void trace_tls_session_keyvalue_hook(const tls_session_keyvalue_hook_t::hook_event_t& event, void* parameter) {
@@ -1006,9 +1004,11 @@ static void test_tls13_hrr_rejects_invalid_early_data_acceptance(const char* fun
 }
 
 void test_tls13_clienthello2_psk_binder_hrr_roundtrip() {
-    // Scenario under test: TLS 1.3 ClientHello1-HRR-ClientHello2 PSK binder integration.
-    // Action: initialize a provisional SHA-256 transcript hash.
-    // Expected: replace the provisional SHA-256 transcript hash with SHA-384.
+    // Scenario under test: TLS 1.3 ClientHello1-HRR-ClientHello2 PSK binder and resumption integration.
+    // Action: serialize ClientHello1, process a real HRR, create a rebound ClientHello2, and exercise PSK selection/decline,
+    //         identity and mode continuity, early-data rejection, a second-HRR rejection, and Finished completion.
+    // Expected: validate the binder against the HRR transcript, preserve only permitted retry state, complete the selected-PSK
+    //           handshake, and reject malformed retry/selection inputs with the required fatal alerts and cleanup.
     _test_case.begin("TLS 1.3 ClientHello1-HRR-ClientHello2 PSK binder integration");
 
     constexpr uint32 ticket_age_add = 0x10203040;
@@ -1020,7 +1020,8 @@ void test_tls13_clienthello2_psk_binder_hrr_roundtrip() {
 
     return_t ret = errorcode_t::success;
 
-    test_tls13_hrr_transcript_hash_switch();
+    // The transcript-hash switch is a separate focused testcase in the dispatcher.
+    // Keep this integration testcase independent instead of starting another testcase here.
 
     auto configure_resumption = [&](tls_session& session) {
         session.set_type(session_type_t::tls);

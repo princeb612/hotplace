@@ -23,6 +23,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Event-driven client transport with producer and consumer paths.
+ *
+ * Adapts stream and datagram sockets to the platform multiplexer, queues
+ * received socket buffers, and wakes synchronous read/consume callers through
+ * a semaphore. Derived clients supply transport security, handshake, shutdown,
+ * and disconnect behavior through the do_* hooks.
+ */
 class HOTPLACE_NET_API client_socket_prosumer : public client_socket {
    public:
     virtual ~client_socket_prosumer();

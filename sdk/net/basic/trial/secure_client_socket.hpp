@@ -21,10 +21,6 @@
 namespace hotplace {
 namespace net {
 
-/**
- * @brief   client
- * @sample
- */
 struct tls_session_releaser {
     void operator()(tls_session* session) const {
         if (nullptr != session) {
@@ -35,6 +31,14 @@ struct tls_session_releaser {
 
 using tls_session_ptr = std::unique_ptr<tls_session, tls_session_releaser>;
 
+/**
+ * @brief Client-side secure transport base used by the trial TLS sockets.
+ *
+ * Owns a TLS session and secure_prosumer, drives the client handshake through
+ * tls_composer, and routes received transport bytes into TLS record processing.
+ * Derived socket types provide the actual wire send operation and transport
+ * kind; the session-taking constructor adopts a fresh session.
+ */
 class HOTPLACE_NET_API secure_client_socket : public client_socket_prosumer {
    public:
     virtual ~secure_client_socket();

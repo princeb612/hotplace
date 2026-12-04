@@ -3,6 +3,9 @@
  * @file   tls_record_builder.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          Fluent factory for selecting and constructing the concrete TLS/DTLS record
+ *          class from a session, content type, direction, and protection/encapsulation
+ *          options.
  *
  */
 
@@ -15,6 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief Select and construct the concrete record implementation for a wire content type.
+ * @details The selected class depends on the session protocol/version. With `construct`
+ *          enabled, TLS 1.3 handshake and alert content is wrapped in application_data
+ *          when the selected direction is protected (or `set_protected(true)` forces
+ *          that choice). DTLS 1.3 unified-header records are selected from their header bits.
  * @example
  *          // read
  *          size_t pos = 0;
@@ -30,12 +38,15 @@ namespace net {
  */
 class HOTPLACE_NET_API tls_record_builder {
    public:
+    /** Create a builder with no session, content type, or construction options selected. */
     tls_record_builder();
 
+    /** Select the session used to create the record. */
     tls_record_builder& set(tls_session* session);
+    /** Select the outer record content type. */
     tls_record_builder& set(tls_content_type_t type);
     /**
-     * @brief   set direction (C->S, S->C)
+     * @brief Select the wire direction used to inspect directional protection state.
      * @remarks get directional record-protection state from session
      *          TLS 1.2 activates it at ChangeCipherSpec. TLS 1.3 ignores compatibility CCS:
      *          early data activates the client direction after ClientHello; handshake protection activates after ServerHello.
@@ -51,7 +62,9 @@ class HOTPLACE_NET_API tls_record_builder {
      */
     tls_record_builder& set(tls_direction_t dir);
     /**
-     * @brief   construct TLS record
+     * @brief Enable or disable construction/encapsulation behavior.
+     * @details When enabled, protected TLS 1.3 handshake and alert content is built as
+     *          an application_data record containing the inner content.
      * @remarks
      *          | spec    | activation point                   | record                          | handshake                  |
      *          | TLS 1.3 | after ClientHello (early_data)     | new tls_record_application_data | client early traffic       |
@@ -72,8 +85,11 @@ class HOTPLACE_NET_API tls_record_builder {
      *          }
      */
     tls_record_builder& construct(bool flag = true);
-    /*
-     * @brief   set state to [change cipher spec]
+    /**
+     * @brief Force protected TLS 1.3 encapsulation when selecting a record wrapper.
+     * @details This option affects record construction only; it does not activate or
+     *          change the session's cryptographic protection state. Setting it to false
+     *          does not disable protection already active in the selected session direction.
      * @example
      *          builder  //
      *              .set(dir)
@@ -88,7 +104,9 @@ class HOTPLACE_NET_API tls_record_builder {
      */
     tls_record_builder& set_protected(bool protect);
     /**
-     * @brief   add record into tls_records
+     * @brief Build a record and append it to a `tls_records` collection.
+     * @details If `func` is supplied, it initializes the newly created record before it
+     *          is appended. A failed initializer causes the temporary record to be released.
      * @param   tls_records* records [in]
      * @param   tls_content_type_t type [in]
      * @param   tls_session* session [in]
@@ -110,13 +128,20 @@ class HOTPLACE_NET_API tls_record_builder {
      */
     tls_record_builder& add(tls_records* records, tls_content_type_t type, tls_session* session, std::function<return_t(tls_record*)> func = nullptr);
 
+    /** Build the selected concrete record; the caller owns the returned reference. */
     tls_record* build();
+    /** Build a record for the supplied type/session and optionally initialize it with `func`. */
     tls_record* build(tls_content_type_t type, tls_session* session, std::function<return_t(tls_record*)> func = nullptr);
 
+    /** Return the currently selected session (borrowed pointer). */
     tls_session* get_session() const;
+    /** Return the currently selected content type. */
     tls_content_type_t get_type() const;
+    /** Return the currently selected wire direction. */
     tls_direction_t get_direction() const;
+    /** True when TLS 1.3 inner-content encapsulation is requested. */
     bool is_construct() const;
+    /** Return the explicit protection override used during record selection. */
     bool is_protected() const;
 
    private:

@@ -18,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   pre_shared_key (0x0029)
+ * @brief Common base for the client and server pre_shared_key forms.
+ *
+ * The builder selects a role-specific codec because ClientHello carries PSK
+ * identities and binders while ServerHello carries only selected_identity.
  */
 class HOTPLACE_NET_API tls_extension_psk : public tls_extension {
    protected:
@@ -26,6 +29,14 @@ class HOTPLACE_NET_API tls_extension_psk : public tls_extension {
     virtual ~tls_extension_psk();
 };
 
+/**
+ * @brief ClientHello PSK identities, obfuscated ages, and binder vector.
+ *
+ * Exposes the binder-list offset used by the ClientHello transcript/binder
+ * calculation, plus the offered identities and associated PSK material.
+ * It also tracks expired ticket identities and can suppress the PSK extension
+ * after a retry path has made the configured offer ineligible.
+ */
 class HOTPLACE_NET_API tls_extension_client_psk : public tls_extension_psk {
    public:
     tls_extension_client_psk(tls_handshake* handshake);
@@ -58,6 +69,14 @@ class HOTPLACE_NET_API tls_extension_client_psk : public tls_extension_psk {
     bool _suppressed;
 };
 
+/**
+ * @brief ServerHello PSK selection containing selected_identity.
+ *
+ * Reads or writes the two-byte index into the client's offered PSK identity
+ * vector. The extension codec validates its message direction; the enclosing
+ * handshake negotiation is responsible for checking the index against the
+ * offered identity count.
+ */
 class HOTPLACE_NET_API tls_extension_server_psk : public tls_extension_psk {
    public:
     tls_extension_server_psk(tls_handshake* handshake);

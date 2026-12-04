@@ -10,8 +10,6 @@
 void test_tls12_new_session_ticket_wire_format();
 void test_tls12_new_session_ticket_requires_client_finished();
 void test_tls12_server_ticket_confirmation_store();
-void test_tls12_extended_master_secret_extension_wire_validation();
-void test_tls12_client_key_exchange_postprocess_failure();
 void test_tls12_session_ticket_extension_wire_behavior();
 void test_tls12_session_ticket_handshake_negotiation();
 void test_tls12_client_does_not_offer_non_ems_ticket();
@@ -22,13 +20,14 @@ void test_tls12_client_rejects_server_ems_mismatch();
 void test_tls12_session_id_length_bounds();
 
 void testcase_gpt_session_ticket_negotiation() {
+    // Start with NewSessionTicket wire shape, Finished prerequisites, and ticket-store confirmation.
     test_tls12_new_session_ticket_wire_format();
     test_tls12_new_session_ticket_requires_client_finished();
     test_tls12_server_ticket_confirmation_store();
-    test_tls12_extended_master_secret_extension_wire_validation();
-    test_tls12_client_key_exchange_postprocess_failure();
+    // Exercise the SessionTicket extension acknowledgement and complete handshake negotiation.
     test_tls12_session_ticket_extension_wire_behavior();
     test_tls12_session_ticket_handshake_negotiation();
+    // Finish with cached-ticket eligibility, context/EMS policy, and Session ID boundaries.
     test_tls12_client_does_not_offer_non_ems_ticket();
     test_tls12_client_suppresses_ticket_identity_in_mixed_version_offer();
     test_tls12_ticket_context_binding();

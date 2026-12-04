@@ -502,6 +502,9 @@ void tls_session::reset_session_status() {
     _sem.signal();
     discard_pending_handshake_state();
     reset_certificate_request_contexts();
+    // A fatal handshake reset must not expose the previous ClientHello's
+    // extension offer to a subsequent handshake on this session object.
+    _tls_protection.get_protection_context().clear_client_hello_extension_offer();
 
     // A fatal alert terminates the current connection. Reset the TLS flow as
     // well as the directional handshake cursors, so a replayed/new connection

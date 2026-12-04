@@ -18,7 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   application_layer_protocol_settings (ALPS, 0x4469)
+ * @brief Application-Layer Protocol Settings extension (ALPS).
+ *
+ * Parses and exposes the length-prefixed application settings bytes associated
+ * with ALPN. The current implementation is read-only: do_write_body() returns
+ * not_supported, so this class does not serialize an ALPS offer or response.
  */
 class HOTPLACE_NET_API tls_extension_alps : public tls_extension {
    public:

@@ -10,9 +10,9 @@
 #include "testcase_gpt_common.hpp"
 
 void test_tls13_certificate_verify_signature_policy() {
-    // Scenario under test: TLS 1.3 CertificateVerify signature scheme policy.
-    // Action: evaluate offered, compatible, and selectable signature schemes.
-    // Expected: recognize offered scheme.
+    // Scenario under test: TLS 1.3 CertificateVerify selection obeys the peer offer, protocol rules, and certificate-key compatibility.
+    // Action: evaluate offered, compatible, deprecated, and selectable schemes for server and CertificateRequest client authentication.
+    // Expected: select only offered compatible schemes, enforce TLS 1.3 restrictions, and keep ClientHello and CertificateRequest offers separate.
     _test_case.begin("TLS 1.3 CertificateVerify signature scheme policy");
 
     protection_context context;
@@ -92,9 +92,10 @@ void test_tls13_certificate_verify_signature_policy() {
 }
 
 void test_tls13_certificate_verify_signature_failure() {
-    // Scenario under test: TLS 1.3 CertificateVerify invalid signature queues decrypt_error.
-    // Action: create valid CertificateVerify signature.
-    // Expected: generate RSA test key.
+    // Scenario under test: TLS 1.3 CertificateVerify accepts a valid signature and rejects a modified signature.
+    // Action: create an RSA-PSS signature, verify the intact value, mutate it, and exercise both the verification helper and handshake reader.
+    // Expected: accept the intact signature, reject the modified signature with exactly one fatal decrypt_error, and fail signing with handshake_failure when no scheme
+    // is offered.
     _test_case.begin("TLS 1.3 CertificateVerify invalid signature queues decrypt_error");
 
     EVP_PKEY_CTX* keygen = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
@@ -843,4 +844,3 @@ void test_tls12_client_hello_without_signature_algorithms_clears_prior_offer() {
     _test_case.assert(false == context.is_signature_algorithm_offered(tls_sigscheme_t::rsa_pkcs1_sha256), __FUNCTION__,
                       "do not reuse a signature pair offered by the previous ClientHello");
 }
-

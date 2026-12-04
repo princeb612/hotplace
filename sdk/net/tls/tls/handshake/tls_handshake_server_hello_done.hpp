@@ -15,6 +15,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief TLS 1.2 ServerHelloDone handshake message.
+ *
+ * Marks the end of the server's initial certificate/key-exchange flight in a
+ * full TLS 1.2 handshake. The message has no body; its processing validates
+ * the sender and preceding ServerKeyExchange state before updating the
+ * transcript and handshake status.
+ */
 class HOTPLACE_NET_API tls_handshake_server_hello_done : public tls_handshake {
    public:
     tls_handshake_server_hello_done(tls_session* session);

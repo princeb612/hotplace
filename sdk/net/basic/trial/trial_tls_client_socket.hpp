@@ -20,7 +20,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   TLS client socket
+ * @brief TLS stream client with ticket resumption and post-handshake helpers.
+ *
+ * Owns the client-side send serialization and TLS 1.2 ticket store, and can
+ * initialize a fresh connection from a source session's resumption state.
+ * The explicit PHA methods send either an authenticated Certificate response
+ * or an empty Certificate decline; close() serializes shutdown with sends.
  * @sample
  *          trial_tls_client_socket cli;
  *          ret = cli.connect(addr, port, tmo);

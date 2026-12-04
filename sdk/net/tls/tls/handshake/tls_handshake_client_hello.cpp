@@ -32,6 +32,7 @@
 #include <hotplace/sdk/net/tls/tls/tls.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
+#include <set>
 
 namespace hotplace {
 namespace net {
@@ -52,6 +53,78 @@ constexpr char constexpr_extension_len[] = "extension len";
 constexpr char constexpr_group_dtls[] = "dtls";
 constexpr char constexpr_cookie_len[] = "cookie len";
 constexpr char constexpr_cookie[] = "cookie";
+
+static return_t collect_tls_client_hello_extension_types(const byte_t* stream, size_t size, size_t body_offset, size_t body_size, std::set<uint16>& extension_types) {
+    if ((nullptr == stream) || (body_offset > size) || (body_size > size - body_offset)) {
+        return errorcode_t::bad_format;
+    }
+
+    size_t pos = body_offset;
+    const size_t body_end = body_offset + body_size;
+    if (body_end - pos < 2 + 32 + 1) {
+        return errorcode_t::bad_format;
+    }
+    pos += 2 + 32;  // legacy_version and random
+
+    size_t session_id_length = stream[pos++];
+    if (session_id_length > body_end - pos) {
+        return errorcode_t::bad_format;
+    }
+    pos += session_id_length;
+
+    if (body_end - pos < sizeof(uint16)) {
+        return errorcode_t::bad_format;
+    }
+    size_t cipher_suites_length = t_binary_to_integer<uint16>(stream + pos, sizeof(uint16));
+    pos += sizeof(uint16);
+    if (cipher_suites_length > body_end - pos) {
+        return errorcode_t::bad_format;
+    }
+    pos += cipher_suites_length;
+
+    if (pos >= body_end) {
+        return errorcode_t::bad_format;
+    }
+    size_t compression_methods_length = stream[pos++];
+    if (compression_methods_length > body_end - pos) {
+        return errorcode_t::bad_format;
+    }
+    pos += compression_methods_length;
+
+    // The extension field is optional in TLS 1.2 ClientHello.
+    if (pos == body_end) {
+        return errorcode_t::success;
+    }
+    if (body_end - pos < sizeof(uint16)) {
+        return errorcode_t::bad_format;
+    }
+    size_t extensions_length = t_binary_to_integer<uint16>(stream + pos, sizeof(uint16));
+    pos += sizeof(uint16);
+    if (extensions_length != body_end - pos) {
+        return errorcode_t::bad_format;
+    }
+
+    return_t ret = errorcode_t::success;
+    while (pos < body_end) {
+        if (body_end - pos < 2 * sizeof(uint16)) {
+            ret = errorcode_t::bad_format;
+            break;
+        }
+        uint16 extension_type = t_binary_to_integer<uint16>(stream + pos, sizeof(uint16));
+        uint16 extension_length = t_binary_to_integer<uint16>(stream + pos + sizeof(uint16), sizeof(uint16));
+        pos += 2 * sizeof(uint16);
+        if (extension_length > body_end - pos) {
+            ret = errorcode_t::bad_format;
+            break;
+        }
+        if (false == extension_types.insert(extension_type).second) {
+            ret = errorcode_t::bad_format;
+            break;
+        }
+        pos += extension_length;
+    }
+    return ret;
+}
 
 static void rollback_client_hello_early_data(tls_session* session, tls_flow_t original_flow) {
     if (nullptr == session) {
@@ -1087,6 +1160,32 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
         session->get_keyvalue().set(session_client_psk_hash, psk_hash);
 
         auto& protection_context = protection.get_protection_context();
+        if ((from_client == dir) && (session_type_t::tls == session->get_type())) {
+            // On receive, the parsed extension collection is the wire offer.
+            // On write, inspect the completed handshake bytes so extensions
+            // suppressed by tls_extensions::write are not recorded as offers.
+            protection_context.begin_client_hello_extension_offer();
+            if (tls_io_operation_t::read == opdir) {
+                ret = get_extensions().for_each([&](tls_extension* extension) -> return_t {
+                    if (extension) {
+                        protection_context.add_client_hello_extension_type(static_cast<uint16>(extension->get_type()));
+                    }
+                    return errorcode_t::success;
+                });
+            } else {
+                std::set<uint16> extension_types;
+                ret = collect_tls_client_hello_extension_types(stream, size, offsetof_body(), get_body_size(), extension_types);
+                if (errorcode_t::success == ret) {
+                    for (const auto type : extension_types) {
+                        protection_context.add_client_hello_extension_type(type);
+                    }
+                }
+            }
+            if (errorcode_t::success != ret) {
+                __leave2_trace(ret);
+            }
+        }
+
         // Replace the prior handshake's offer with the exact cipher_suites
         // vector from this ClientHello (including ClientHello2/renegotiation).
         protection_context.clear_cipher_suites();
@@ -1110,6 +1209,11 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
             }
             if (tls_io_operation_t::read == opdir) {
                 session->get_keyvalue().set(session_tls12_secure_renegotiation_offered, secure_renegotiation_offered ? 1 : 0);
+            }
+            // RFC 5746 allows the ServerHello renegotiation_info response
+            // when the ClientHello used SCSV instead of the extension.
+            if ((0 != session->get_keyvalue().get(session_tls12_secure_renegotiation_offered)) && (tls_flow_t::renegotiation != protection.get_flow())) {
+                protection_context.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::renegotiation_info));
             }
 
             auto ext_ver = get_extensions().get(tls_extension_type_t::supported_versions);

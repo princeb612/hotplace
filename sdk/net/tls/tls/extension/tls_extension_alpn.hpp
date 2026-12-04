@@ -18,7 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   application_layer_protocol_negotiation (ALPN, 0x0010)
+ * @brief ALPN extension carrying the protocol-name list (RFC 7301).
+ *
+ * Stores the encoded ProtocolNameList as a length-prefixed byte vector.
+ * Parsing delegates selection to the TLS advisor; a server-side negotiated
+ * value is also retained in the session's ALPN secret.
  */
 class HOTPLACE_NET_API tls_extension_alpn : public tls_extension {
    public:

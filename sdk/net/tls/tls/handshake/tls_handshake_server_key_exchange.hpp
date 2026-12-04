@@ -15,7 +15,14 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief TLS 1.2 ServerKeyExchange message.
+ *
  * RFC 5246 7.4.3.  Server Key Exchange Message
+ *
+ * Carries the server's ephemeral key-exchange parameters and their signature
+ * when required by the negotiated cipher suite. The reader validates the
+ * signature scheme against the ClientHello offer, cipher-suite authentication
+ * type, and peer certificate key before accepting the key-exchange value.
  */
 class HOTPLACE_NET_API tls_handshake_server_key_exchange : public tls_handshake {
    public:

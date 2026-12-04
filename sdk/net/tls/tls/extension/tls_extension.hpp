@@ -24,6 +24,15 @@ namespace net {
 /**
  * @brief   TLS extension
  */
+/**
+ * @brief Common wire codec and lifecycle for one TLS handshake extension.
+ *
+ * Associates the extension with its parent handshake and tracks the four-byte
+ * type/length header, body size, and stream offsets. read() and write() run
+ * the extension hooks around the header/body codec; concrete extensions
+ * supply their own body parser and serializer. Instances use explicit
+ * addref()/release() ownership.
+ */
 class HOTPLACE_NET_API tls_extension {
    public:
     tls_extension(tls_handshake* hs);

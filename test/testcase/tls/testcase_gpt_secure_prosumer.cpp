@@ -121,13 +121,36 @@ class secure_prosumer_test_fixture : public hotplace::net::secure_prosumer {
     }
 };
 
+class tls12_fatal_alert_client_test_fixture : public hotplace::net::secure_client_socket {
+   public:
+    tls12_fatal_alert_client_test_fixture() : secure_client_socket(hotplace::net::tls1_2) {
+        get_session()->set_type(hotplace::net::session_type_t::tls);
+        get_session()->get_tls_protection().set_tls_version(hotplace::net::tls1_2);
+    }
+
+    void set_input(const hotplace::binary_t& input) { _input = input; }
+    hotplace::return_t process_input() { return do_secure(); }
+    const hotplace::binary_t& sent_alert() const { return _sent_alert; }
+
+   protected:
+    hotplace::return_t do_consume(hotplace::basic_stream& stream, hotplace::io::sockaddr_storage_t&) override { return stream.write(_input.data(), _input.size()); }
+
+    hotplace::return_t do_send(hotplace::binary_t& wire) override {
+        _sent_alert = wire;
+        return hotplace::errorcode_t::success;
+    }
+
+   private:
+    hotplace::binary_t _input;
+    hotplace::binary_t _sent_alert;
+};
+
 static void test_secure_prosumer_fatal_alert() {
-    // Scenario under test: TLS secure prosumer fatal-alert termination.
+    // Scenario under test: a fatal TLS alert makes the secure prosumer terminal and blocks subsequent application data.
+    // Action: deliver a fatal alert followed by application data, then attempt later record input and application reads.
+    // Expected: surface the fatal alert, deliver no coalesced or later application bytes, and return disconnect to readers.
     _test_case.begin("TLS secure prosumer fatal-alert termination");
     const char* testcase_name = __FUNCTION__;
-    // Scenario under test: secure_prosumer stops processing application data after a fatal TLS alert.
-    // Action: deliver a fatal alert followed by application-data bytes through the prosumer.
-    // Expected: surface the fatal alert and do not process data that follows it.
     hotplace::return_t ret = hotplace::errorcode_t::success;
     {
         hotplace::net::tls_session fatal_session(hotplace::net::session_type_t::tls);
@@ -162,13 +185,87 @@ static void test_secure_prosumer_fatal_alert() {
     }
 }
 
+static void test_tls12_serverhello_unoffered_extension_alert_flush() {
+    // Scenario under test: a TLS 1.2 client receives a ServerHello extension absent from its ClientHello offer.
+    // Action: process the malformed peer response, flush the locally generated fatal alert, and read from the application interface.
+    // Expected: send one plaintext fatal unsupported_extension alert to the peer, make the session terminal, and wake the reader with disconnect.
+    _test_case.begin("TLS 1.2 unoffered ServerHello extension sends fatal unsupported_extension");
+    const char* testcase_name = __FUNCTION__;
+
+    tls12_fatal_alert_client_test_fixture client;
+    auto client_hello = new hotplace::net::tls_handshake_client_hello(client.get_session());
+    client_hello->add_ciphersuite(0xc02f);
+    hotplace::net::tls_record_handshake client_record(client.get_session());
+    client_record << client_hello;
+    hotplace::binary_t client_hello_wire;
+    hotplace::return_t ret = client_record.write(hotplace::net::from_client, client_hello_wire);
+    _test_case.test(ret, testcase_name, "serialize the client's TLS 1.2 ClientHello");
+    if (hotplace::errorcode_t::success != ret) {
+        return;
+    }
+
+    hotplace::net::tls_session server(hotplace::net::session_type_t::tls);
+    server.get_tls_protection().set_tls_version(hotplace::net::tls1_2);
+    hotplace::net::tls_records incoming_client_hello;
+    ret = incoming_client_hello.read(&server, hotplace::net::from_client, client_hello_wire);
+    _test_case.test(ret, testcase_name, "parse the ClientHello before constructing the peer response");
+    if (hotplace::errorcode_t::success != ret) {
+        return;
+    }
+
+    // Isolate the deliberately malformed peer response from the production
+    // writer-side guard; the client's independently captured offer stays intact.
+    server.get_tls_protection().get_protection_context().clear_client_hello_extension_offer();
+    auto server_hello = new hotplace::net::tls_handshake_server_hello(&server);
+    server_hello->set_version(hotplace::net::tls1_2);
+    ret = server_hello->set_cipher_suite(0xc02f);
+    _test_case.test(ret, testcase_name, "select the cipher suite offered by the ClientHello");
+    if (hotplace::errorcode_t::success != ret) {
+        delete server_hello;
+        return;
+    }
+    server_hello->set_random(hotplace::binary_t(32, 0x5a));
+    server_hello->get_extensions().add(static_cast<hotplace::net::tls_extension_type_t>(0xfafa), hotplace::net::from_server, server_hello, nullptr);
+
+    hotplace::net::tls_record_handshake server_record(&server);
+    server_record << server_hello;
+    hotplace::binary_t server_hello_wire;
+    ret = server_record.write(hotplace::net::from_server, server_hello_wire);
+    _test_case.test(ret, testcase_name, "serialize a syntactically valid but unoffered ServerHello extension");
+    if (hotplace::errorcode_t::success != ret) {
+        return;
+    }
+
+    client.set_input(server_hello_wire);
+    ret = client.process_input();
+    _test_case.assert(hotplace::errorcode_t::handshake_failure == ret, testcase_name, "reject the unoffered ServerHello extension");
+    _test_case.assert(client.get_session()->is_terminal(), testcase_name, "make the client session terminal after the fatal alert");
+    _test_case.assert(7 == client.sent_alert().size(), testcase_name, "serialize one complete plaintext TLS 1.2 fatal-alert record");
+    if (7 == client.sent_alert().size()) {
+        const auto& alert_wire = client.sent_alert();
+        _test_case.assert((0x15 == alert_wire[0]) && (0x03 == alert_wire[1]) && (0x03 == alert_wire[2]) && (0x00 == alert_wire[3]) && (0x02 == alert_wire[4]) &&
+                              (0x02 == alert_wire[5]) && (static_cast<hotplace::byte_t>(hotplace::net::tls_alertdesc_t::unsupported_extension) == alert_wire[6]),
+                          testcase_name, "send the exact fatal unsupported_extension alert to the peer");
+    }
+
+    hotplace::net::tls_session peer(hotplace::net::session_type_t::tls);
+    peer.get_tls_protection().set_tls_version(hotplace::net::tls1_2);
+    hotplace::net::tls_records incoming_alert;
+    ret = incoming_alert.read(&peer, hotplace::net::from_client, client.sent_alert());
+    _test_case.test(ret, testcase_name, "parse the emitted fatal alert at the peer");
+    _test_case.assert(peer.has_alert(hotplace::net::from_client, hotplace::net::tls_alertlevel_t::fatal), testcase_name, "deliver a peer-visible fatal alert");
+    char buffer[1] = {};
+    size_t cbread = 0;
+    ret = client.read(buffer, sizeof(buffer), &cbread);
+    _test_case.assert((hotplace::errorcode_t::disconnect == ret) && (0 == cbread), testcase_name, "wake the application reader after the local fatal alert is sent");
+}
+
 static void test_secure_prosumer_queue_lifecycle() {
-    // Scenario under test: TLS secure prosumer application-data queue lifecycle.
+    // Scenario under test: secure_prosumer preserves queued application data across partial reads and transport closure.
+    // Action: enqueue and partially dequeue payloads, wake a blocked reader, and drain queued data after disconnect.
+    // Expected: preserve byte order and queue accounting, deliver queued bytes before terminal status, and return disconnect afterward.
     _test_case.begin("TLS secure prosumer application-data queue lifecycle");
     const char* testcase_name = __FUNCTION__;
-    // Scenario under test: secure_prosumer application-data queue lifecycle.
-    // Action: enqueue, partially dequeue, and drain application payloads.
-    // Expected: preserve byte order and queue accounting across partial reads.
     hotplace::return_t ret = hotplace::errorcode_t::success;
     secure_prosumer_test_fixture prosumer;
     const char* payload = "abcdef";
@@ -251,12 +348,11 @@ static void test_secure_prosumer_queue_lifecycle() {
 }
 
 static void test_secure_prosumer_transport_disconnect() {
-    // Scenario under test: TLS secure prosumer transport-disconnect lifecycle.
+    // Scenario under test: secure_prosumer distinguishes explicit local close from remote transport failure.
+    // Action: close a client with pending readers, then simulate local read failure and remote multiplexer disconnect.
+    // Expected: notify readers before TLS shutdown/socket cleanup and track remote closure separately from explicit local close.
     _test_case.begin("TLS secure prosumer transport-disconnect lifecycle");
     const char* testcase_name = __FUNCTION__;
-    // Scenario under test: secure_prosumer explicit transport disconnect and close ordering.
-    // Action: close the client transport while readers and TLS shutdown are pending.
-    // Expected: notify readers before TLS shutdown and socket cleanup, without reporting a remote close.
     hotplace::return_t ret = hotplace::errorcode_t::success;
     client_close_test_fixture client;
     ret = client.close();
@@ -293,6 +389,7 @@ static void test_secure_prosumer_transport_disconnect() {
 
 void testcase_gpt_secure_prosumer() {
     test_secure_prosumer_fatal_alert();
+    test_tls12_serverhello_unoffered_extension_alert_flush();
     test_secure_prosumer_queue_lifecycle();
     test_secure_prosumer_transport_disconnect();
 }

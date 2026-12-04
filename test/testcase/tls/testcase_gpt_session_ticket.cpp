@@ -11,6 +11,8 @@ void testcase_gpt_session_ticket_negotiation();
 void testcase_gpt_session_ticket_resumption();
 
 void testcase_gpt_session_ticket() {
+    // Validate ticket issuance, extension acknowledgement, and eligibility first.
     testcase_gpt_session_ticket_negotiation();
+    // Then exercise abbreviated resumption, renewal, and failed-Finished rollback.
     testcase_gpt_session_ticket_resumption();
 }

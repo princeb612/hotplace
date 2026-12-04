@@ -17,6 +17,13 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Fallback representation for extensions without a dedicated codec.
+ *
+ * Retains the extension type through the base class and consumes its bounded
+ * body without interpreting or preserving its contents. The Extended Master
+ * Secret extension receives additional context and empty-body validation.
+ */
 class HOTPLACE_NET_API tls_extension_unknown : public tls_extension {
    public:
     tls_extension_unknown(tls_extension_type_t type, tls_handshake* handshake);

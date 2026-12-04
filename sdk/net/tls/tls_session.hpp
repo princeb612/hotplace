@@ -3,6 +3,8 @@
  * @file   tls_session.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          Per-connection TLS/DTLS session state, directional record state, handshake
+ *          scheduling, alerts, resumption-ticket stores, and post-handshake authentication.
  *
  * Revision History
  * Date         Name                Description
@@ -32,6 +34,12 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Cached TLS 1.3 resumption ticket and its associated PSK metadata.
+ * @details The identity is sent by the client; the nonce and PSK are used to derive
+ *          the resumption PSK. SNI, ALPN, version, cipher suite, lifetime, and early-data
+ *          allowance bind the ticket to the connection parameters under which it was issued.
+ */
 struct tls_resumption_ticket {
     binary_t identity;
     binary_t server_name;  // SNI associated with this cached PSK
@@ -49,8 +57,8 @@ struct tls_resumption_ticket {
 };
 
 /**
- * Shared in-memory store for TLS 1.3 resumption tickets. Server sessions that
- * belong to one listener can share this store across accepted connections.
+ * @brief Thread-safe shared in-memory store for TLS 1.3 resumption tickets.
+ * @details Server sessions accepted by the same listener can share this store.
  */
 class HOTPLACE_NET_API tls_resumption_ticket_store {
    public:
@@ -65,8 +73,10 @@ class HOTPLACE_NET_API tls_resumption_ticket_store {
 };
 
 /**
- * TLS 1.2 RFC 5077 state referenced by an opaque SessionTicket identity.
- * Active and pending entries are isolated from the TLS 1.3 PSK cache.
+ * @brief Cached TLS 1.2 RFC 5077 SessionTicket state.
+ * @details The opaque ticket identity maps to the master secret and negotiated
+ *          connection properties, including EMS and Encrypt-then-MAC state. Active
+ *          and pending entries are kept separate from the TLS 1.3 PSK cache.
  */
 struct tls1_2_resumption_ticket {
     binary_t identity;
@@ -83,6 +93,10 @@ struct tls1_2_resumption_ticket {
     tls1_2_resumption_ticket() : lifetime(0), timestamp(0), version(0), cipher_suite(0), extended_master_secret(false), encrypt_then_mac(false) {}
 };
 
+/**
+ * @brief Thread-safe shared store for TLS 1.2 RFC 5077 resumption tickets.
+ * @details TLS 1.2 ticket state is kept separate from the TLS 1.3 PSK ticket cache.
+ */
 class HOTPLACE_NET_API tls1_2_resumption_ticket_store {
    public:
     void store(const tls1_2_resumption_ticket& ticket);
@@ -95,6 +109,7 @@ class HOTPLACE_NET_API tls1_2_resumption_ticket_store {
     std::vector<tls1_2_resumption_ticket> _tickets;
 };
 
+/** Transport/protocol family represented by a `tls_session`. */
 enum session_type_t {
     tls = 1,    // TLS session
     dtls = 2,   // DTLS session
@@ -102,13 +117,18 @@ enum session_type_t {
     quic2 = 4,  // QUIC Version 2
 };
 
+/** Options controlling how queued session alerts are read. */
 enum session_alert_flag_t : uint8 {
     session_alert_peek = (1 << 0),
 };
 
 /**
- *   tls_session session;
- *   session.get_keyvalue().set(key, value);
+ * @brief Per-direction numeric keys stored in `tls_session::session_info`.
+ * @details Values cover DTLS counters, ticket metadata, early-data accounting,
+ *          renegotiation activation, and TLS 1.3 traffic-key usage/generation state.
+ * @example
+ *          tls_session session;
+ *          session.get_session_info(from_client).get_keyvalue().set(key, value);
  */
 enum sessioninfo_conf_t : uint8 {
     // uint64, session->get_session_info(dir).get_keyvalue()
@@ -142,6 +162,11 @@ enum sessioninfo_conf_t : uint8 {
 
 // RFC 9846 §4.7.3: sending KeyUpdate MUST NOT advance beyond this generation.
 constexpr uint64 tls13_key_update_generation_limit = (static_cast<uint64>(1) << 48) - 1;
+/**
+ * @brief Session-wide configuration and negotiated-state keys.
+ * @details Configuration keys are supplied by the application; status keys are
+ *          populated by handshake processing; debug keys support targeted tests.
+ */
 enum session_conf_t : uint16 {
     // uint16, session->get_keyvalue()
     // config
@@ -182,28 +207,34 @@ enum session_conf_t : uint16 {
     session_debug_unsupported_signature_scheme = 0x3002,  // exact SignatureScheme value to test unsupported scheme handling
 };
 
+/** Selects the limited state copied when creating a fresh session with duplicate(). */
 enum class tls_session_copy_t {
     resumption = 1,
 };
 
+/**
+ * @brief Connection-scoped state shared by the TLS, DTLS, and QUIC processing layers.
+ * @details A session owns directional handshake/record state, protection material,
+ *          alert queues, pending handshake and extension work, resumption-ticket state,
+ *          and TLS 1.3 post-handshake authentication context. Reference counting is
+ *          exposed through addref()/release(); sessions are not copyable or movable.
+ */
 class HOTPLACE_NET_API tls_session {
     friend class tls_protection;
 
    public:
-    /**
-     * @brief TLS/DTLS session
-     */
+    /** Construct a default TLS session. */
     tls_session();
-    // Create a fresh connection session carrying only the state required for the selected copy purpose.
-    // The caller owns the returned session and must release it.
+    /**
+     * @brief Create a fresh connection session with state copied for the requested purpose.
+     * @details This is not a full session clone. The caller owns the returned object and
+     *          must release it when finished.
+     */
     tls_session* duplicate(tls_session_copy_t type) const;
     tls_session(const tls_session& other) = delete;
     tls_session(tls_session&& other) = delete;
     ~tls_session();
-    /**
-     * @brief session
-     * @param session_type_t type [in]
-     */
+    /** Construct a session for the specified TLS, DTLS, or QUIC protocol family. */
     tls_session(session_type_t type);
 
     tls_session& operator=(const tls_session& other) = delete;
@@ -217,12 +248,15 @@ class HOTPLACE_NET_API tls_session {
 
     void set_type(session_type_t type);
     session_type_t get_type() const;
+    /** Generate a fresh nonce for a TLS 1.3 NewSessionTicket. */
     return_t generate_ticket_nonce(binary_t& nonce);
     void store_resumption_ticket(const tls_resumption_ticket& ticket);
     std::vector<tls_resumption_ticket> get_resumption_tickets() const;
     bool find_resumption_ticket(const binary_t& identity, tls_resumption_ticket& ticket);
     void remove_resumption_ticket(const binary_t& identity);
+    /** Configure the shared store used for server-side TLS 1.3 ticket lookup. */
     void set_tls13_resumption_ticket_store(const std::shared_ptr<tls_resumption_ticket_store>& store);
+    /** Configure the shared store used for server-side TLS 1.2 SessionTicket lookup. */
     void set_tls1_2_resumption_ticket_store(const std::shared_ptr<tls1_2_resumption_ticket_store>& store);
     void stage_tls1_2_resumption_ticket(const tls1_2_resumption_ticket& ticket);
     bool confirm_tls1_2_resumption_ticket(const binary_t& identity);
@@ -238,7 +272,7 @@ class HOTPLACE_NET_API tls_session {
     tls_resumption_ticket get_early_data_ticket();
     void clear_early_data_ticket();
     /**
-     * Configure the maximum ciphertext bytes to skip while rejecting 0-RTT.
+     * @brief Configure the maximum ciphertext bytes to skip while rejecting 0-RTT.
      * The default is 1 MiB; set this on the server before parsing ClientHello.
      * Zero disables rejected-record skipping. The independent 64-record and
      * TLSCiphertext per-record limits still apply.
@@ -248,15 +282,24 @@ class HOTPLACE_NET_API tls_session {
     void set_client_server_name(const binary_t& server_name);
     binary_t get_client_server_name();
 
+    /** Set a handshake-status bit and notify waiters/hooks when the status changes. */
     return_t update_session_status(session_status_t status);
     void clear_session_status(uint32 status);
+    /** Reset handshake status and discard state that belongs to the unfinished handshake. */
     void reset_session_status();
     void restore_session_after_renegotiation_refusal();
     uint32 get_session_status() const;
 
-    // A failed TLS 1.2 record serialization/transport attempt can leave the directional record state unusable.
+    /** Mark the connection terminal and wake status waiters after an unrecoverable failure. */
     void mark_terminal();
     bool is_terminal() const;
+    /**
+     * @brief Wait until the requested handshake-status bits are set or the session terminates.
+     * @param status Bit mask to observe.
+     * @param msec Maximum wait duration in milliseconds.
+     * @param waitall If true, all requested bits must be set; otherwise any one is sufficient.
+     * @return `success` when the condition is met, `disconnect` when terminal, or a wait/mismatch error.
+     */
     return_t wait_change_session_status(uint32 status, unsigned msec, bool waitall = true);
     void set_hook_change_session_status(std::function<return_t(tls_session*, uint32)> func);
     void set_hook_param(void* param);
@@ -270,10 +313,17 @@ class HOTPLACE_NET_API tls_session {
         alert(tls_alertlevel_t l, tls_alertdesc_t d) : level(l), desc(d) {}
     };
 
+    /**
+     * @brief State associated with one wire direction of a session.
+     * @details Holds the handshake cursor, record-number spaces, active protection
+     *          state, queued alerts, handshake fragments, and KeyUpdate obligations.
+     */
     class HOTPLACE_NET_API session_info {
        public:
+        /** Construct an empty directional state. */
         session_info();
 
+        /** Get or set the most recently processed handshake message type for this direction. */
         void set_status(tls_handshake_type_t type);
         tls_handshake_type_t get_status() const;
 
@@ -282,6 +332,7 @@ class HOTPLACE_NET_API tls_session {
         void reset_recordno(protection_space_t space = protection_space_t::tls);
         void set_recordno(uint64 recordno, protection_space_t space = protection_space_t::tls);  // for test vector
 
+        /** Mark this direction as using record protection; query or clear that state below. */
         void begin_protection();
         bool apply_protection() const;
         void reset_protection();
@@ -290,7 +341,9 @@ class HOTPLACE_NET_API tls_session {
         void set_active_cipher_suite(uint16 ciphersuite);
         uint16 get_active_cipher_suite() const;
 
+        /** Queue an alert for this direction. */
         void push_alert(tls_alertlevel_t level, tls_alertdesc_t desc);
+        /** Visit queued alerts; the queue is cleared unless `session_alert_peek` is set. */
         void get_alert(std::function<void(tls_alertlevel_t, tls_alertdesc_t)> func, uint8 flags = 0);
         bool has_alert(tls_alertlevel_t level = tls_alertlevel_t::fatal);
 
@@ -299,14 +352,18 @@ class HOTPLACE_NET_API tls_session {
         void set_handshake_fragment(const binary_t& fragment);
         void clear_handshake_fragment();
 
+        /** Record the obligation to send a response to a peer KeyUpdate request. */
         void request_key_update_response();
+        /** True while that response is pending or its send is in progress. */
         bool has_pending_key_update_response();
         bool take_pending_key_update_response();
         void complete_key_update_response();
         void restore_key_update_response();
         void clear_key_update_response();
 
+        /** Record that this endpoint requested a peer KeyUpdate response. */
         void mark_key_update_request_outstanding();
+        /** True until a subsequent peer KeyUpdate satisfies this endpoint's request. */
         bool has_outstanding_key_update_request();
         void clear_key_update_request();
 
@@ -325,21 +382,26 @@ class HOTPLACE_NET_API tls_session {
         t_key_value<uint8, uint64> _kv;  // sessioninfo_conf_t
     };
 
+    /** Register a unique TLS 1.3 CertificateRequest context; optionally mark it pending. */
     bool register_certificate_request_context(const binary_t& context, bool pending = false);
     std::vector<binary_t> get_pending_certificate_request_contexts();
     bool has_pending_certificate_request_context(const binary_t& context);
+    /** Complete and retire a pending CertificateRequest context and its signature policy. */
     bool complete_pending_certificate_request_context(const binary_t& context);
     bool set_certificate_request_signature_algorithms(const binary_t& context, const std::vector<tls_sigscheme_t>& algorithms);
     bool get_certificate_request_signature_algorithms(const binary_t& context, std::vector<tls_sigscheme_t>& algorithms);
     bool get_pha_certificate_response_signature_algorithms(std::vector<tls_sigscheme_t>& algorithms);
+    /** Begin tracking the expected client response sequence for one PHA request context. */
     void set_pha_certificate_response(const binary_t& context, bool certificate_present);
     bool is_pha_certificate_response_active();
     bool pha_certificate_response_has_certificate();
     void mark_pha_certificate_response_certificate();
     void mark_pha_certificate_response_certificate_verified();
     bool pha_certificate_response_certificate_verified();
+    /** Check whether `type` is the next permitted message in the active PHA response sequence. */
     bool is_expected_pha_certificate_response_message(tls_handshake_type_t type);
     bool mark_pha_certificate_response_finished();
+    /** Clear registered/pending CertificateRequest contexts and active PHA response state. */
     void reset_certificate_request_contexts();
 
     session_info& get_session_info(tls_direction_t dir);
@@ -355,16 +417,22 @@ class HOTPLACE_NET_API tls_session {
     void addref();
     void release();
 
+    /** Queue a handshake message for later serialization in the selected direction. */
     void schedule(tls_handshake* handshake);
     void run_scheduled(tls_direction_t dir);
 
-    // tls_extensions
+    // Queue extensions for later inclusion in a handshake message.
     void schedule_extension(tls_extension* extension);
     void select_into_scheduled_extension(tls_extensions* extensions);
     void select_into_scheduled_extension(tls_extensions* extensions, tls_extension_type_t type);
     void clear_scheduled_extensions();
 
     /**
+     * @brief Queue and retrieve alerts independently for each wire direction.
+     * @details Producers enqueue alerts after record or handshake processing detects a
+     *          condition. The transport/composer layer consumes them to serialize alert
+     *          records; `session_alert_peek` permits inspection without clearing the queue.
+     *
      * If no common cryptographic parameters can be negotiated,
      * the server MUST abort the handshake with an appropriate alert.
      *
@@ -391,9 +459,9 @@ class HOTPLACE_NET_API tls_session {
     tls_composer* get_tls_composer();
     secure_prosumer* get_secure_prosumer();
 
-    // Serialize TLS record I/O with receive-side handshake composition.
+    /** Lock that serializes TLS record I/O with receive-side handshake composition. */
     critical_section& get_tls_io_lock();
-    // Serialize application sends across a reserve-triggered renegotiation wait.
+    /** Lock that serializes application sends while a reserve-triggered renegotiation waits. */
     critical_section& get_application_send_lock();
 
    private:

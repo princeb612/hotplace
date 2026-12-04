@@ -18,7 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   supported_versions (0x002b)
+ * @brief Shared base for the role-specific supported_versions formats.
+ *
+ * The client form is a length-prefixed vector of offered versions; the server
+ * form is a single selected version. The extension builder chooses the
+ * concrete form from the message direction.
  */
 class HOTPLACE_NET_API tls_extension_supported_versions : public tls_extension {
    protected:
@@ -26,6 +30,13 @@ class HOTPLACE_NET_API tls_extension_supported_versions : public tls_extension {
     virtual ~tls_extension_supported_versions();
 };
 
+/**
+ * @brief ClientHello supported_versions offer.
+ *
+ * Maintains the ordered list of protocol versions, parses the client's
+ * one-byte-length-prefixed vector, and publishes the received offer to the
+ * session protection context for version negotiation.
+ */
 class HOTPLACE_NET_API tls_extension_client_supported_versions : public tls_extension_supported_versions {
    public:
     tls_extension_client_supported_versions(tls_handshake* handshake);
@@ -43,6 +54,13 @@ class HOTPLACE_NET_API tls_extension_client_supported_versions : public tls_exte
     std::list<tls_version_t> _versions;
 };
 
+/**
+ * @brief ServerHello selected supported version.
+ *
+ * Reads or writes the single two-byte negotiated version and updates the
+ * session's TLS protection version when parsing the server response. set()
+ * applies only versions recognized as supported by the TLS advisor.
+ */
 class HOTPLACE_NET_API tls_extension_server_supported_versions : public tls_extension_supported_versions {
    public:
     tls_extension_server_supported_versions(tls_handshake* handshake);

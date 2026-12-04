@@ -18,7 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   encrypted_client_hello (0xfe0d)
+ * @brief Parser for the Encrypted ClientHello extension payload.
+ *
+ * Exposes the parsed ClientHello type, KDF and AEAD identifiers, config ID,
+ * encapsulated key, and encrypted payload through its internal representation.
+ * The current body writer is not implemented and returns not_supported.
  */
 class HOTPLACE_NET_API tls_extension_encrypted_client_hello : public tls_extension {
    public:

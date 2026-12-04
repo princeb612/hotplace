@@ -19,7 +19,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   ec_point_formats (0x000b)
+ * @brief Legacy EC point-format list extension (RFC 8422).
+ *
+ * Parses the peer's one-byte format vector and adds its values to the
+ * protection context. Serialization follows the current policy of emitting
+ * only the uncompressed point format when it was configured.
  */
 class HOTPLACE_NET_API tls_extension_ec_point_formats : public tls_extension {
    public:

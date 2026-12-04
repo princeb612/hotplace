@@ -19,8 +19,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   TLS server socket adapter
- * @sa      http_server_builder
+ * @brief Maps supported secure server schemes to trial socket implementations.
+ *
+ * Marks TLS, DTLS, QUIC, and QUIC2 schemes with socket_scheme_trial and
+ * rejects other scheme families. enable_alpn() forwards protocol registration
+ * to the TLS advisor.
  */
 class HOTPLACE_NET_API trial_server_socket_adapter : public server_socket_adapter {
    public:

@@ -14,6 +14,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief DTLS handshake fragment writer.
+ *
+ * Holds an already selected fragment body and emits it with the DTLS
+ * handshake header metadata prepared by the DTLS record publisher. Fragment
+ * assembly and sequence handling remain coordinated by the base handshake
+ * state and publisher; this type does not parse a complete handshake body.
+ */
 class HOTPLACE_NET_API dtls_handshake_fragmented : public tls_handshake {
     friend class dtls_record_publisher;
 

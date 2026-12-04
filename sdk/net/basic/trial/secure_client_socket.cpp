@@ -62,10 +62,11 @@ return_t secure_client_socket::do_secure() {
     critical_section_guard io_guard(session->get_tls_io_lock());
     ret = get_secure_prosumer()->produce(session, from_server, [&](basic_stream& s, sockaddr_storage_t& addr) -> void { do_consume(s, addr); });
 
-    // A locally generated TLS 1.3 fatal alert must be written before the
+    // A locally generated TLS fatal alert must be written before the
     // connection is made terminal; a received fatal alert is already terminal
-    // and must not be echoed.
-    if ((errorcode_t::success != ret) && session->get_tls_protection().is_kindof_tls1_3() && (false == session->is_terminal()) &&
+    // and must not be echoed. Keep this on the TLS stream path so TLS 1.2
+    // handshake failures are flushed as well as TLS 1.3 failures.
+    if ((errorcode_t::success != ret) && (session_type_t::tls == session->get_type()) && (false == session->is_terminal()) &&
         session->has_alert(from_server, tls_alertlevel_t::fatal)) {
         return_t alert_ret = tls_flush_alerts(session, from_server, from_client, [this](binary_t& wire) -> return_t { return do_send(wire); });
         session->mark_terminal();

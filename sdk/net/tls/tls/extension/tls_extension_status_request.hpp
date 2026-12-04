@@ -18,7 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   status_request (0x0005)
+ * @brief CertificateStatusRequest (OCSP stapling) extension parser.
+ *
+ * Exposes the certificate status type, responder-ID list bytes, and request
+ * extension bytes from the ClientHello request. The current implementation
+ * parses this request form only; its body writer returns not_supported.
  */
 class HOTPLACE_NET_API tls_extension_status_request : public tls_extension {
    public:

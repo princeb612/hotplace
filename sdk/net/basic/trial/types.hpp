@@ -19,6 +19,13 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Queued socket input unit used by the trial producer/consumer path.
+ *
+ * Holds the received bytes in a basic_stream and the source address for
+ * datagram transports. The constructor clears the address storage so an
+ * unused or stream-oriented address field starts in a deterministic state.
+ */
 struct socket_buffer_t {
     basic_stream buffer;
     sockaddr_storage_t addr;  // UDP

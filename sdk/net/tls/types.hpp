@@ -3,6 +3,8 @@
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          Shared TLS/DTLS protocol constants, wire-layout structures, alert identifiers,
+ *          key-schedule secret identifiers, and session-direction/protection enums.
  *
  * Revision History
  * Date         Name                Description
@@ -18,13 +20,17 @@
 namespace hotplace {
 namespace net {
 
-/*
- * RFC 8446 5.  Record Protocol
- * RFC 9147 4.  The DTLS Record Layer
- *          0 1 2 3 4 5 6 7
- *          +-+-+-+-+-+-+-+-+
- *          |0|0|1|C|S|L|E E|
- *          DTLS 0x20..0x3F
+/**
+ * @brief TLS and DTLS record content-type identifiers.
+ * @details DTLS 1.3 uses a compact unified record header whose leading bits encode
+ *          header metadata; record processing recovers the content type before dispatch.
+ * @remarks
+ *          RFC 8446 5.  Record Protocol
+ *          RFC 9147 4.  The DTLS Record Layer
+ *                   0 1 2 3 4 5 6 7
+ *                   +-+-+-+-+-+-+-+-+
+ *                   |0|0|1|C|S|L|E E|
+ *                   DTLS 0x20..0x3F
  */
 enum class tls_content_type_t : uint8 {
     unknown = 0,
@@ -38,11 +44,13 @@ enum class tls_content_type_t : uint8 {
     return_routability_check = 0x1b,  // RFC 9853 (DTLS 1.2 / 1.3; protected inner content type in DTLS 1.3)
 };
 
-/*
- * RFC 8446 4.  Handshake Protocol
- * RFC 5246 7.4.  Handshake Protocol
- * RFC 2246 7.4. Handshake protocol
- * https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml
+/**
+ * @brief Handshake message type identifiers shared by TLS and DTLS.
+ * @remarks
+ *          RFC 8446 4.  Handshake Protocol
+ *          RFC 5246 7.4.  Handshake Protocol
+ *          RFC 2246 7.4. Handshake protocol
+ *          https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml
  */
 enum class tls_handshake_type_t : uint8 {
     certificate = 11,                 // 0x0b CT  RFC 2246
@@ -72,6 +80,11 @@ enum class tls_handshake_type_t : uint8 {
     supplemental_data = 23,           // 0x17     RFC 8446
 };
 
+/**
+ * @brief TLS extension type codes used in ClientHello and handshake messages.
+ * @details Values follow the IANA TLS ExtensionType registry where assigned. Aliases
+ *          such as `alpn`/`application_layer_protocol_negotiation` share one wire value.
+ */
 enum class tls_extension_type_t : uint16 {
     unknown = (uint16)-1,
     alpn = 0x0010,                                   // abbr.
@@ -145,14 +158,17 @@ enum class tls_extension_type_t : uint16 {
     ech_outer_extensions = 0xfd00,                   //
 };
 
+/** Bit mask used by the record layer when classifying protected DTLS content. */
 #define TLS_CONTENT_TYPE_MASK_CIPHERTEXT 0x20
 
+/** Packed TLS record header: content type, legacy version, and fragment length. */
 #pragma pack(push, 1)
 struct tls_header {
     tls_content_type_t type;
     uint16 version;
     uint16 length;
 };
+/** Packed DTLS record header including epoch and the 48-bit record sequence number. */
 struct dtls_header {
     tls_content_type_t type;
     uint16 version;
@@ -160,12 +176,18 @@ struct dtls_header {
     byte_t recordseq[6];
     uint16 length;
 };
+/** Overlay for the TLS and DTLS record-header layouts. */
 union tls_content_t {
     tls_header tls;
     dtls_header dtls;
 };
 #pragma pack(pop)
 
+/**
+ * @brief TLS and DTLS protocol-version wire values.
+ * @details TLS 1.3 uses 0x0304 in SupportedVersions while record-layer legacy fields
+ *          may retain the legacy version. DTLS values are intentionally distinct on wire.
+ */
 enum tls_version_t : uint16 {
     unknown = 0,       // internal
     draft = 1,         // internal
@@ -179,6 +201,7 @@ enum tls_version_t : uint16 {
     dtls1_0 = 0xfeff,
 };
 
+/** Packed TLS and DTLS handshake message headers. Length fields are three-byte network-order values. */
 /* RFC 8446 4.  Handshake Protocol */
 #pragma pack(push, 1)
 struct tls_handshake_t {
@@ -195,6 +218,8 @@ struct dtls_handshake_t {
 #pragma pack(pop)
 
 /**
+ * @brief Alert level and description codes used by the TLS alert protocol.
+ *
  * RFC 2246 7.2. Alert protocol
  * RFC 5246 7.2.  Alert Protocol
  * RFC 8446 6.  Alert Protocol
@@ -244,12 +269,18 @@ enum class tls_alertdesc_t : uint8 {
     ech_required = 121,                     //
 };
 
+/** A decoded alert pair carried by the TLS alert protocol. */
 struct tls_alert_t {
     tls_alertlevel_t level;
     tls_alertdesc_t desc;
 };
 
 /**
+ * @brief Bit-field layout used to classify TLS traffic secrets.
+ * @details The high byte identifies the key-schedule stage; lower bits identify early,
+ *          directional, or purpose-specific material. The user-context range stores
+ *          implementation bookkeeping values rather than standardized traffic secrets.
+ *
  * 15..8
  *    00
  *    01 handshake
@@ -319,7 +350,11 @@ struct tls_alert_t {
 #define TLS_SECRET_SERVER_QUIC_KU 0x0017
 
 /**
- * @brief   secret
+ * @brief Identifiers for TLS/DTLS/QUIC key-schedule and connection secrets.
+ * @details The values distinguish TLS 1.2 key-block material, TLS 1.3 early/handshake/
+ *          application/exporter/resumption secrets, QUIC packet-protection keys, and
+ *          local transcript or handshake context values.
+ *
  * @see     openssl_kdf
  * @remarks
  *          ||                  concatenate
@@ -526,7 +561,10 @@ enum class tls_secret_t : uint16 {
 };
 
 /**
- * @brief direction
+ * @brief Endpoint-relative direction identifiers used by TLS and QUIC.
+ * @details `from_client` and `from_server` identify the sender of a wire direction;
+ *          QUIC bidirectional and unidirectional stream initiator values share this enum.
+ *
  * @remarks
  *          | tls_direction_t       | quic_stream_id_t        |
  *          | client_initiated_bidi | quic_stream_client_bidi |
@@ -544,17 +582,20 @@ enum tls_direction_t {
     server_initiated_bidi = 4,           // RFC 9000 2.1. server-initiated, bi-directional 0x03
 };
 
+/** Identifies whether the TLS processing path is reading or writing a wire message. */
 enum class tls_io_operation_t {
     read = 0,
     write = 1,
 };
 
+/** Predicates for testing direction class and stream initiator. */
 bool is_anydirection(tls_direction_t dir);
 bool is_unidirection(tls_direction_t dir);
 bool is_bidirection(tls_direction_t dir);
 bool is_clientinitiated(tls_direction_t dir);
 bool is_serverinitiated(tls_direction_t dir);
 
+/** High-level handshake flow currently associated with the protection state. */
 enum class tls_flow_t {
     one_rtt = 0,
     zero_rtt = 1,             // TLS 1.3
@@ -563,7 +604,10 @@ enum class tls_flow_t {
 };
 
 /**
- * @brief record number (TLS, DTLS), packet number (QUIC)
+ * @brief Record-number or packet-number protection space.
+ * @details TLS/DTLS use one record-number space. QUIC separates Initial, Handshake,
+ *          and Application Data packet-number spaces.
+ *
  * @remarks
  *          TLS, DTLS
  *          RFC 9000 12.3.  Packet Numbers
@@ -580,6 +624,11 @@ enum class protection_space_t : uint8 {
     application = 3,
 };
 
+/**
+ * @brief Bit flags recording handshake progress and close-notify state.
+ * @details These bits are session-wide milestones; per-direction handshake cursors and
+ *          record counters are maintained separately in `tls_session::session_info`.
+ */
 enum session_status_t : uint32 {
     session_status_client_hello = (1 << 0),           // 00000001
     session_status_server_hello = (1 << 1),           // 00000002
@@ -599,6 +648,7 @@ enum session_status_t : uint32 {
     session_status_server_close_notified = 0x80000000,
 };
 
+/** Internal processing flags that alter DTLS sequence-number management. */
 enum tls_internal_flag_t : uint32 {
     dont_control_dtls_sequence = (1 << 0),
     dont_control_dtls_handshake_sequence = (1 << 1),

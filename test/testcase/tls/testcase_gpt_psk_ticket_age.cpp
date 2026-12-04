@@ -11,9 +11,9 @@
 #include "testcase_gpt_common.hpp"
 
 static void test_tls13_psk_ticket_age_limit() {
-    // Action: offer tickets with obfuscated ages at and beyond the accepted ticket-age tolerance.
-    // Scenario under test: TLS 1.3 PSK ticket age seven-day limit.
-    // Expected: validate the binder for a ticket within the seven-day limit.
+    // Scenario under test: TLS 1.3 PSK ticket age is bounded by both advertised lifetime and the seven-day maximum.
+    // Action: offer zero-lifetime, in-lifetime, expired, and seven-day boundary ages with deliberately invalid binders.
+    // Expected: run binder validation only for eligible tickets; decline expired/zero-lifetime tickets and clear their resumption state.
     _test_case.begin("TLS 1.3 PSK ticket age seven-day limit");
 
     const uint32 max_ticket_lifetime = 7 * 24 * 60 * 60;
@@ -111,9 +111,9 @@ static void test_tls13_psk_ticket_age_limit() {
 }
 
 static void test_tls13_psk_expired_clienthello_fallback() {
-    // Scenario under test: TLS 1.3 expired PSK ClientHello full-handshake fallback.
-    // Action: construct a TLS 1.3-capable ClientHello.
-    // Expected: locate ClientHello session ID.
+    // Scenario under test: a TLS 1.3 ClientHello carrying an expired PSK falls back to a full handshake.
+    // Action: append an expired PSK identity to a valid ClientHello and process it on a previously established server session.
+    // Expected: decline the expired identity, clear stale ticket metadata, and complete the fresh ClientHello state transition.
     _test_case.begin("TLS 1.3 expired PSK ClientHello full-handshake fallback");
 
     tls_session client;
@@ -217,9 +217,9 @@ static void test_tls13_psk_expired_clienthello_fallback() {
 }
 
 static void test_tls13_client_ticket_age_fallback() {
-    // Scenario under test: TLS 1.3 client enforces advertised and seven-day ticket lifetime.
-    // Action: prepare the empty transcript hash for PSK binder generation.
-    // Expected: retain a usable ticket.
+    // Scenario under test: TLS 1.3 client enforces the advertised ticket lifetime and seven-day maximum before offering PSK.
+    // Action: build ClientHello offers from tickets near or beyond each lifetime boundary, including zero lifetime and future timestamps.
+    // Expected: retain only eligible tickets for resumption and omit expired, zero-lifetime, or future-dated tickets.
     _test_case.begin("TLS 1.3 client enforces advertised and seven-day ticket lifetime");
 
     constexpr uint32 max_ticket_lifetime = 7 * 24 * 60 * 60;

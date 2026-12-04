@@ -16,6 +16,12 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief ClientHello handshake message and client capability offer.
+ *
+ * Carries the client random, legacy session ID, cipher-suite and compression
+ * offers, cookie, and extension vector. Its processing also establishes
+ * negotiation inputs used by later messages, including TLS-version selection,
+ * key shares, PSK identities, and TLS 1.2 secure-renegotiation state.
  * @remarks
  *          RFC 5246 7.4.1.2.  Client Hello
  *          struct {

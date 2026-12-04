@@ -18,7 +18,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   tls_extension_type_t::key_share (0x0033)
+ * @brief Shared key-share entry and key-material helpers.
+ *
+ * Provides group-based key generation, peer public-key import, and the
+ * KeyShareEntry wire codec used by the client and server variants. Key
+ * material is stored in the session protection key container under
+ * direction-specific key identifiers.
  */
 class HOTPLACE_NET_API tls_extension_key_share : public tls_extension {
    public:
@@ -39,6 +44,13 @@ class HOTPLACE_NET_API tls_extension_key_share : public tls_extension {
     return_t write_keyshare_entry(uint16 group, const binary_t& pubkey, bool include_key_exchange, binary_t& bin);
 };
 
+/**
+ * @brief ClientHello key_share vector.
+ *
+ * Reads and imports the client's KeyShareEntry list, preserving the offered
+ * groups in the protection context. After HelloRetryRequest, serialization
+ * clears the previous client share and emits the requested retry group.
+ */
 class HOTPLACE_NET_API tls_extension_client_key_share : public tls_extension_key_share {
    public:
     tls_extension_client_key_share(tls_handshake* handshake);
@@ -56,6 +68,13 @@ class HOTPLACE_NET_API tls_extension_client_key_share : public tls_extension_key
    private:
 };
 
+/**
+ * @brief ServerHello key_share selection or HelloRetryRequest selected_group.
+ *
+ * Generates the server share for a group compatible with the client's offer,
+ * or parses the selected group and peer share from ServerHello. The
+ * add_keyshare() helper prepares the server-side ephemeral key material.
+ */
 class HOTPLACE_NET_API tls_extension_server_key_share : public tls_extension_key_share {
    public:
     tls_extension_server_key_share(tls_handshake* handshake);

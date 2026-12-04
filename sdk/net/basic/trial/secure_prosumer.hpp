@@ -19,8 +19,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   TLS
- * @sa      trial_tls_client_socket, trial_tls_server_socket
+ * @brief Bridges socket byte streams/datagrams and TLS record processing.
+ *
+ * produce() feeds received transport data into the session's record pipeline;
+ * consume() waits for application data made available by that pipeline.
+ * It also buffers bounded in-flight TLS 1.3 early-data records until the
+ * server's EncryptedExtensions decision and wakes consumers on transport close.
  */
 class HOTPLACE_NET_API secure_prosumer {
    public:

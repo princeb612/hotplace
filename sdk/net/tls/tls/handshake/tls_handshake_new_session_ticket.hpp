@@ -15,6 +15,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief NewSessionTicket message for TLS session resumption.
+ *
+ * Handles the TLS 1.2 ticket format and the TLS 1.3 ticket, nonce, lifetime,
+ * age_add, and extension fields. Ticket state is staged during processing and
+ * becomes reusable only at the corresponding authenticated handshake
+ * milestone; TLS 1.3 tickets are post-handshake messages.
+ */
 class HOTPLACE_NET_API tls_handshake_new_session_ticket : public tls_handshake {
    public:
     tls_handshake_new_session_ticket(tls_session* session);

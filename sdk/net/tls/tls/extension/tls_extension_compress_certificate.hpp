@@ -18,7 +18,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   compress_certificate (0x001b)
+ * @brief compress_certificate extension and supported compression algorithms.
+ *
+ * Maintains the ordered list of 16-bit algorithm identifiers offered for
+ * Certificate message compression. Numeric add() values are serialized as
+ * the one-byte-length-prefixed algorithm vector; clear() removes the offer.
  */
 class HOTPLACE_NET_API tls_extension_compress_certificate : public tls_extension {
    public:

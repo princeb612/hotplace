@@ -18,7 +18,14 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 5246 7.4.1.4.1.  Signature Algorithms
+ * @brief SignatureScheme vector used to constrain handshake signatures.
+ *
+ * Parses and serializes the two-byte algorithm vector and transfers the
+ * received values into the protection context. The context is selected by
+ * the parent message: ClientHello updates peer signature capabilities, while
+ * CertificateRequest records the algorithms requested for that response.
+ * @remarks
+ *          RFC 5246 7.4.1.4.1.  Signature Algorithms
  */
 class HOTPLACE_NET_API tls_extension_signature_algorithms : public tls_extension {
    public:

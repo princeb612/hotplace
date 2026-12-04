@@ -11,9 +11,9 @@
 
 #include "testcase_gpt_common.hpp"
 static void test_tls13_encrypted_extensions_write_failure_rolls_back_psk_state() {
-    // Action: serialize early_data before forcing a later EncryptedExtensions extension writer to fail.
-    // Scenario under test: EncryptedExtensions serialization fails after early_data was serialized.
-    // Expected: roll back extension-writer side effects without discarding the already-selected PSK schedule.
+    // Scenario under test: EncryptedExtensions serialization failure rolls back provisional early_data extension state.
+    // Action: serialize early_data, force a later extension writer to fail, and inspect output, PSK secrets, and handshake state.
+    // Expected: emit no partial extension vector, restore early_data acceptance state, and preserve the already-selected PSK schedule.
     _test_case.begin("TLS 1.3 EncryptedExtensions serialization failure rolls back extension state");
 
     tls_session session;
@@ -109,9 +109,9 @@ static void test_tls13_encrypted_extensions_write_failure_rolls_back_psk_state()
 }
 
 static void test_tls13_clienthello_extension_vector_message_boundary() {
-    // Action: mutate the ClientHello extension-vector length beyond the enclosing handshake body.
-    // Scenario under test: TLS 1.3 ClientHello extension vector stays inside its handshake message.
-    // Expected: reject an extension vector that crosses the ClientHello message boundary.
+    // Scenario under test: TLS 1.3 ClientHello extension vectors cannot consume bytes beyond their enclosing handshake message.
+    // Action: declare extension lengths that cross the ClientHello boundary or contain truncated extension headers/bodies.
+    // Expected: reject each malformed vector with bad_format and exactly one fatal decode_error without parsing trailing bytes.
     _test_case.begin("TLS 1.3 ClientHello extension vector stays inside its handshake message");
 
     tls_session session;
@@ -179,7 +179,7 @@ static void test_tls13_clienthello_extension_vector_message_boundary() {
 static void test_tls13_psk_modes_unknown_and_duplicate_values() {
     // Scenario under test: TLS 1.3 PSK key-exchange-modes ignores unknown values and tolerates duplicates.
     // Action: parse a non-empty PSK mode vector containing unknown or duplicate values.
-    // Expected: consume the complete PSK mode extension.
+    // Expected: consume the complete vector, ignore unknown values, and retain only distinct recognized modes.
     _test_case.begin("TLS 1.3 PSK key-exchange-modes ignores unknown values and tolerates duplicates");
 
     const std::array<std::pair<binary_t, uint8>, 3> cases = {{
@@ -204,9 +204,9 @@ static void test_tls13_psk_modes_unknown_and_duplicate_values() {
 }
 
 static void test_tls13_psk_modes_malformed_length_alert() {
-    // Action: parse empty and length-mismatched psk_key_exchange_modes vectors.
-    // Scenario under test: TLS 1.3 PSK key-exchange-modes malformed vector decode_error.
-    // Expected: reject an empty or length-mismatched PSK mode vector.
+    // Scenario under test: TLS 1.3 psk_key_exchange_modes rejects empty and length-mismatched vectors.
+    // Action: parse an empty vector and a vector whose declared element count exceeds its available bytes.
+    // Expected: reject each malformed vector with bad_format and exactly one fatal decode_error.
     _test_case.begin("TLS 1.3 PSK key-exchange-modes malformed vector decode_error");
 
     const std::array<binary_t, 2> malformed_extensions = {
@@ -230,9 +230,9 @@ static void test_tls13_psk_modes_malformed_length_alert() {
 }
 
 static void test_tls13_psk_extension_message_context() {
-    // Action: parse pre_shared_key in an EncryptedExtensions message context.
-    // Scenario under test: TLS 1.3 pre_shared_key extension message context.
-    // Expected: reject pre_shared_key in EncryptedExtensions.
+    // Scenario under test: TLS 1.3 pre_shared_key is restricted to its permitted handshake-message context.
+    // Action: parse pre_shared_key as an EncryptedExtensions extension.
+    // Expected: reject the invalid context with one fatal illegal_parameter and do not commit PSK selection state.
     _test_case.begin("TLS 1.3 pre_shared_key extension message context");
 
     tls_session session;
@@ -250,9 +250,9 @@ static void test_tls13_psk_extension_message_context() {
 }
 
 static void test_tls13_server_psk_extension_malformed_length_alert() {
-    // Action: parse ServerHello pre_shared_key extensions with one- and three-byte selected_identity bodies.
-    // Scenario under test: TLS 1.3 ServerHello PSK selected_identity malformed length alert.
-    // Expected: reject a selected_identity body whose length is not exactly two bytes.
+    // Scenario under test: TLS 1.3 ServerHello PSK selected_identity must contain exactly two bytes.
+    // Action: parse pre_shared_key extensions with one- and three-byte selected_identity bodies.
+    // Expected: reject each malformed body with bad_format and exactly one fatal decode_error.
     _test_case.begin("TLS 1.3 ServerHello PSK selected_identity malformed length alert");
 
     const std::array<binary_t, 2> malformed_extensions = {

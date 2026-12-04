@@ -130,9 +130,9 @@ static bool exchange_tls12_interleaved_application_records(tls_session& writer, 
 }
 
 void test_tls13_finished_rejects_invalid_verify_data_with_decrypt_error() {
-    // Action: corrupt only the verify_data of an otherwise valid TLS 1.3 Server Finished.
-    // Scenario under test: peer Finished authentication failure.
-    // Expected: return verification_failure and queue exactly one fatal decrypt_error.
+    // Scenario under test: a peer's TLS 1.3 Finished verify_data fails authentication.
+    // Action: serialize a valid Server Finished, corrupt only verify_data, and process it at the peer.
+    // Expected: return verification_failure, do not commit Finished state, and queue exactly one fatal decrypt_error.
     _test_case.begin("TLS 1.3 invalid Finished verify_data produces fatal decrypt_error");
 
     tls_session writer;

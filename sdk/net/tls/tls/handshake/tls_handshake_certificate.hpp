@@ -15,6 +15,12 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief TLS Certificate handshake message for server or client identity.
+ *
+ * Encodes and consumes the certificate list using the TLS-version-specific
+ * body layout. TLS 1.3 additionally carries request_context and per-certificate
+ * extensions; the explicit empty-certificate option is restricted to a
+ * client's post-handshake-authentication response.
  * @remarks
  *          RFC 5246 7.4.2.  Server Certificate
  *          RFC 5246 7.4.6.  Client Certificate

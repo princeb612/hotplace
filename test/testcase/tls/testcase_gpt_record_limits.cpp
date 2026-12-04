@@ -8,9 +8,9 @@
 #include "testcase_gpt_common.hpp"
 
 static void test_tls_record_size_limits() {
-    // Action: Action: construct TLS records at and beyond the plaintext and ciphertext size ceilings.
-    // Scenario under test: TLS record plaintext and ciphertext size limits.
-    // Expected: allow TLS 1.3 plaintext header length at 2^14.
+    // Scenario under test: TLS and DTLS record plaintext/ciphertext size ceilings.
+    // Action: exercise inbound header parsing, complete receive processing, and outbound serialization at and beyond each protocol-version limit.
+    // Expected: accept exact boundaries, reject oversized records before publication or encryption, and queue the required fatal record_overflow for inbound violations.
     _test_case.begin("TLS record plaintext and ciphertext size limits");
 
     // Inbound TLS 1.3: plaintext records are limited to 2^14; protected records to 2^14+256.
@@ -153,6 +153,8 @@ static void test_tls_record_size_limits() {
 
 static void test_tls_record_size_limit_extension() {
     // Scenario under test: TLS record_size_limit extension negotiation and enforcement.
+    // Action: serialize and parse ClientHello, TLS 1.2 ServerHello, and TLS 1.3 EncryptedExtensions values, then exercise inbound and outbound plaintext limits.
+    // Expected: accept valid offered limits, reject invalid or unsolicited acknowledgements with the protocol alert, and enforce the negotiated limit in both directions.
     // Action: serialize record_size_limit in ClientHello.
     // Expected: encode extension type and uint16 limit.
     _test_case.begin("TLS record_size_limit extension negotiation and enforcement");

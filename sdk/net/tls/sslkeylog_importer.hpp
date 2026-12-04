@@ -3,6 +3,8 @@
  * @file   sslkeylog_importer.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          Imports NSS SSLKEYLOGFILE entries and supplies matching secrets to TLS sessions.
+ *          Entries are indexed by the ClientHello random and applied through a session hook.
  *
  * Revision History
  * Date         Name                Description
@@ -20,11 +22,21 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief   Process-wide importer for NSS SSLKEYLOGFILE entries.
+ * @details Supports TLS 1.2 CLIENT_RANDOM and the TLS 1.3 handshake-traffic,
+ *          application-traffic, and exporter secret labels shown in the example below.
+ *          Imported values are associated with a connection by its ClientHello random.
+ */
 class HOTPLACE_NET_API sslkeylog_importer {
    public:
+    /** @return The process-wide importer instance, after initializing its label table. */
     static sslkeylog_importer* get_instance();
 
     /**
+     * @brief Import one line in the NSS key-log text format.
+     * @details The line consists of a supported label, a ClientHello random in hex,
+     *          and the corresponding secret in hex, separated by spaces.
      * @example
      *          auto sslkeylog = sslkeylog_importer::get_instance();
      *          sslkeylog->attach(&session);
@@ -39,7 +51,15 @@ class HOTPLACE_NET_API sslkeylog_importer {
      */
     sslkeylog_importer& operator<<(const std::string& secret);
 
+    /**
+     * @brief Attach the importer to a TLS session.
+     * @details Enables use of the imported pre-master/master or traffic secrets and
+     *          installs a session-status hook that loads entries matching ClientHello random.
+     * @param session Session to receive imported secrets; must not be null.
+     */
     return_t attach(tls_session* session);
+
+    /** Remove all currently imported key-log entries. */
     void clear();
 
    protected:

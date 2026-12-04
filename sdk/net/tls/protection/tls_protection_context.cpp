@@ -21,7 +21,7 @@
 namespace hotplace {
 namespace net {
 
-protection_context::protection_context() : _signature_algorithms_offered(false), _cipher_suite(0) {}
+protection_context::protection_context() : _signature_algorithms_offered(false), _client_hello_extension_offer_observed(false), _cipher_suite(0) {}
 
 return_t protection_context::negotiate(tls_session* session, tls_version_t minspec, tls_version_t maxspec, uint16& cs, tls_version_t& tlsver) {
     return_t ret = errorcode_t::success;
@@ -75,6 +75,27 @@ protection_context& protection_context::add_keyshare_group(tls_group_t group) {
     _keyshare_set.insert(group);
     return *this;
 }
+
+void protection_context::clear_client_hello_extension_offer() {
+    _client_hello_extension_types.clear();
+    _client_hello_extension_offer_observed = false;
+}
+
+void protection_context::begin_client_hello_extension_offer() {
+    clear_client_hello_extension_offer();
+    _client_hello_extension_offer_observed = true;
+}
+
+protection_context& protection_context::add_client_hello_extension_type(uint16 type) {
+    _client_hello_extension_types.insert(type);
+    return *this;
+}
+
+bool protection_context::is_client_hello_extension_type_offered(uint16 type) const {
+    return _client_hello_extension_types.end() != _client_hello_extension_types.find(type);
+}
+
+bool protection_context::has_client_hello_extension_offer() const { return _client_hello_extension_offer_observed; }
 
 void protection_context::clear_cipher_suites() { _cipher_suites.clear(); }
 
@@ -164,6 +185,8 @@ void protection_context::for_each_keyshare_groups(std::function<void(tls_group_t
 }
 
 void protection_context::clear() {
+    _client_hello_extension_types.clear();
+    _client_hello_extension_offer_observed = false;
     clear_cipher_suites();
     clear_signature_algorithms();
     clear_certificate_request_signature_algorithms();
@@ -232,7 +255,13 @@ static bool tls12_signature_scheme_compatible(const protection_context& peer, co
 return_t protection_context::select_from(const protection_context& other, tls_session* session, tls_version_t minspec, tls_version_t maxspec) {
     return_t ret = errorcode_t::success;
     __try2 {
+        // Keep the corresponding ClientHello offer while replacing the
+        // unselected capabilities with the negotiated protection state.
+        auto client_hello_extension_types = other._client_hello_extension_types;
+        bool client_hello_extension_offer_observed = other._client_hello_extension_offer_observed;
         clear();
+        _client_hello_extension_types = std::move(client_hello_extension_types);
+        _client_hello_extension_offer_observed = client_hello_extension_offer_observed;
 
         if (nullptr == session) {
             ret = errorcode_t::invalid_parameter;

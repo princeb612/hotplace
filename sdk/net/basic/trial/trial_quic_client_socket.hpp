@@ -17,7 +17,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   QUIC server socket
+ * @brief Trial QUIC client socket using TLS 1.3 session machinery.
+ *
+ * Derives from the secure client transport base, fixes the configured TLS
+ * version to TLS 1.3, and identifies itself as a QUIC client scheme. QUIC
+ * packet and stream transport behavior is supplied by the surrounding
+ * transport integration rather than this declaration.
  */
 class HOTPLACE_NET_API trial_quic_client_socket : public secure_client_socket {
    public:

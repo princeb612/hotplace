@@ -15,6 +15,13 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief Finished handshake message and handshake-key confirmation.
+ *
+ * Verifies or generates the Finished MAC using the version-specific key
+ * schedule, advances the transcript and negotiated secrets, and records the
+ * endpoint's Finished state. TLS 1.3 also changes the traffic-key epoch;
+ * post-handshake-authentication Finished is handled without restarting the
+ * connection's application-data epoch.
  * @remarks
  *          RFC 5246 7.4.9.  Finished
  * @example

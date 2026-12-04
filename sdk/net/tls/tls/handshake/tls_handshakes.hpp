@@ -15,6 +15,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Ordered collection and stream codec for handshake messages.
+ *
+ * Reads consecutive handshake messages from a TLS/DTLS handshake stream,
+ * constructs the matching concrete type, and retains successfully parsed
+ * messages. It also serializes the collection in order and exposes lookup,
+ * iteration, ownership, and DTLS message-sequence helpers.
+ */
 class HOTPLACE_NET_API tls_handshakes {
    public:
     tls_handshakes();

@@ -14,6 +14,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief DTLS HelloVerifyRequest message.
+ *
+ * Carries the server cookie used to validate return reachability before
+ * proceeding with a DTLS handshake. The cookie is reflected in the client's
+ * subsequent ClientHello; this message is distinct from TLS 1.3
+ * HelloRetryRequest.
+ */
 class HOTPLACE_NET_API tls_handshake_hello_verify_request : public tls_handshake {
    public:
     tls_handshake_hello_verify_request(tls_session* session);

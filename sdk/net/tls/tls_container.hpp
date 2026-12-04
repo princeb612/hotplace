@@ -3,6 +3,8 @@
  * @file   tls_container.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          Ordered, reference-counted containers for TLS records, handshakes, extensions,
+ *          and QUIC packets or frames. A flag optionally enforces one item per entity type.
  *
  * Revision History
  * Date         Name                Description
@@ -22,33 +24,20 @@
 
 namespace hotplace {
 namespace net {
-/**
- * generalization
- *   tls_records
- *   tls_handshakes
- *   tls_extensions
- *   quic_packets
- *   quic_frames
- * TYPE_PTR
- *   tls_record*
- *   tls_handshake*
- *   tls_extension*
- *   quic_packet*
- *   quic_frame*
- * public member methods
- *   ENTITY_TYPE get_type()
- *   addref()
- *   release()
- * distinct_type_in_container
- *   tls_records     no
- *   tls_handshakes  yes
- *   tls_extensions  yes
- *   quic_packets    no
- *   quic_frames     yes
- */
+/** Flags controlling the uniqueness policy of a TLS entity container. */
 enum tls_container_flag_t {
     distinct_type_in_container = (1 << 0),
 };
+
+/**
+ * @brief Generic ordered container for reference-counted TLS/QUIC entities.
+ * @details Items are stored in insertion order. When `distinct_type_in_container` is
+ *          enabled, a type-indexed dictionary supports lookup by entity type and rejects
+ *          a second item of an existing type. `upref` controls whether `add()` acquires
+ *          an additional reference before the entity is stored.
+ * @remarks The standard TLS/QUIC record and packet collections permit repeated types;
+ *          handshake, extension, and frame collections commonly enable distinct types.
+ */
 template <typename TYPE_PTR, typename ENTITY_TYPE>
 class t_tls_container {
    public:
@@ -57,6 +46,13 @@ class t_tls_container {
     t_tls_container(t_tls_container&& other) { *this = std::move(other); }
     virtual ~t_tls_container() { clear(); }
 
+    /**
+     * @brief Append an entity to the container.
+     * @param item Entity to store; null pointers are ignored.
+     * @param upref If true, increment the entity reference count before storing it.
+     * @return `success` when accepted, or `not_available` when its type is already
+     *         present in a distinct-type container.
+     */
     return_t add(TYPE_PTR item, bool upref = false) {
         return_t ret = errorcode_t::success;
         if (item) {
@@ -88,7 +84,13 @@ class t_tls_container {
     }
     return_t operator<<(TYPE_PTR item) { return add(item); }
     /**
-     * do { } while (errorcode_t::success == returnof_func);
+     * @brief Visit stored entities in insertion order.
+     * @details Iteration stops when the callback returns a value other than `success`;
+     *          that callback result is returned to the caller.
+     * @example
+     *          container.for_each([](auto item) -> return_t {
+     *              return process(item);
+     *          });
      */
     return_t for_each(std::function<return_t(TYPE_PTR)> func) {
         return_t ret = errorcode_t::success;
@@ -104,7 +106,10 @@ class t_tls_container {
         return ret;
     }
     /**
-     * tls_handshake, tls_extension
+     * @brief Find an entity by type in a distinct-type container.
+     * @param type Entity type used as the dictionary key.
+     * @param upref If true, increment the returned entity's reference count.
+     * @return The matching entity, or null when no matching type is present.
      */
     TYPE_PTR get(ENTITY_TYPE type, bool upref) {
         critical_section_guard guard(_lock);
@@ -118,6 +123,12 @@ class t_tls_container {
         }
         return obj;
     }
+    /**
+     * @brief Return the entity at an insertion-order index.
+     * @param index Zero-based position in the container.
+     * @param upref If true, increment the returned entity's reference count.
+     * @throws exception with `out_of_range` when index is outside the container.
+     */
     TYPE_PTR getat(size_t index, bool upref = false) {
         critical_section_guard guard(_lock);
         TYPE_PTR obj = nullptr;
@@ -134,6 +145,7 @@ class t_tls_container {
     TYPE_PTR operator[](size_t index) { return getat(index); }
     bool empty() const { return _members.empty(); }
     size_t size() const { return _members.size(); }
+    /** Release all stored entities and clear both the ordered list and type index. */
     void clear() {
         critical_section_guard guard(_lock);
         for (auto& item : _members) {
@@ -143,7 +155,10 @@ class t_tls_container {
         _dictionary.clear();
     }
     /**
-     * @return  if exists return true, else false
+     * @brief Find every insertion-order index whose entity has the requested type.
+     * @param indexes Receives the matching zero-based indexes; cleared before searching.
+     * @param size Receives the current number of stored entities.
+     * @return True when at least one match exists.
      */
     bool find(ENTITY_TYPE type, std::vector<size_t>& indexes, size_t& size) {
         indexes.clear();
@@ -157,7 +172,9 @@ class t_tls_container {
         return false == indexes.empty();
     }
     /**
-     * move tls_extension_type_t::pre_shared_key to back
+     * @brief Move the first entity matching a caller-defined type projection to the end.
+     * @details The projection is evaluated for each entity; the container's relative
+     *          order is preserved by rotation. Returns true only when an item moved.
      */
     template <typename F>
     bool move_to_back(ENTITY_TYPE type, F&& func) {
@@ -173,9 +190,14 @@ class t_tls_container {
         return ret;
     }
 
+    /** Return the current container uniqueness flags. */
     uint32 get_flags() const { return _flags; }
 
     /**
+     * @brief Replace the container's uniqueness flags.
+     * @details Clearing `distinct_type_in_container` allows multiple entities of the
+     *          same type, which is useful for wire sequences that permit repetitions.
+     *
      * sketch
      *
      *  // special case - 2 NST in 1 CRYPTO FRAME
@@ -193,6 +215,7 @@ class t_tls_container {
      */
     void set_flags(uint32 flags) { _flags = flags; }
 
+    /** Copy entities and acquire one reference for each copied member. */
     t_tls_container& operator=(const t_tls_container& other) {
         _flags = other._flags;
         _members = other._members;
@@ -202,6 +225,7 @@ class t_tls_container {
         _dictionary = other._dictionary;
         return *this;
     }
+    /** Transfer the member list and type index from the source container. */
     t_tls_container& operator=(t_tls_container&& other) {
         _flags = std::move(other._flags);
         _members = std::move(other._members);
@@ -217,6 +241,7 @@ class t_tls_container {
     std::vector<TYPE_PTR> _members;
 };
 
+/** Convenience container that enables `distinct_type_in_container` by default. */
 template <typename TYPE_PTR, typename ENTITY_TYPE>
 class t_tls_distinct_container : public t_tls_container<TYPE_PTR, ENTITY_TYPE> {
    public:

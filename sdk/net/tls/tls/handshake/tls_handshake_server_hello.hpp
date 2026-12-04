@@ -15,6 +15,12 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief ServerHello handshake message and negotiated parameter selection.
+ *
+ * Carries the server random, echoed legacy session ID, selected cipher suite,
+ * legacy version field, and response extensions. For TLS 1.3, the supported
+ * version and key share are negotiated through extensions; a HelloRetryRequest
+ * is represented using the ServerHello message type with its special random.
  * @remarks
  *          RFC 5246 7.4.1.3.  Server Hello
  *          struct {

@@ -15,6 +15,12 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief CertificateVerify handshake authentication message.
+ *
+ * Signs or verifies the handshake transcript using the private key or public
+ * key associated with the peer certificate. TLS 1.3 applies the role-specific
+ * CertificateVerify context string and validates the selected scheme against
+ * the applicable signature-algorithm offer, including the active PHA request.
  * @remarks
  *          RFC 5246 7.4.8.  Certificate Verify
  * @example

@@ -14,6 +14,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Factory for concrete handshake-message objects.
+ *
+ * Selects a message implementation from its wire handshake type and the
+ * session's negotiated protocol version. Types without a dedicated
+ * implementation, and CertificateRequest outside TLS 1.3, use the unknown
+ * message handler.
+ */
 class HOTPLACE_NET_API tls_handshake_builder {
    public:
     tls_handshake_builder();

@@ -25,7 +25,12 @@ namespace net {
 class tls_handshake_certificate_request;
 
 /**
- * @brief   TLS server socket
+ * @brief TLS stream server with per-connection secure-prosumer state.
+ *
+ * Creates TLS sessions for accepted sockets, configures version bounds and
+ * handshake status callbacks, and routes received records and application
+ * data through secure_prosumer. It also exposes protected TLS 1.3 ticket
+ * issuance and post-handshake client-authentication requests.
  */
 class HOTPLACE_NET_API trial_tls_server_socket : public naive_tcp_server_socket {
    public:

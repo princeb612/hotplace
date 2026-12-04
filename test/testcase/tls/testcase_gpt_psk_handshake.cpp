@@ -15,7 +15,10 @@ void testcase_gpt_psk_handshake_flight();
 void testcase_gpt_psk_handshake_key_schedule();
 
 void testcase_gpt_psk_handshake() {
-    testcase_gpt_psk_handshake_hrr();
-    testcase_gpt_psk_handshake_flight();
+    // Start with the isolated PSK key-schedule derivation and prerequisites.
     testcase_gpt_psk_handshake_key_schedule();
+    // Exercise the composed PSK server flight.
+    testcase_gpt_psk_handshake_flight();
+    // Finish with the HRR retry and CertificateRequest integration.
+    testcase_gpt_psk_handshake_hrr();
 }

@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_session_ticket_wire.cpp
  * @author GPT
- * @desc   TLS 1.2 EMS and SessionTicket extension wire/handshake negotiation.
+ * @desc   TLS 1.2 SessionTicket extension wire and handshake negotiation tests.
  */
 
 #include <algorithm>
@@ -11,137 +11,6 @@
 #include <vector>
 
 #include "testcase_gpt_common.hpp"
-
-void test_tls12_extended_master_secret_extension_wire_validation() {
-    // Scenario under test: RFC 7627 EMS extension wire shape and handshake context.
-    // Action: parse valid empty ClientHello/ServerHello extensions and malformed variants.
-    // Expected: accept only the empty extension in its two permitted TLS 1.2 handshake messages.
-
-    _test_case.begin("TLS 1.2 Extended Master Secret extension wire validation");
-
-    const binary_t ems_extension{0x00, 0x17, 0x00, 0x00};
-
-    tls_session client_session;
-    client_session.set_type(session_type_t::tls);
-    client_session.get_tls_protection().set_tls_version(tls1_2);
-    tls_handshake_client_hello client_hello(&client_session);
-    return_t ret = client_hello.get_extensions().read(&client_hello, from_client, ems_extension);
-    _test_case.test(ret, __FUNCTION__, "accept an empty EMS extension in ClientHello");
-
-    tls_session server_session;
-    server_session.set_type(session_type_t::tls);
-    server_session.get_tls_protection().set_tls_version(tls1_2);
-    tls_handshake_server_hello server_hello(&server_session);
-    ret = server_hello.get_extensions().read(&server_hello, from_server, ems_extension);
-    _test_case.test(ret, __FUNCTION__, "accept an empty EMS extension in ServerHello");
-
-    tls_session client_write_session;
-    client_write_session.set_type(session_type_t::tls);
-    client_write_session.get_tls_protection().set_tls_version(tls1_2);
-    tls_handshake_client_hello outgoing_client_hello(&client_write_session);
-    outgoing_client_hello.get_extensions().add(tls_extension_type_t::extended_master_secret, from_client, &outgoing_client_hello);
-    binary_t client_wire;
-    ret = outgoing_client_hello.get_extensions().write(from_client, client_wire);
-    _test_case.test(ret, __FUNCTION__, "serialize an empty EMS extension in ClientHello");
-    _test_case.assert(ems_extension == client_wire, __FUNCTION__, "encode the exact RFC 7627 EMS extension bytes");
-
-    tls_session server_write_session;
-    server_write_session.set_type(session_type_t::tls);
-    server_write_session.get_tls_protection().set_tls_version(tls1_2);
-    tls_handshake_server_hello outgoing_server_hello(&server_write_session);
-    outgoing_server_hello.get_extensions().add(tls_extension_type_t::extended_master_secret, from_server, &outgoing_server_hello);
-    binary_t server_wire;
-    ret = outgoing_server_hello.get_extensions().write(from_server, server_wire);
-    _test_case.test(ret, __FUNCTION__, "serialize an empty EMS extension in ServerHello");
-    _test_case.assert(ems_extension == server_wire, __FUNCTION__, "encode the exact RFC 7627 EMS acknowledgement bytes");
-
-    tls_session malformed_session;
-    malformed_session.set_type(session_type_t::tls);
-    malformed_session.get_tls_protection().set_tls_version(tls1_2);
-    tls_handshake_client_hello malformed_client_hello(&malformed_session);
-    const binary_t non_empty_ems_extension{0x00, 0x17, 0x00, 0x01, 0x00};
-    ret = malformed_client_hello.get_extensions().read(&malformed_client_hello, from_client, non_empty_ems_extension);
-    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject non-empty EMS extension_data");
-    size_t decode_error_count = test_count_fatal_alert(malformed_session, from_client, tls_alertdesc_t::decode_error);
-    _test_case.assert(1 == decode_error_count, __FUNCTION__, "queue exactly one fatal decode_error for non-empty EMS extension_data");
-
-    tls_session context_session;
-    context_session.set_type(session_type_t::tls);
-    context_session.get_tls_protection().set_tls_version(tls1_2);
-    tls_handshake_client_key_exchange client_key_exchange(&context_session);
-    ret = client_key_exchange.get_extensions().read(&client_key_exchange, from_client, ems_extension);
-    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject EMS in ClientKeyExchange");
-    size_t illegal_parameter_count = test_count_fatal_alert(context_session, from_client, tls_alertdesc_t::illegal_parameter);
-    _test_case.assert(1 == illegal_parameter_count, __FUNCTION__, "queue exactly one fatal illegal_parameter for EMS in an invalid handshake context");
-
-    tls_session write_session;
-    write_session.set_type(session_type_t::tls);
-    write_session.get_tls_protection().set_tls_version(tls1_2);
-    tls_handshake_client_key_exchange invalid_write(&write_session);
-    invalid_write.get_extensions().add(tls_extension_type_t::extended_master_secret, from_client, &invalid_write);
-    binary_t invalid_wire;
-    ret = invalid_write.get_extensions().write(from_client, invalid_wire);
-    _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "refuse to serialize EMS outside ClientHello or ServerHello");
-    _test_case.assert(invalid_wire.empty(), __FUNCTION__, "do not emit bytes for an EMS extension in an invalid context");
-}
-
-void test_tls12_client_key_exchange_postprocess_failure() {
-    // Scenario under test: TLS 1.2 ClientKeyExchange key-schedule failure.
-    // Action: process a structurally valid ClientKeyExchange without the negotiated
-    //         key-exchange keys required to derive the pre-master secret.
-    // Expected: propagate the calculation error, send fatal internal_error, and
-    //           do not advance the handshake state.
-
-    class testable_client_key_exchange : public tls_handshake_client_key_exchange {
-       public:
-        using tls_handshake_client_key_exchange::tls_handshake_client_key_exchange;
-
-        return_t prepare_header(const byte_t* stream, size_t size) {
-            size_t pos = 0;
-            return do_read_header(from_client, stream, size, pos);
-        }
-
-        return_t run_postprocess(const byte_t* stream, size_t size) { return do_postprocess(from_client, tls_io_operation_t::read, stream, size); }
-    };
-
-    _test_case.begin("TLS 1.2 ClientKeyExchange postprocess failure");
-
-    // A transcript hash cannot be created before a cipher suite selects its hash.
-    // The protection API must report that condition instead of silently succeeding.
-    tls_session no_suite_session;
-    no_suite_session.set_type(session_type_t::tls);
-    no_suite_session.get_tls_protection().set_tls_version(tls1_2);
-    const byte_t transcript_probe[] = {static_cast<byte_t>(tls_handshake_type_t::client_hello)};
-    return_t transcript_ret = no_suite_session.get_tls_protection().update_transcript_hash(&no_suite_session, transcript_probe, sizeof(transcript_probe));
-    _test_case.assert(errorcode_t::not_supported == transcript_ret, __FUNCTION__, "report unavailable transcript hash when no cipher suite is selected");
-    binary_t transcript_digest;
-    transcript_ret = no_suite_session.get_tls_protection().calc_transcript_hash(&no_suite_session, transcript_probe, sizeof(transcript_probe), transcript_digest);
-    _test_case.assert(errorcode_t::not_supported == transcript_ret, __FUNCTION__, "propagate transcript update failure from calc_transcript_hash");
-
-    tls_session session;
-    session.set_type(session_type_t::tls);
-    auto& protection = session.get_tls_protection();
-    protection.set_tls_version(tls1_2);
-    protection.set_cipher_suite(0xc02f);  // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
-    session.update_session_status(session_status_server_hello_done);
-
-    const binary_t client_key_exchange_message{
-        static_cast<byte_t>(tls_handshake_type_t::client_key_exchange),
-        0x00,
-        0x00,
-        0x00,
-    };
-    testable_client_key_exchange client_key_exchange(&session);
-    return_t ret = client_key_exchange.prepare_header(client_key_exchange_message.data(), client_key_exchange_message.size());
-    _test_case.test(ret, __FUNCTION__, "parse the ClientKeyExchange handshake header");
-
-    ret = client_key_exchange.run_postprocess(client_key_exchange_message.data(), client_key_exchange_message.size());
-    _test_case.assert(errorcode_t::not_found == ret, __FUNCTION__, "propagate missing key-exchange material instead of reporting success");
-    _test_case.assert(0 == session.get_session_status(), __FUNCTION__, "do not advance ClientKeyExchange status after key-schedule failure");
-
-    size_t internal_error_count = test_count_fatal_alert(session, from_client, tls_alertdesc_t::internal_error);
-    _test_case.assert(1 == internal_error_count, __FUNCTION__, "queue exactly one fatal internal_error for local key-schedule failure");
-}
 
 void test_tls12_session_ticket_extension_wire_behavior() {
     // Scenario under test: TLS 1.2 SessionTicket extension offer and acknowledgement.
@@ -373,6 +242,15 @@ void test_tls12_session_ticket_handshake_negotiation() {
         server_hello->set_random(binary_t(32, 0x5a));
         if (force_acknowledgement) {
             server_hello->get_extensions().add(tls_extension_type_t::session_ticket, from_server, server_hello);
+        }
+        // This negative test must put an intentionally invalid acknowledgement
+        // on the wire so the client receive path can reject it. The production
+        // ServerHello writer now validates the server's effective offer set,
+        // so authorize the synthetic response only in this isolated server
+        // fixture. The client's independently captured ClientHello offer stays
+        // unchanged and must still trigger unsupported_extension.
+        if (force_acknowledgement && (false == offer_ticket)) {
+            server.get_tls_protection().get_protection_context().add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::session_ticket));
         }
 
         tls_record_handshake server_record(&server);

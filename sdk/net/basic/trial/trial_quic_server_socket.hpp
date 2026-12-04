@@ -17,7 +17,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   QUIC server socket
+ * @brief Trial QUIC server socket specialization of the DTLS server shell.
+ *
+ * Reuses the server-side session/socket scaffolding and advertises the QUIC
+ * trial-server scheme. Its QUIC handshake composition is handled by
+ * tls_composer; this class itself adds no separate socket I/O interface.
  */
 class HOTPLACE_NET_API trial_quic_server_socket : public trial_dtls_server_socket {
    public:

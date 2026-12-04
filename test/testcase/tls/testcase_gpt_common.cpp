@@ -7,6 +7,47 @@
 
 #include "testcase_gpt_common.hpp"
 
+#include <utility>
+
+bool test_install_tls13_client_identity(tls_session& session) {
+    EVP_PKEY_CTX_ptr keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+    EVP_PKEY* generated_pkey = nullptr;
+    const bool key_generated = (nullptr != keygen.get()) && (1 == EVP_PKEY_keygen_init(keygen.get())) && (1 == EVP_PKEY_CTX_set_rsa_keygen_bits(keygen.get(), 2048)) &&
+                               (1 == EVP_PKEY_keygen(keygen.get(), &generated_pkey));
+    EVP_PKEY_ptr pkey(generated_pkey);
+    if (false == key_generated) {
+        return false;
+    }
+
+    X509_ptr certificate(X509_new());
+    bool certificate_created = (nullptr != certificate.get()) && (1 == X509_set_version(certificate.get(), 2)) &&
+                               (1 == ASN1_INTEGER_set(X509_get_serialNumber(certificate.get()), 1)) &&
+                               (nullptr != X509_gmtime_adj(X509_get_notBefore(certificate.get()), 0)) &&
+                               (nullptr != X509_gmtime_adj(X509_get_notAfter(certificate.get()), 3600)) && (1 == X509_set_pubkey(certificate.get(), pkey.get()));
+    X509_NAME* subject = certificate_created ? const_cast<X509_NAME*>(X509_get_subject_name(certificate.get())) : nullptr;
+    certificate_created = certificate_created && (nullptr != subject) &&
+                          (1 == X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("PHA Client"), -1, -1, 0)) &&
+                          (1 == X509_set_subject_name(certificate.get(), subject)) && (1 == X509_set_issuer_name(certificate.get(), subject)) &&
+                          (1 < X509_sign(certificate.get(), pkey.get(), EVP_sha256()));
+    if (false == certificate_created) {
+        return false;
+    }
+
+    auto& keys = session.get_tls_protection().get_key();
+    hotplace::crypto::crypto_key_object private_key(pkey.get(), hotplace::crypto::keydesc(KID_TLS_CLIENT_CERTIFICATE_PRIVATE));
+    hotplace::crypto::crypto_key_object public_certificate(pkey.get(), certificate.get(), hotplace::crypto::keydesc(KID_TLS_CLIENT_CERTIFICATE_PUBLIC));
+    pkey.reset();
+    certificate.reset();
+
+    return_t ret = keys.add(std::move(private_key), true);
+    if (errorcode_t::success != ret) {
+        return false;
+    }
+
+    ret = keys.add(std::move(public_certificate), true);
+    return errorcode_t::success == ret;
+}
+
 testable_tls_handshake_certificate_verify::testable_tls_handshake_certificate_verify(tls_session* session) : tls_handshake_certificate_verify(session) {}
 
 return_t testable_tls_handshake_certificate_verify::sign_for_test(const EVP_PKEY* pkey, tls_direction_t dir, tls_sigscheme_t& scheme, binary_t& signature) {

@@ -18,7 +18,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   DTLS server socket
+ * @brief UDP server endpoint that creates and drives per-peer DTLS sessions.
+ *
+ * dtls_open() creates a DTLS session context for an accepted peer, while
+ * dtls_handshake() installs the composer status hook used to send server
+ * handshake flights. recvfrom() separates incoming handshake/alert bytes
+ * from application records; sendto() serializes application data as DTLS.
  */
 class HOTPLACE_NET_API trial_dtls_server_socket : public naive_udp_server_socket {
    public:

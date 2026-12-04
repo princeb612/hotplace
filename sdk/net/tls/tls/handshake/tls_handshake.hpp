@@ -17,6 +17,15 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Common TLS and DTLS handshake-message representation.
+ *
+ * Owns the associated session reference, message type, parsed header/body
+ * bounds, extension collection, and DTLS fragmentation metadata. The public
+ * read/write entry points run the message-specific preprocessing, body
+ * codec, postprocessing, and scheduled session transitions in protocol order.
+ * Concrete handshake classes specialize those stages through do_* hooks.
+ */
 class HOTPLACE_NET_API tls_handshake {
     friend class dtls_record_publisher;
     friend class tls_handshakes;

@@ -391,19 +391,34 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                         }
                     }
                 } else {
-                    hs->get_extensions()
-                        .add(tls_extension_type_t::renegotiation_info, dir, hs, nullptr)
-                        .add(tls_extension_type_t::ec_point_formats, dir, hs,
-                             [](tls_extension* extension) -> return_t {
-                                 (*(tls_extension_ec_point_formats*)extension).add("uncompressed");
-                                 return errorcode_t::success;
-                             })
-                        .add(tls_extension_type_t::supported_groups, dir, hs,  //
-                             [&](tls_extension* extension) -> return_t {
-                                 auto group = protection.get_protection_context().get0_supported_group();
-                                 (*(tls_extension_supported_groups*)extension).add(group);
-                                 return errorcode_t::success;
-                             });
+                    auto& client_hello_offer = protection.get_protection_context();
+                    bool client_hello_offer_observed = client_hello_offer.has_client_hello_extension_offer();
+
+                    // RFC 5246 §7.4.1.4: a TLS 1.2 ServerHello may only
+                    // include extension types present in the corresponding
+                    // ClientHello (including the recorded RFC 5746 SCSV
+                    // exception for renegotiation_info).
+                    if ((false == client_hello_offer_observed) ||
+                        client_hello_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::renegotiation_info))) {
+                        hs->get_extensions().add(tls_extension_type_t::renegotiation_info, dir, hs, nullptr);
+                    }
+
+                    if ((false == client_hello_offer_observed) ||
+                        client_hello_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::ec_point_formats))) {
+                        hs->get_extensions().add(tls_extension_type_t::ec_point_formats, dir, hs, [](tls_extension* extension) -> return_t {
+                            (*(tls_extension_ec_point_formats*)extension).add("uncompressed");
+                            return errorcode_t::success;
+                        });
+                    }
+
+                    if ((false == client_hello_offer_observed) ||
+                        client_hello_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::supported_groups))) {
+                        hs->get_extensions().add(tls_extension_type_t::supported_groups, dir, hs, [&](tls_extension* extension) -> return_t {
+                            auto group = protection.get_protection_context().get0_supported_group();
+                            (*(tls_extension_supported_groups*)extension).add(group);
+                            return errorcode_t::success;
+                        });
+                    }
                 }
 
                 if (hook) {

@@ -19,7 +19,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   RFC 8446 4.2.10.  Early Data Indication
+ * @brief TLS 1.3 early_data indication for 0-RTT and ticket parameters.
+ *
+ * The body is empty in ClientHello and EncryptedExtensions; in NewSessionTicket
+ * it carries the ticket's uint32 max_early_data_size. Processing validates
+ * the handshake-message/direction context and coordinates the offer or
+ * acceptance with the session's early-data state.
  */
 class HOTPLACE_NET_API tls_extension_early_data : public tls_extension {
    public:

@@ -15,10 +15,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   RFC 5077 SessionTicket extension
+ * @brief RFC 5077 TLS 1.2 SessionTicket extension.
  *
- * ClientHello carries an opaque ticket (or an empty body to request one).
- * ServerHello carries an empty body to acknowledge ticket issuance.
+ * In a client ClientHello, the body is the opaque ticket identity or empty to
+ * request a new ticket. In a server ServerHello, the extension is an empty
+ * acknowledgment. This is distinct from the TLS 1.3 NewSessionTicket
+ * handshake message and PSK identity extension.
  */
 class HOTPLACE_NET_API tls_extension_session_ticket : public tls_extension {
    public:

@@ -17,6 +17,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Constructs the extension implementation for a wire extension type.
+ *
+ * The handshake and direction provide the context needed to choose client-
+ * versus server-specific implementations for extensions such as key_share,
+ * pre_shared_key, and supported_versions. Types without a dedicated codec
+ * are represented by tls_extension_unknown.
+ */
 class HOTPLACE_NET_API tls_extension_builder {
    public:
     tls_extension_builder();

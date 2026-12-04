@@ -1616,11 +1616,15 @@ static void test_tls12_server_send_retires_through_network_event_loop_loopback_t
 }
 
 void testcase_gpt_loopback_tcp_tls12_retirement() {
+    // Start with peer alert and response-timeout retirement.
     test_tls12_server_send_retires_after_peer_fatal_alert_loopback_tcp();
     test_tls12_server_send_retires_after_peer_response_timeout_loopback_tcp();
+    // Exercise malformed peer input and server-flight callback failure.
     test_tls12_server_send_retires_after_malformed_peer_client_hello_loopback_tcp();
     test_tls12_server_send_retires_after_server_flight_callback_failure_loopback_tcp();
+    // Move to operating-system send failures and short writes.
     test_tls12_server_send_retires_after_server_flight_os_send_failure_loopback_tcp();
     test_tls12_server_send_retires_after_server_flight_short_tcp_write_loopback_tcp();
+    // Finish with full network-event-loop session retirement.
     test_tls12_server_send_retires_through_network_event_loop_loopback_tcp();
 }

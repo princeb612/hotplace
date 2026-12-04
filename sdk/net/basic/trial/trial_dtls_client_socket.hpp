@@ -19,7 +19,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   DTLS client socket
+ * @brief Datagram client socket using the trial DTLS record pipeline.
+ *
+ * Selects DTLS session semantics and wraps application datagrams in the
+ * version-appropriate DTLS record representation before sending them to the
+ * supplied peer address. The default protocol version is DTLS 1.2.
  * @sample
  *          trial_dtls_client_socket cli;
  *          ret = cli.open(&addr, addr, port)

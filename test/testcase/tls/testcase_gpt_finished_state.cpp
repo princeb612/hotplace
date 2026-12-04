@@ -125,9 +125,9 @@ void test_tls13_finished_requires_cipher_suite() {
 }
 
 void test_finished_record_sequence_transition() {
-    // Action: exchange Finished messages and inspect the record sequence in each direction.
-    // Scenario under test: TLS Finished record sequence transition.
-    // Expected: preserve TLS 1.2 client record sequence after Finished.
+    // Scenario under test: TLS 1.2 and TLS 1.3 Finished processing have different directional record-sequence transitions.
+    // Action: run scheduled client and server Finished processing and inspect both direction counters.
+    // Expected: preserve TLS 1.2 sequence numbers and reset each TLS 1.3 direction when its application traffic key becomes active.
     _test_case.begin("TLS Finished record sequence transition");
 
     {
@@ -164,9 +164,9 @@ void test_finished_record_sequence_transition() {
 }
 
 void test_tls13_finished_record_boundary() {
-    // Action: serialize Finished followed by NewSessionTicket in the same record stream.
-    // Scenario under test: TLS 1.3 Finished record boundary.
-    // Expected: reject NewSessionTicket coalesced after TLS 1.3 Finished.
+    // Scenario under test: TLS 1.3 Finished must be the final handshake message in its record.
+    // Action: serialize Finished followed by NewSessionTicket in one Application Data record.
+    // Expected: reject the coalesced message and emit no partial record.
     _test_case.begin("TLS 1.3 Finished record boundary");
 
     tls_session writer;
@@ -185,9 +185,9 @@ void test_tls13_finished_record_boundary() {
 }
 
 void test_tls13_finished_application_epoch_integration() {
-    // Scenario under test: TLS 1.3 Finished application traffic epoch integration.
-    // Action: select the expected server-direction traffic key.
-    // Expected: select the expected server-direction traffic IV.
+    // Scenario under test: TLS 1.3 Finished transitions each direction from handshake traffic keys to application traffic keys.
+    // Action: inspect AEAD key/IV selection before and after Server Finished and Client Finished processing.
+    // Expected: use the correct directional handshake or application key/IV at each epoch boundary without changing the opposite direction early.
     _test_case.begin("TLS 1.3 Finished application traffic epoch integration");
 
     tls_session writer;

@@ -11,6 +11,8 @@ void testcase_gpt_loopback_tcp_tls12_renegotiation();
 void testcase_gpt_loopback_tcp_tls12_retirement();
 
 void testcase_gpt_loopback_tcp_tls12() {
+    // Exercise successful client/server renegotiation and concurrent application sends first.
     testcase_gpt_loopback_tcp_tls12_renegotiation();
+    // Finish with peer, timeout, parser, callback, and transport-send retirement paths.
     testcase_gpt_loopback_tcp_tls12_retirement();
 }

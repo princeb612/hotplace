@@ -19,7 +19,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   quic_transport_parameters (0x0039)
+ * @brief QUIC transport-parameter extension carried in the TLS handshake.
+ *
+ * Stores parameter identifiers with integer, binary, or empty values and
+ * encodes/decodes their QUIC variable-length integer representation. The
+ * static helpers operate on parameter lists independently of the enclosing
+ * TLS extension; access to the instance list is protected by its lock.
  */
 class HOTPLACE_NET_API tls_extension_quic_transport_parameters : public tls_extension {
    public:

@@ -8,9 +8,9 @@
 #include "testcase_gpt_common.hpp"
 
 static void test_dtls_record_publisher_segment_boundary() {
-    // Action: Action: publish DTLS records around the configured datagram segment boundary.
-    // Scenario under test: DTLS record publisher segment boundary.
-    // Expected: reject a record larger than the datagram segment target.
+    // Scenario under test: DTLS record publisher enforces the configured datagram segment boundary.
+    // Action: publish records below, at, and above the configured segment size through batch and single-record paths.
+    // Expected: reject oversized datagrams without invoking the transport callback and publish an exact-boundary datagram once.
     _test_case.begin("DTLS record publisher segment boundary");
 
     {
@@ -61,9 +61,9 @@ static void test_dtls_record_publisher_segment_boundary() {
 }
 
 static void test_dtls_record_publisher_pmtu_api() {
-    // Action: Action: query PMTU and record-header expansion before and after protection.
-    // Scenario under test: DTLS record publisher PMTU API.
-    // Expected: report legacy DTLS record header expansion before protection.
+    // Scenario under test: DTLS record publisher reports path-MTU estimates and wire expansion.
+    // Action: query record expansion before protection and for DTLS 1.2/1.3 cipher suites, then update the PMTU estimate.
+    // Expected: include the correct version/cipher protection overhead while keeping fragment and segment targets independent of the PMTU estimate.
     _test_case.begin("DTLS record publisher PMTU API");
 
     {
@@ -148,9 +148,9 @@ static void test_dtls_record_publisher_pmtu_api() {
 }
 
 static void test_dtls13_plaintext_content_type_demux() {
-    // Action: Action: create DTLS 1.3 plaintext records for each permitted content type and invalid types.
     // Scenario under test: DTLS 1.3 plaintext content-type demultiplexing.
-    // Expected: allow plaintext alert, handshake, and ACK record builders.
+    // Action: construct permitted plaintext records, inspect unified-header dispatch, and parse reserved or forbidden content types under DTLS 1.2 and 1.3.
+    // Expected: allow plaintext alert, handshake, and ACK; route unified headers to the protected parser; reject truncated, reserved, or disallowed plaintext records.
     _test_case.begin("DTLS 1.3 plaintext content-type demultiplexing");
 
     const tls_content_type_t allowed[] = {
@@ -231,9 +231,9 @@ static void test_dtls13_plaintext_content_type_demux() {
 }
 
 static void test_dtls13_minimum_ciphertext_sample() {
-    // Action: Action: serialize short DTLS 1.3 ciphertext and inspect minimum sample padding.
-    // Scenario under test: DTLS 1.3 minimum ciphertext sample and padding.
-    // Expected: write a short DTLS 1.3 CCM_8 record with required padding.
+    // Scenario under test: DTLS 1.3 ciphertext meets the 16-byte header-protection sample minimum.
+    // Action: serialize and parse short CCM_8 records, test exact/above-boundary samples, trailing datagram bytes, truncation, and unsupported inner content types.
+    // Expected: add only the padding needed to reach the sample minimum, preserve record boundaries, and reject malformed or unsupported records.
     _test_case.begin("DTLS 1.3 minimum ciphertext sample and padding");
 
     class dtls13_padding_probe : public dtls13_ciphertext {
@@ -319,15 +319,23 @@ static void test_dtls13_minimum_ciphertext_sample() {
     size_t alert_count = test_count_fatal_alert(reader, from_client, tls_alertdesc_t::internal_error);
     _test_case.assert(1 == alert_count, __FUNCTION__, "strip zero padding and recover the inner alert content type");
 
+    // The valid alert record above makes its reader terminal. Keep each malformed
+    // record check on a fresh session so an earlier fatal alert cannot satisfy it.
     binary_t invalid_fixed_bits = wire;
     invalid_fixed_bits[0] = 0xff;
-    ret = incoming.read_inner(from_client, invalid_fixed_bits);
+    tls_session invalid_fixed_bits_reader(session_type_t::dtls);
+    test_configure_dtls13_ccm8_session(invalid_fixed_bits_reader);
+    dtls13_padding_probe invalid_fixed_bits_incoming(&invalid_fixed_bits_reader);
+    ret = invalid_fixed_bits_incoming.read_inner(from_client, invalid_fixed_bits);
     _test_case.assert(errorcode_t::bad_data == ret, __FUNCTION__, "reject a DTLS 1.3 unified header whose leading three bits are not 001");
 
     binary_t truncated_record = wire;
     truncated_record[2] = 0;
     truncated_record[3] = 17;
-    ret = incoming.read_inner(from_client, truncated_record);
+    tls_session truncated_reader(session_type_t::dtls);
+    test_configure_dtls13_ccm8_session(truncated_reader);
+    dtls13_padding_probe truncated_incoming(&truncated_reader);
+    ret = truncated_incoming.read_inner(from_client, truncated_record);
     _test_case.assert(errorcode_t::success != ret, __FUNCTION__, "reject a declared DTLS 1.3 ciphertext length that extends beyond the datagram");
 
     // Heartbeat and RRC are optional and are not negotiated by this test profile.
@@ -371,8 +379,11 @@ static void test_dtls13_minimum_ciphertext_sample() {
 }
 
 void testcase_gpt_record_dtls() {
-    test_dtls13_plaintext_content_type_demux();
-    test_dtls13_minimum_ciphertext_sample();
-    test_dtls_record_publisher_segment_boundary();
+    // Begin with publisher sizing and boundary behavior.
     test_dtls_record_publisher_pmtu_api();
+    test_dtls_record_publisher_segment_boundary();
+    // Continue with protocol-specific content-type parsing.
+    test_dtls13_plaintext_content_type_demux();
+    // Finish with protected ciphertext sample/padding behavior.
+    test_dtls13_minimum_ciphertext_sample();
 }

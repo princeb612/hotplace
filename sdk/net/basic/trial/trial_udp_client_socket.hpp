@@ -17,7 +17,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   UDP client socket
+ * @brief Plain UDP client built on the event-driven client prosumer.
+ *
+ * Selects SOCK_DGRAM and reports the UDP trial-client scheme. It provides
+ * datagram transport mechanics without adding TLS or DTLS record protection.
  */
 class HOTPLACE_NET_API trial_udp_client_socket : public client_socket_prosumer {
    public:

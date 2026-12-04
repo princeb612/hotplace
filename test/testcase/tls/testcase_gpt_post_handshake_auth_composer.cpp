@@ -7,56 +7,6 @@
 
 #include "testcase_gpt_common.hpp"
 
-bool test_install_tls13_client_identity(tls_session& session) {
-    EVP_PKEY_CTX* keygen = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
-    EVP_PKEY* pkey = nullptr;
-    bool key_generated =
-        (nullptr != keygen) && (1 == EVP_PKEY_keygen_init(keygen)) && (1 == EVP_PKEY_CTX_set_rsa_keygen_bits(keygen, 2048)) && (1 == EVP_PKEY_keygen(keygen, &pkey));
-    if (nullptr != keygen) {
-        EVP_PKEY_CTX_free(keygen);
-    }
-    if (false == key_generated) {
-        if (nullptr != pkey) {
-            EVP_PKEY_free(pkey);
-        }
-        return false;
-    }
-
-    X509* certificate = X509_new();
-    bool certificate_created = (nullptr != certificate) && (1 == X509_set_version(certificate, 2)) && (1 == ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1)) &&
-                               (nullptr != X509_gmtime_adj(X509_get_notBefore(certificate), 0)) && (nullptr != X509_gmtime_adj(X509_get_notAfter(certificate), 3600)) &&
-                               (1 == X509_set_pubkey(certificate, pkey));
-    X509_NAME* subject = certificate_created ? X509_NAME_new() : nullptr;
-    certificate_created = certificate_created && (nullptr != subject) &&
-                          (1 == X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("PHA Client"), -1, -1, 0)) &&
-                          (1 == X509_set_subject_name(certificate, subject)) && (1 == X509_set_issuer_name(certificate, subject)) &&
-                          (1 < X509_sign(certificate, pkey, EVP_sha256()));
-    if (nullptr != subject) {
-        X509_NAME_free(subject);
-    }
-    if (false == certificate_created) {
-        if (nullptr != certificate) {
-            X509_free(certificate);
-        }
-        EVP_PKEY_free(pkey);
-        return false;
-    }
-
-    auto& keys = session.get_tls_protection().get_key();
-    hotplace::crypto::crypto_key_object private_key(pkey, hotplace::crypto::keydesc(KID_TLS_CLIENT_CERTIFICATE_PRIVATE));
-    hotplace::crypto::crypto_key_object public_certificate(pkey, certificate, hotplace::crypto::keydesc(KID_TLS_CLIENT_CERTIFICATE_PUBLIC));
-    EVP_PKEY_free(pkey);
-    X509_free(certificate);
-
-    return_t ret = keys.add(std::move(private_key), true);
-    if (errorcode_t::success != ret) {
-        return false;
-    }
-
-    ret = keys.add(std::move(public_certificate), true);
-    return errorcode_t::success == ret;
-}
-
 void test_tls13_post_handshake_certificate_authentication_composer() {
     // Scenario under test: TLS 1.3 client completes a non-empty PHA Certificate, CertificateVerify, and Finished response.
     // Action: compose and authenticate a complete non-empty client PHA response.

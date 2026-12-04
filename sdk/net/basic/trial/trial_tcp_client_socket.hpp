@@ -17,7 +17,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   TCP client socket
+ * @brief Plain TCP client built on the event-driven client prosumer.
+ *
+ * Selects SOCK_STREAM and reports the TCP trial-client scheme. It supplies
+ * transport identity only; TLS behavior is provided by the secure client
+ * socket specializations.
  */
 class HOTPLACE_NET_API trial_tcp_client_socket : public client_socket_prosumer {
    public:

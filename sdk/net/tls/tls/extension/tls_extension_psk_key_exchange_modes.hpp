@@ -18,7 +18,12 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   psk_key_exchange_modes (0x002d)
+ * @brief ClientHello vector of supported PSK key-exchange modes.
+ *
+ * Stores the offered PskKeyExchangeMode values and serializes the non-empty
+ * one-byte-length-prefixed vector. get_modes() returns a bit mask for the
+ * low-numbered mode values, allowing negotiation to test psk_ke and
+ * psk_dhe_ke offers.
  */
 class HOTPLACE_NET_API tls_extension_psk_key_exchange_modes : public tls_extension {
    public:

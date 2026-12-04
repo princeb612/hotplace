@@ -17,7 +17,10 @@ void testcase_gpt_session_ticket_tls13_early_data();
 void testcase_gpt_session_ticket_tls13_cache();
 
 void testcase_gpt_session_ticket_tls13() {
+    // Validate NewSessionTicket wire fields and metadata first.
     testcase_gpt_session_ticket_tls13_validation();
-    testcase_gpt_session_ticket_tls13_early_data();
+    // Verify independent ticket caching and nonce uniqueness.
     testcase_gpt_session_ticket_tls13_cache();
+    // Finish with ticket-backed 0-RTT allowance and resumption integration.
+    testcase_gpt_session_ticket_tls13_early_data();
 }

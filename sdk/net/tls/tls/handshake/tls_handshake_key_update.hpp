@@ -14,6 +14,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief TLS 1.3 post-handshake traffic-key update message.
+ *
+ * The one-byte request_update field indicates whether the sender requests a
+ * reciprocal update. Processing coordinates the message with the sending
+ * direction's Finished state and key-generation limits; this implementation
+ * deliberately does not apply this TLS-stream transition to DTLS or QUIC.
+ */
 class HOTPLACE_NET_API tls_handshake_key_update : public tls_handshake {
    public:
     explicit tls_handshake_key_update(tls_session* session);

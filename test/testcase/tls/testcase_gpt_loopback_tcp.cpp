@@ -12,7 +12,9 @@ void testcase_gpt_loopback_tcp_pha_failure();
 void testcase_gpt_loopback_tcp_finished();
 
 void testcase_gpt_loopback_tcp() {
+    // Complete the successful PHA/ticket exchange before testing peer failures.
     testcase_gpt_loopback_tcp_pha();
     testcase_gpt_loopback_tcp_pha_failure();
+    // Finish with Finished-verification failures and network-session retirement.
     testcase_gpt_loopback_tcp_finished();
 }

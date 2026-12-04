@@ -550,9 +550,16 @@ static void test_tls12_renegotiation_cipher_suite_offer_replacement() {
         return;
     }
 
-    // Model a stale offer retained from the completed handshake on both peers.
-    client_session.get_tls_protection().get_protection_context().add_cipher_suite(0xc02f);
-    server_session.get_tls_protection().get_protection_context().add_cipher_suite(0xc02f);
+    // Model stale cipher-suite and extension offers retained from the completed handshake.
+    // The next renegotiation ClientHello must replace both with its current wire offer.
+    auto& client_offer_context = client_session.get_tls_protection().get_protection_context();
+    auto& server_offer_context = server_session.get_tls_protection().get_protection_context();
+    client_offer_context.add_cipher_suite(0xc02f);
+    server_offer_context.add_cipher_suite(0xc02f);
+    client_offer_context.begin_client_hello_extension_offer();
+    client_offer_context.add_client_hello_extension_type(0xfafa);
+    server_offer_context.begin_client_hello_extension_offer();
+    server_offer_context.add_client_hello_extension_type(0xfafa);
 
     binary_t client_hello_wire;
     ret = test_write_tls12_renegotiation_client_hello_record(client_session, client_hello_wire, 0xc030);
@@ -561,12 +568,30 @@ static void test_tls12_renegotiation_cipher_suite_offer_replacement() {
         return;
     }
 
+    _test_case.assert(client_offer_context.has_client_hello_extension_offer(), function_name, "retain the observed outgoing renegotiation extension offer");
+    _test_case.assert(false == client_offer_context.is_client_hello_extension_type_offered(0xfafa), function_name,
+                      "replace the prior outgoing extension offer with the current ClientHello wire vector");
+    _test_case.assert(client_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::renegotiation_info)) &&
+                          client_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::supported_groups)) &&
+                          client_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::signature_algorithms)) &&
+                          client_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::supported_versions)),
+                      function_name, "record every extension actually serialized in the renegotiation ClientHello");
+
     tls_records incoming;
     ret = incoming.read(&server_session, from_client, client_hello_wire);
     _test_case.test(ret, function_name, "accept the protected renegotiation ClientHello on the server");
     if (errorcode_t::success != ret) {
         return;
     }
+
+    _test_case.assert(server_offer_context.has_client_hello_extension_offer(), function_name, "retain the observed received renegotiation extension offer");
+    _test_case.assert(false == server_offer_context.is_client_hello_extension_type_offered(0xfafa), function_name,
+                      "replace the server's prior extension offer with the received ClientHello");
+    _test_case.assert(server_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::renegotiation_info)) &&
+                          server_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::supported_groups)) &&
+                          server_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::signature_algorithms)) &&
+                          server_offer_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::supported_versions)),
+                      function_name, "record the received ClientHello's actual extension vector");
 
     tls_handshake_server_hello client_selection(&client_session);
     ret = client_selection.set_cipher_suite(0xc02f);
@@ -1083,9 +1108,12 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
 }
 
 void testcase_gpt_loopback_tcp_tls12_renegotiation() {
-    test_tls12_socket_hello_request_loopback_tcp();
+    // Start with protected ClientHello offer replacement on a fresh renegotiation.
     test_tls12_renegotiation_cipher_suite_offer_replacement();
+    // Exercise a simple HelloRequest exchange before full client/server initiation flows.
+    test_tls12_socket_hello_request_loopback_tcp();
     test_tls12_client_initiated_renegotiation_loopback_tcp();
-    test_tls12_server_concurrent_application_sends_loopback_tcp();
     test_tls12_server_initiated_renegotiation_loopback_tcp();
+    // Finish with concurrent application sends during renegotiation.
+    test_tls12_server_concurrent_application_sends_loopback_tcp();
 }

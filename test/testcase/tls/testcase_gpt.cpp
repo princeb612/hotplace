@@ -7,6 +7,8 @@
 
 void testcase_gpt_negotiation();
 void testcase_gpt_certificate();
+void testcase_gpt_extended_master_secret();
+void testcase_gpt_key_exchange();
 void testcase_gpt_ccs();
 void testcase_gpt_record_sequence();
 void testcase_gpt_handshake_protection();
@@ -33,6 +35,10 @@ void testcase_gpt() {
     // Basic handshake negotiation and certificate policy.
     testcase_gpt_negotiation();
     testcase_gpt_certificate();
+
+    // TLS 1.2 EMS wire validation and ClientKeyExchange key-schedule failure.
+    testcase_gpt_extended_master_secret();
+    testcase_gpt_key_exchange();
 
     // Record-state transitions and protected-record behavior.
     testcase_gpt_ccs();

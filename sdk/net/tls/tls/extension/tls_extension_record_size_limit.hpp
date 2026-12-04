@@ -14,9 +14,11 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief RFC 8449 Record Size Limit Extension (0x001c)
+ * @brief RFC 8449 limit advertised for records received by this endpoint.
  *
- * The advertised value limits protected records received by this endpoint.
+ * Carries a two-byte limit, validates its handshake context and protocol
+ * bounds, and records the value in the session state for the corresponding
+ * direction. The negotiated value is a receive limit, not a send-size setter.
  */
 class HOTPLACE_NET_API tls_extension_record_size_limit : public tls_extension {
    public:

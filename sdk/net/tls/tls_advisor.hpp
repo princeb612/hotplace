@@ -3,6 +3,8 @@
  * @file   tls_advisor.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
+ *          TLS/DTLS/QUIC protocol metadata, name lookup, and local negotiation policy.
+ *          The advisor lazily loads protocol registries and the configured default offers.
  *
  * Revision History
  * Date         Name                Description
@@ -24,6 +26,11 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief Declare a compile-time table of protocol numeric values and display names.
+ * @details Each resource has a value field and a descriptive name. The declaration
+ *          exposes the table and its element count; define_tls_variable() and
+ *          define_tls_sizeof_variable() provide the corresponding definitions.
+ *
  * declare_tls_resource(cipher_suite_code, uint16);
  * define_tls_variable(cipher_suite_code) = {
  *   // ...
@@ -89,6 +96,11 @@ declare_tls_resource(protection_space_code, protection_space_t);
 enum tls_version_hint_flag_t : uint8 {
     flag_kindof_tls = (1 << 0),
 };
+/**
+ * @brief Maps a wire protocol version to its specification family and support metadata.
+ * @details `spec` identifies the TLS version semantics used for related DTLS versions;
+ *          `support` and `flags` describe local implementation support and classification.
+ */
 struct tls_version_hint_t {
     tls_version_t code;
     /**
@@ -107,7 +119,13 @@ extern const tls_version_hint_t tls_version_hint[];
 extern const size_t sizeof_tls_version_hint;
 
 /**
- * @brief   cipher suites
+ * @brief   Metadata describing one TLS cipher suite.
+ * @details The record combines the IANA and OpenSSL names with the protocol version,
+ *          key-exchange and authentication families, cipher scheme, and MAC/hash.
+ *          `flags` indicates whether the suite is recommended or retained for support,
+ *          legacy, or diagnostic purposes.
+ *
+ *
  * @remarks
  *          cs_std, cs_ossl https://docs.openssl.org/1.1.1/man1/ciphers/
  *
@@ -127,12 +145,18 @@ struct HOTPLACE_NET_API tls_cipher_suite_t {
 };
 extern HOTPLACE_NET_API const tls_cipher_suite_t tls_cipher_suites[];
 extern HOTPLACE_NET_API const size_t sizeof_tls_cipher_suites;
+/** Return the MAC/hash algorithm associated with a cipher-suite metadata entry. */
 HOTPLACE_NET_API hash_algorithm_t algof_mac(const tls_cipher_suite_t* info);
 
 declare_tls_resource(quic_packet_type_code, uint8);
 
 class tls_session;
 
+/**
+ * @brief Server authentication identity selected for a TLS 1.2 handshake.
+ * @details Carries the signature scheme, public-key type, private key, and certificate
+ *          that must be used together for the selected server identity.
+ */
 struct tls_signature_identity_t {
     tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
     crypto_kty_t key_type = kty_unknown;
@@ -140,21 +164,33 @@ struct tls_signature_identity_t {
     const X509* certificate = nullptr;
 };
 
+/**
+ * @brief   Singleton advisor for TLS, DTLS, and QUIC protocol metadata.
+ * @details Lazily loads the protocol parameter tables and exposes lookups, name/value
+ *          conversions, cipher-suite and group policy, and ALPN negotiation helpers.
+ *          Returned metadata pointers refer to the advisor's static/resource tables.
+ */
 class HOTPLACE_NET_API tls_advisor {
    public:
+    /** @return The initialized process-wide advisor instance. */
     static tls_advisor* get_instance();
     ~tls_advisor();
 
+    /** Look up the support and specification metadata for a protocol version. */
     const tls_version_hint_t* hintof_tls_version(tls_version_t code);
+    /** Look up a cipher suite by its 16-bit IANA code; returns null when unknown. */
     const tls_cipher_suite_t* hintof_cipher_suite(uint16 code);
+    /** Look up a cipher suite by its IANA or OpenSSL name; returns null when unknown. */
     const tls_cipher_suite_t* hintof_cipher_suite(const std::string& name);
     const hint_cipher_t* hintof_cipher(uint16 code);
     const hint_blockcipher_t* hintof_blockcipher(uint16 code);
+    /** Invoke `fn` for each cipher-suite entry marked as supported. */
     void enum_cipher_suites(std::function<void(const tls_cipher_suite_t*)> fn);
     bool is_kindof_cbc(uint16 code);
     const hint_digest_t* hintof_digest(uint16 code);
     hash_algorithm_t algof_hash(uint16 code);
 
+    // Name/value conversion helpers for TLS registry entries.
     // https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml
     std::string nameof_tls_alert_level(tls_alertlevel_t code);
     std::string nameof_tls_alert_desc(tls_alertdesc_t code);
@@ -171,6 +207,7 @@ class HOTPLACE_NET_API tls_advisor {
     std::string nameof_group(tls_group_t code);
     tls_group_t valueof_group(const std::string& name);
 
+    // TLS extension and compression parameter name/value conversions.
     // https://www.iana.org/assignments/tls-extensiontype-values/tls-extensiontype-values.xhtml
     std::string nameof_compression_alg(uint16 code);  // "zlib", "brotli", "zstd"
     uint16 valueof_compression_alg(const std::string& name);
@@ -195,6 +232,7 @@ class HOTPLACE_NET_API tls_advisor {
     std::string nameof_quic_streamid_type(uint64 streamid);
     std::string nameof_protection_space(protection_space_t code);
 
+    /** Version-family predicates account for the TLS/DTLS version mapping. */
     bool is_kindof_tls1_3(tls_version_t ver);
     bool is_kindof_tls1_2(tls_version_t ver);
     bool is_kindof_tls(tls_version_t ver);
@@ -222,8 +260,10 @@ class HOTPLACE_NET_API tls_advisor {
      */
     std::string nameof_direction(tls_direction_t dir, uint32 flag = 0);
 
+    /** Access the advisor's certificate/key collection. */
     crypto_key& get_certs();
 
+    /** Look up a session-associated private key or certificate by its key identifier. */
     const EVP_PKEY* get_key(tls_session* session, const char* kid);
     const X509* get_cert(tls_session* session, const char* kid);
     tls_sigscheme_t get_default_tls12_signature_scheme(uint16 cipher_suite);
@@ -231,22 +271,23 @@ class HOTPLACE_NET_API tls_advisor {
     return_t select_tls12_server_signature_identity(tls_session* session, tls_signature_identity_t& identity);
 
     /**
-     * @brief   ciphersuite
-     * @remarks multi-thread unsafe
+     * @brief Configure the locally enabled TLS cipher-suite list.
+     * @remarks This mutates shared advisor policy and is not thread-safe.
      */
     return_t set_ciphersuites(const char* ciphersuites);
     return_t set_default_ciphersuites();
     bool test_ciphersuite(uint16 ciphersuite);
 
     /**
-     * @brief   ALPN
-     * @remarks multi-thread unsafe
+     * @brief Configure the locally enabled ALPN protocol list.
+     * @remarks This mutates shared advisor policy and is not thread-safe.
      */
     return_t enable_alpn(const char* prot);
     return_t negotiate_alpn(tls_handshake* handshake, const byte_t* alpn, size_t size);
 
     /**
-     * @brief   group
+     * @brief Configure the locally enabled TLS key-exchange groups.
+     * @remarks This mutates shared advisor policy and is not thread-safe.
      * @example
      *          tls_advisor->set_tls_groups("X25519:MLKEM512");
      *          auto group = protection.get_protection_context().get0_supported_group();
@@ -256,12 +297,10 @@ class HOTPLACE_NET_API tls_advisor {
      */
     return_t set_tls_groups(const char* groups);
     /**
-     * @brief   allow all possible groups
+     * @brief Restore the advisor's default supported-group set.
      */
     return_t set_default_tls_groups();
-    /**
-     * @brief   test group
-     */
+    /** Test whether a group is present in the advisor's current supported-group set. */
     bool test_tls_group(tls_group_t group);
 
    protected:

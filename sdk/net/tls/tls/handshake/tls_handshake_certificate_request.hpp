@@ -13,6 +13,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief TLS 1.3 CertificateRequest handshake message.
+ *
+ * Carries a request context and extension vector, including the required
+ * signature_algorithms extension. The context is empty in the main handshake;
+ * post-handshake requests are correlated with their Certificate response by
+ * the connection's request-context state.
+ */
 class HOTPLACE_NET_API tls_handshake_certificate_request : public tls_handshake {
    public:
     tls_handshake_certificate_request(tls_session* session);

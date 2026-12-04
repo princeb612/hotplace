@@ -21,12 +21,16 @@
 namespace hotplace {
 namespace net {
 
-/**
- * @brief   TLS
- * @sa      trial_tls_client_socket, trial_tls_server_socket
- */
 class tls_handshake_certificate_request;
 
+/**
+ * @brief Builds and sends TLS, DTLS, and QUIC handshake flights.
+ *
+ * Uses the associated session to construct handshake messages and records,
+ * waits for session-state transitions, and hands serialized wire data to the
+ * supplied transport callback. It also exposes TLS 1.3 post-handshake
+ * authentication and KeyUpdate response operations.
+ */
 class HOTPLACE_NET_API tls_composer {
    public:
     tls_composer(tls_session* session);
