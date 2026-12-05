@@ -197,7 +197,10 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
             session_status_finished = abbreviated ? session_status_client_finished : session_status_server_finished;
         }
 
-        ret = do_tls_compose(&records, dir, func);
+        ret = builder.get_returncode();
+        if (errorcode_t::success == ret) {
+            ret = do_tls_compose(&records, dir, func);
+        }
         if (errorcode_t::success != ret) {
             __leave2;
         }
@@ -271,7 +274,10 @@ return_t tls_composer::do_tls_server_handshake(unsigned wto, std::function<retur
                     record->add(tls_handshake_type_t::hello_request, session);
                     return errorcode_t::success;
                 });
-                ret = do_tls_compose(&records, from_server, func);
+                ret = builder.get_returncode();
+                if (errorcode_t::success == ret) {
+                    ret = do_tls_compose(&records, from_server, func);
+                }
             } else if (tls_flow_t::renegotiation != initial_flow) {
                 ret = errorcode_t::bad_request;
             }
@@ -375,6 +381,13 @@ return_t tls_composer::do_tls_client_hello(std::function<return_t(tls_session*, 
             return ret;
         });
 
+        if (nullptr == record) {
+            ret = builder.get_returncode();
+            if (errorcode_t::success == ret) {
+                ret = errorcode_t::invalid_context;
+            }
+            __leave2;
+        }
         ret = do_tls_compose(record, dir, func);
     }
     __finally2 {
@@ -406,14 +419,16 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
 
         auto lambda_alert = [this, &func, &session, &dir, &builder, &records](tls_alertdesc_t desc) -> return_t {
             records.clear();
-            builder                                                 //
-                .add(&records, tls_content_type_t::alert, session,  //
-                     [&](tls_record* record) -> return_t {
-                         auto alert = (tls_record_alert*)record;
-                         alert->set(tls_alertlevel_t::fatal, desc);
-                         return errorcode_t::success;
-                     });
+            builder.clear_returncode().add(&records, tls_content_type_t::alert, session,  //
+                                           [&](tls_record* record) -> return_t {
+                                               auto alert = (tls_record_alert*)record;
+                                               alert->set(tls_alertlevel_t::fatal, desc);
+                                               return errorcode_t::success;
+                                           });
 
+            if (errorcode_t::success != builder.get_returncode()) {
+                return builder.get_returncode();
+            }
             return do_tls_compose(&records, dir, func);
         };
 
@@ -450,7 +465,10 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
                 server_hello_send_attempted = true;
                 return func(current, bin);
             };
-            return_t server_hello_ret = do_tls_compose(&records, dir, server_hello_sender);
+            return_t server_hello_ret = builder.get_returncode();
+            if (errorcode_t::success == server_hello_ret) {
+                server_hello_ret = do_tls_compose(&records, dir, server_hello_sender);
+            }
             records.clear();
             if ((errorcode_t::success != server_hello_ret) && server_hello_send_attempted) {
                 // A transport error (including a partial TCP write) makes the
@@ -567,7 +585,10 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
             final_send_attempted = true;
             return func(current, bin);
         };
-        ret = do_tls_compose(&records, dir, final_sender);
+        ret = builder.get_returncode();
+        if (errorcode_t::success == ret) {
+            ret = do_tls_compose(&records, dir, final_sender);
+        }
         if ((errorcode_t::success != ret) && (false == final_send_attempted)) {
             // Serialization failed before any transport write. If that failure
             // queued a fatal alert, try to send only that alert.
@@ -616,7 +637,10 @@ return_t tls_composer::do_tls_server_handshake_phase2(std::function<return_t(tls
             send_attempted = true;
             return func(current, bin);
         };
-        ret = do_tls_compose(&records, dir, sender);
+        ret = builder.get_returncode();
+        if (errorcode_t::success == ret) {
+            ret = do_tls_compose(&records, dir, sender);
+        }
         if ((errorcode_t::success != ret) && (false == send_attempted)) {
             std::set<tls_alertdesc_t> fatal_alerts;
             auto lambda_has_fatal = [&fatal_alerts](tls_alertlevel_t level, tls_alertdesc_t desc) -> void {
@@ -627,11 +651,16 @@ return_t tls_composer::do_tls_server_handshake_phase2(std::function<return_t(tls
             session->get_alert(from_server, lambda_has_fatal, session_alert_peek);
             if (false == fatal_alerts.empty()) {
                 records.clear();
-                builder.add(&records, tls_content_type_t::alert, session, [&](tls_record* record) -> return_t {
+                builder.clear_returncode().add(&records, tls_content_type_t::alert, session, [&](tls_record* record) -> return_t {
                     static_cast<tls_record_alert*>(record)->set(tls_alertlevel_t::fatal, *fatal_alerts.begin());
                     return errorcode_t::success;
                 });
-                return_t alert_ret = do_tls_compose(&records, dir, func);
+                return_t alert_ret = errorcode_t::success;
+                if (errorcode_t::success == builder.get_returncode()) {
+                    alert_ret = do_tls_compose(&records, dir, func);
+                } else {
+                    alert_ret = builder.get_returncode();
+                }
                 if (errorcode_t::success == alert_ret) {
                     session->get_alert(from_server, [](tls_alertlevel_t, tls_alertdesc_t) {});
                     ret = errorcode_t::handshake_failure;

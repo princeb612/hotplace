@@ -71,9 +71,9 @@ static void test_tls13_rejected_early_data_precedes_client_finished() {
         ret = outgoing_finished.write(from_client, finished_wire);
         _test_case.test(ret, __FUNCTION__, "write a valid Client Finished with the handshake traffic key");
         if (errorcode_t::success == ret) {
-            binary_t coalesced_wire{0x17, 0x03, 0x03, 0x00, 0x10};
-            coalesced_wire.insert(coalesced_wire.end(), 16, 0xaa);
-            coalesced_wire.insert(coalesced_wire.end(), finished_wire.begin(), finished_wire.end());
+            binary_stream coalesced_wire_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+            coalesced_wire_builder.append_n(16, 0xaa).append(finished_wire);
+            binary_t coalesced_wire = coalesced_wire_builder.get();
 
             tls_records coalesced_records;
             ret = coalesced_records.read(&reader, from_client, coalesced_wire);
@@ -104,8 +104,9 @@ static void test_tls13_rejected_early_data_before_server_hello() {
 
     return_t ret = errorcode_t::success;
 
-    binary_t rejected_record{0x17, 0x03, 0x03, 0x00, 0x10};
-    rejected_record.insert(rejected_record.end(), 16, 0xaa);
+    binary_stream rejected_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    rejected_record_builder.append_n(16, 0xaa);
+    binary_t rejected_record = rejected_record_builder.get();
     tls_session pre_server_hello_session;
     pre_server_hello_session.set_type(session_type_t::tls);
     auto& pre_server_hello_protection = pre_server_hello_session.get_tls_protection();
@@ -143,8 +144,9 @@ static void test_tls13_hrr_skips_inflight_rejected_early_data_records(const char
     hrr_early_state.set(session_early_data_offered, 1);
     hrr_early_state.set(session_early_data_accepted, 0);
     hrr_early_state.set(session_early_data_discard_limit, 4096);
-    binary_t rejected_record{0x17, 0x03, 0x03, 0x00, 0x10};
-    rejected_record.insert(rejected_record.end(), 16, 0xaa);
+    binary_stream rejected_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    rejected_record_builder.append_n(16, 0xaa);
+    binary_t rejected_record = rejected_record_builder.get();
     tls_records hrr_records;
     return_t ret = hrr_records.read(&hrr_session, from_client, rejected_record);
     _test_case.test(ret, test_name, "skip already-in-flight 0-RTT records after HelloRetryRequest");
@@ -169,8 +171,9 @@ static void test_tls13_rejected_early_data_discard_limit_overflow(const char* te
     over_limit_state.set(session_early_data_offered, 1);
     over_limit_state.set(session_early_data_accepted, 0);
     over_limit_state.set(session_early_data_discard_limit, 8);
-    binary_t rejected_record{0x17, 0x03, 0x03, 0x00, 0x10};
-    rejected_record.insert(rejected_record.end(), 16, 0xaa);
+    binary_stream rejected_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    rejected_record_builder.append_n(16, 0xaa);
+    binary_t rejected_record = rejected_record_builder.get();
     tls_records over_limit_records;
     return_t ret = over_limit_records.read(&over_limit_session, from_client, rejected_record);
     _test_case.assert(errorcode_t::overflow == ret, test_name, "abort when rejected early-data ciphertext exceeds the configured skip limit");
@@ -197,8 +200,9 @@ static void test_tls13_rejected_early_data_default_discard_limit(const char* tes
     default_state.set(session_early_data_offered, 1);
     default_state.set(session_early_data_accepted, 0);
     default_state.set(session_early_data_discard_limit, default_limit_session.get_early_data_discard_limit());
-    binary_t rejected_record{0x17, 0x03, 0x03, 0x00, 0x10};
-    rejected_record.insert(rejected_record.end(), 16, 0xaa);
+    binary_stream rejected_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    rejected_record_builder.append_n(16, 0xaa);
+    binary_t rejected_record = rejected_record_builder.get();
     tls_records default_records;
     return_t ret = default_records.read(&default_limit_session, from_client, rejected_record);
     _test_case.test(ret, test_name, "discard rejected ciphertext using the independent default budget without a per-session override");
@@ -224,8 +228,9 @@ static void test_tls13_rejected_early_data_record_count_limit(const char* test_n
     count_state.set(session_early_data_offered, 1);
     count_state.set(session_early_data_accepted, 0);
     count_state.set(session_early_data_discard_limit, record_count_session.get_early_data_discard_limit());
-    binary_t rejected_record{0x17, 0x03, 0x03, 0x00, 0x10};
-    rejected_record.insert(rejected_record.end(), 16, 0xaa);
+    binary_stream rejected_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    rejected_record_builder.append_n(16, 0xaa);
+    binary_t rejected_record = rejected_record_builder.get();
     return_t ret = errorcode_t::success;
     bool discarded_64_records = true;
     for (size_t i = 0; i < 64; ++i) {
@@ -286,8 +291,9 @@ void test_tls13_server_discards_rejected_early_data_records() {
     early_state.set(session_early_data_discarded, 0);
     session.get_session_info(from_client).set_status(tls_handshake_type_t::client_hello);
 
-    binary_t rejected_record{0x17, 0x03, 0x03, 0x00, 0x10};
-    rejected_record.insert(rejected_record.end(), 16, 0xaa);
+    binary_stream rejected_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    rejected_record_builder.append_n(16, 0xaa);
+    binary_t rejected_record = rejected_record_builder.get();
     tls_records records;
     return_t ret = records.read(&session, from_client, rejected_record);
     _test_case.test(ret, __FUNCTION__, "trial-decrypt rejected 0-RTT with handshake keys and discard failed records");

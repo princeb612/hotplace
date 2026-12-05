@@ -21,7 +21,8 @@ namespace net {
  * Reads consecutive handshake messages from a TLS/DTLS handshake stream,
  * constructs the matching concrete type, and retains successfully parsed
  * messages. It also serializes the collection in order and exposes lookup,
- * iteration, ownership, and DTLS message-sequence helpers.
+ * iteration, ownership, and DTLS message-sequence helpers. A failed insertion or
+ * initializer is retained until clear() releases the collection and resets its status.
  */
 class HOTPLACE_NET_API tls_handshakes {
    public:
@@ -42,6 +43,7 @@ class HOTPLACE_NET_API tls_handshakes {
     bool empty() const;
     size_t size() const;
     void clear();
+    return_t get_returncode() const;
 
     void set_dtls_seq(uint16 seq);
     uint16 get_dtls_seq();

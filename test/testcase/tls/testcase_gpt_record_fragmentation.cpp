@@ -29,10 +29,13 @@ static void test_tls13_pha_response_reassembles_fragmented_handshake_messages() 
         bool request_registered = reader.register_certificate_request_context(request_context, true);
         _test_case.assert(request_registered, __FUNCTION__, "register the independent pending PHA request context");
 
-        binary_t first_plaintext(certificate_message.begin(), certificate_message.begin() + split);
-        first_plaintext.push_back((byte_t)tls_content_type_t::handshake);
-        binary_t second_plaintext(certificate_message.begin() + split, certificate_message.end());
-        second_plaintext.push_back((byte_t)tls_content_type_t::handshake);
+        binary_stream first_plaintext_builder;
+        first_plaintext_builder.append(certificate_message.data(), split).append(static_cast<byte_t>(tls_content_type_t::handshake));
+        binary_t first_plaintext = first_plaintext_builder.get();
+        binary_stream second_plaintext_builder;
+        second_plaintext_builder.append(certificate_message.data() + split, certificate_message.size() - split)
+            .append(static_cast<byte_t>(tls_content_type_t::handshake));
+        binary_t second_plaintext = second_plaintext_builder.get();
 
         test_tls13_inner_plaintext_writer first_record(&writer);
         binary_t first_wire;

@@ -347,10 +347,17 @@ static void test_tls13_psk_offer_requires_key_exchange_modes() {
         }
         if (static_cast<uint16>(tls_extension_type_t::psk_key_exchange_modes) == extension_type) {
             size_t removed_size = 4 + extension_size;
-            wire.erase(wire.begin() + extension_pos, wire.begin() + extension_end);
-            test_write_u16(wire, extensions_length_pos, static_cast<uint16>(extensions_length - removed_size));
-            test_write_u24(wire, 6, test_read_u24(wire, 6) - static_cast<uint32>(removed_size));
-            test_write_u16(wire, 3, static_cast<uint16>(test_read_u16(wire, 3) - removed_size));
+            binary_stream rewritten;
+            rewritten.set_endian(true)
+                .append(wire.data(), 3)
+                .append(static_cast<uint16>(test_read_u16(wire, 3) - removed_size))
+                .append(wire.data() + 5, 1)
+                .append24(test_read_u24(wire, 6) - static_cast<uint32>(removed_size))
+                .append(wire.data() + 9, extensions_length_pos - 9)
+                .append(static_cast<uint16>(extensions_length - removed_size))
+                .append(wire.data() + extensions_length_pos + 2, extension_pos - (extensions_length_pos + 2))
+                .append(wire.data() + extension_end, wire.size() - extension_end);
+            wire = rewritten.get();
             removed_modes = true;
             break;
         }
@@ -361,19 +368,29 @@ static void test_tls13_psk_offer_requires_key_exchange_modes() {
         return;
     }
 
-    binary_t psk_extension = {
-        0x00, 0x29, 0x00, 0x2c,  // pre_shared_key extension header
-        0x00, 0x07,              // identities vector length
-        0x00, 0x01, 0xaa,        // one-byte identity
-        0x00, 0x00, 0x00, 0x00,  // obfuscated_ticket_age
-        0x00, 0x21,              // binders vector length
-        0x20                     // binder length
-    };
-    psk_extension.insert(psk_extension.end(), 32, 0x00);
-    wire.insert(wire.end(), psk_extension.begin(), psk_extension.end());
-    test_write_u16(wire, extensions_length_pos, static_cast<uint16>(test_read_u16(wire, extensions_length_pos) + psk_extension.size()));
-    test_write_u24(wire, 6, test_read_u24(wire, 6) + static_cast<uint32>(psk_extension.size()));
-    test_write_u16(wire, 3, static_cast<uint16>(test_read_u16(wire, 3) + psk_extension.size()));
+    binary_stream psk_extension_builder;
+    psk_extension_builder
+        .append(binary_t{
+            0x00, 0x29, 0x00, 0x2c,  // pre_shared_key extension header
+            0x00, 0x07,              // identities vector length
+            0x00, 0x01, 0xaa,        // one-byte identity
+            0x00, 0x00, 0x00, 0x00,  // obfuscated_ticket_age
+            0x00, 0x21,              // binders vector length
+            0x20                     // binder length
+        })
+        .append_n(32, 0x00);
+    const binary_t& psk_extension = psk_extension_builder.get();
+    binary_stream with_psk;
+    with_psk.set_endian(true)
+        .append(wire.data(), 3)
+        .append(static_cast<uint16>(test_read_u16(wire, 3) + psk_extension.size()))
+        .append(wire.data() + 5, 1)
+        .append24(test_read_u24(wire, 6) + static_cast<uint32>(psk_extension.size()))
+        .append(wire.data() + 9, extensions_length_pos - 9)
+        .append(static_cast<uint16>(test_read_u16(wire, extensions_length_pos) + psk_extension.size()))
+        .append(wire.data() + extensions_length_pos + 2, wire.size() - (extensions_length_pos + 2))
+        .append(psk_extension);
+    wire = with_psk.get();
 
     tls_session server;
     server.set_type(session_type_t::tls);
@@ -389,10 +406,17 @@ static void test_tls13_psk_offer_requires_key_exchange_modes() {
     // that the server rejects the ordering before processing the PSK binder.
     binary_t reordered_wire = wire;
     const binary_t trailing_modes = {0x00, 0x2d, 0x00, 0x02, 0x01, 0x01};
-    reordered_wire.insert(reordered_wire.end(), trailing_modes.begin(), trailing_modes.end());
-    test_write_u16(reordered_wire, extensions_length_pos, static_cast<uint16>(test_read_u16(reordered_wire, extensions_length_pos) + trailing_modes.size()));
-    test_write_u24(reordered_wire, 6, test_read_u24(reordered_wire, 6) + static_cast<uint32>(trailing_modes.size()));
-    test_write_u16(reordered_wire, 3, static_cast<uint16>(test_read_u16(reordered_wire, 3) + trailing_modes.size()));
+    binary_stream reordered_builder;
+    reordered_builder.set_endian(true)
+        .append(reordered_wire.data(), 3)
+        .append(static_cast<uint16>(test_read_u16(reordered_wire, 3) + trailing_modes.size()))
+        .append(reordered_wire.data() + 5, 1)
+        .append24(test_read_u24(reordered_wire, 6) + static_cast<uint32>(trailing_modes.size()))
+        .append(reordered_wire.data() + 9, extensions_length_pos - 9)
+        .append(static_cast<uint16>(test_read_u16(reordered_wire, extensions_length_pos) + trailing_modes.size()))
+        .append(reordered_wire.data() + extensions_length_pos + 2, reordered_wire.size() - (extensions_length_pos + 2))
+        .append(trailing_modes);
+    reordered_wire = reordered_builder.get();
 
     tls_session reordered_server;
     reordered_server.set_type(session_type_t::tls);
@@ -448,8 +472,9 @@ static void test_tls13_psk_key_exchange_modes_vector() {
     }
 
     {
-        binary_t wire = {0x00, 0x2d, 0x01, 0x00, 0xff};
-        wire.insert(wire.end(), 255, 0x01);
+        binary_stream wire_builder;
+        wire_builder.append(binary_t{0x00, 0x2d, 0x01, 0x00, 0xff}).append_n(255, 0x01);
+        const binary_t& wire = wire_builder.get();
         tls_extension_psk_key_exchange_modes extension(&client_hello);
         size_t pos = 0;
         return_t ret = extension.read(from_client, wire.data(), wire.size(), pos);
@@ -511,14 +536,27 @@ static void test_tls13_psk_key_exchange_modes_message_scope() {
         receiver.update_session_status(session_status_client_hello);
         receiver.get_session_info(from_client).set_status(tls_handshake_type_t::client_hello);
 
-        binary_t body = {0x03, 0x03};                                                                     // legacy_version
-        body.insert(body.end(), 32, 0x00);                                                                // random
-        body.insert(body.end(), {0x00, 0x13, 0x01, 0x00, 0x00, 0x0c, 0x00, 0x2b, 0x00, 0x02, 0x03, 0x04,  // supported_versions = TLS 1.3
-                                 0x00, 0x2d, 0x00, 0x02, 0x01, 0x01});                                    // forbidden psk_key_exchange_modes
+        binary_stream body_stream;
+        body_stream.set_endian(true)
+            .append(static_cast<uint16>(0x0303))  // legacy_version
+            .append(binary_t(32, 0x00))           // random
+            .append(static_cast<uint8>(0x00))     // legacy_session_id_echo length
+            .append(static_cast<uint16>(0x1301))  // cipher_suite
+            .append(static_cast<uint8>(0x00))     // legacy_compression_method
+            .append(static_cast<uint16>(0x000c))  // extensions length
+            .append(static_cast<uint16>(0x002b))  // supported_versions
+            .append(static_cast<uint16>(0x0002))
+            .append(static_cast<uint16>(0x0304))  // TLS 1.3
+            .append(static_cast<uint16>(0x002d))  // forbidden psk_key_exchange_modes
+            .append(static_cast<uint16>(0x0002))
+            .append(static_cast<uint8>(0x01))
+            .append(static_cast<uint8>(0x01));
+        binary_t body = body_stream.get();
         uint32 body_size = t_narrow_cast(body.size());
-        binary_t wire = {static_cast<byte_t>(tls_handshake_type_t::server_hello), static_cast<byte_t>(body_size >> 16), static_cast<byte_t>(body_size >> 8),
-                         static_cast<byte_t>(body_size)};
-        wire.insert(wire.end(), body.begin(), body.end());
+
+        binary_stream wire_stream;
+        wire_stream.set_endian(true).append(static_cast<uint8>(tls_handshake_type_t::server_hello)).append24(body_size).append(body);
+        binary_t wire = wire_stream.get();
 
         tls_handshake_server_hello server_hello(&receiver);
         size_t pos = 0;

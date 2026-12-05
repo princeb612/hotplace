@@ -61,6 +61,7 @@ void play_yaml_pcap(const char* filename) {
             auto iter = sessions.find(connection);
             if (sessions.end() == iter) {
                 auto session = std::unique_ptr<tls_session>(new tls_session(session_type));
+                session->get_keyvalue().set(session_conf_replay_pcap, 1);
                 sslkeylog->attach(session.get());
                 iter = sessions.emplace(connection, std::move(session)).first;
             }

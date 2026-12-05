@@ -61,6 +61,7 @@ void test_tls12_new_session_ticket_wire_format() {
     tls_session client_session;
     client_session.set_type(session_type_t::tls);
     client_session.get_tls_protection().set_tls_version(tls1_2);
+    client_session.get_tls_protection().set_cipher_suite(0xc02f);
     client_session.update_session_status(session_status_client_finished);
     tls_handshake_new_session_ticket incoming(&client_session);
     size_t pos = 0;
@@ -79,6 +80,7 @@ void test_tls12_new_session_ticket_wire_format() {
     tls_session dispatched_session;
     dispatched_session.set_type(session_type_t::tls);
     dispatched_session.get_tls_protection().set_tls_version(tls1_2);
+    dispatched_session.get_tls_protection().set_cipher_suite(0xc02f);
     dispatched_session.update_session_status(session_status_client_finished);
     size_t dispatched_pos = 0;
     tls_handshake* dispatched = tls_handshake::read(&dispatched_session, from_server, wire.data(), wire.size(), dispatched_pos);
@@ -105,16 +107,20 @@ void test_tls12_new_session_ticket_wire_format() {
     tls_session record_client_session;
     record_client_session.set_type(session_type_t::tls);
     record_client_session.get_tls_protection().set_tls_version(tls1_2);
+    record_client_session.get_tls_protection().set_cipher_suite(0xc02f);
     record_client_session.update_session_status(session_status_client_finished);
     tls_record_handshake incoming_record(&record_client_session);
     size_t record_pos = 0;
     ret = incoming_record.read(from_server, record_wire.data(), record_wire.size(), record_pos);
     _test_case.test(ret, __FUNCTION__, "read TLS 1.2 NewSessionTicket from a Handshake record");
     _test_case.assert(record_wire.size() == record_pos, __FUNCTION__, "consume the complete TLS Handshake record");
-    _test_case.assert(1 == incoming_record.get_handshakes().size(), __FUNCTION__, "dispatch one handshake from the TLS record");
-    auto parsed_record_handshake = incoming_record.get_handshakes().getat(0);
-    _test_case.assert((nullptr != parsed_record_handshake) && (tls_handshake_type_t::new_session_ticket == parsed_record_handshake->get_type()), __FUNCTION__,
-                      "dispatch NewSessionTicket through the TLS record reader");
+    const size_t parsed_handshake_count = incoming_record.get_handshakes().size();
+    _test_case.assert(1 == parsed_handshake_count, __FUNCTION__, "dispatch one handshake from the TLS record");
+    if (1 == parsed_handshake_count) {
+        auto parsed_record_handshake = incoming_record.get_handshakes().getat(0);
+        _test_case.assert((nullptr != parsed_record_handshake) && (tls_handshake_type_t::new_session_ticket == parsed_record_handshake->get_type()), __FUNCTION__,
+                          "dispatch NewSessionTicket through the TLS record reader");
+    }
     const auto& record_client_secrets = record_client_session.get_tls_protection().get_secrets();
     const auto& record_ticket_state = record_client_session.get_session_info(from_server).get_keyvalue();
     _test_case.assert(ticket_identity == record_client_secrets.get(tls_secret_t::new_session_ticket_pending), __FUNCTION__,
@@ -163,6 +169,7 @@ void test_tls12_new_session_ticket_requires_client_finished() {
     tls_session staged_client;
     staged_client.set_type(session_type_t::tls);
     staged_client.get_tls_protection().set_tls_version(tls1_2);
+    staged_client.get_tls_protection().set_cipher_suite(0xc02f);
     staged_client.update_session_status(session_status_client_finished);
     tls_handshake_new_session_ticket staged_incoming(&staged_client);
     size_t staged_pos = 0;
@@ -305,4 +312,21 @@ void test_tls12_server_ticket_confirmation_store() {
     bool cached_found_at_1030 = session.find_tls1_2_resumption_ticket(initial_identity, cached);
     _test_case.assert(cached_found_at_1030, __FUNCTION__, "look up the confirmed replacement under its opaque identity");
     _test_case.assert(binary_t(48, 0x22) == cached.master_secret && 1800 == cached.lifetime, __FUNCTION__, "replace the active TLS 1.2 ticket only after confirmation");
+}
+
+void test_tls_transcript_hash_requires_negotiated_cipher_suite() {
+    // Scenario under test: transcript hashing before cipher-suite negotiation.
+    // Action: update a TLS transcript while no cipher suite has been selected.
+    // Expected: report an internal not-ready state, not an unsupported capability.
+    _test_case.begin("TLS transcript hash requires a negotiated cipher suite");
+
+    tls_session session;
+    session.set_type(session_type_t::tls);
+    session.get_tls_protection().set_tls_version(tls1_3);
+
+    const binary_t handshake_message = {0x01, 0x00, 0x00, 0x00};
+    return_t ret = session.get_tls_protection().update_transcript_hash(&session, handshake_message.data(), handshake_message.size());
+    _test_case.assert(errorcode_t::not_ready == ret, __FUNCTION__, "report transcript hashing as not ready before cipher-suite negotiation");
+    _test_case.assert(error_category_t::error_category_severe == error_advisor::get_instance()->categoryof(ret), __FUNCTION__,
+                      "classify the missing negotiated cipher suite as a severe state error rather than a skip");
 }

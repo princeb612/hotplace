@@ -58,6 +58,7 @@ class HOTPLACE_NET_API tls_extensions {
     bool empty() const;
     size_t size() const;
     void clear();
+    return_t get_returncode() const;
 
    protected:
    private:

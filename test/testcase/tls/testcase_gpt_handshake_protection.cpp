@@ -58,31 +58,36 @@ static void test_tls13_handshake_protection_duplicate_server_hello_guards() {
             pos += 2;
             uint16 cipher_suite = test_read_u16(client_hello, pos);
 
-            binary_t body;
-            body.push_back(0x03);
-            body.push_back(0x03);
-            body.resize(body.size() + 32, 0);
-            body.push_back(session_id_len);
-            body.insert(body.end(), session_id.begin(), session_id.end());
-            body.push_back((byte_t)(cipher_suite >> 8));
-            body.push_back((byte_t)cipher_suite);
-            body.push_back(0);
-            body.push_back(0);
-            body.push_back(6);
-            body.push_back(0);
-            body.push_back(0x2b);
-            body.push_back(0);
-            body.push_back(2);
-            body.push_back(0x03);
-            body.push_back(0x04);
+            binary_stream body_builder;
+            body_builder.set_endian(true)
+                .append(uint8(0x03))
+                .append(uint8(0x03))
+                .append_n(32, 0x00)
+                .append(session_id_len)
+                .append(session_id)
+                .append(cipher_suite)
+                .append(uint8(0))
+                .append(uint8(0))
+                .append(uint8(6))
+                .append(uint8(0))
+                .append(uint8(0x2b))
+                .append(uint8(0))
+                .append(uint8(2))
+                .append(uint8(0x03))
+                .append(uint8(0x04));
+            const binary_t& body = body_builder.get();
 
-            binary_t handshake{0x02, (byte_t)(body.size() >> 16), (byte_t)(body.size() >> 8), (byte_t)body.size()};
-            handshake.insert(handshake.end(), body.begin(), body.end());
-            binary_t coalesced = handshake;
-            coalesced.insert(coalesced.end(), handshake.begin(), handshake.end());
+            binary_stream handshake_builder;
+            handshake_builder.set_endian(true).append(uint8(0x02)).append24(t_narrow_cast<uint32>(body.size())).append(body);
+            const binary_t& handshake = handshake_builder.get();
 
-            binary_t wire{0x16, 0x03, 0x03, (byte_t)(coalesced.size() >> 8), (byte_t)coalesced.size()};
-            wire.insert(wire.end(), coalesced.begin(), coalesced.end());
+            binary_stream coalesced_builder;
+            coalesced_builder.append(handshake).append(handshake);
+            const binary_t& coalesced = coalesced_builder.get();
+
+            binary_stream wire_builder;
+            wire_builder.set_endian(true).append(uint8(0x16)).append(uint8(0x03)).append(uint8(0x03)).append(t_narrow_cast<uint16>(coalesced.size())).append(coalesced);
+            binary_t wire = wire_builder.get();
 
             tls_records records;
             ret = records.read(&client, from_server, wire);

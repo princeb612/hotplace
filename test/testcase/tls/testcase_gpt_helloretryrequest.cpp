@@ -14,11 +14,12 @@
 #include <chrono>
 
 #include "testcase_gpt_common.hpp"
+#include "testcase_gpt_helloretryrequest_helpers.hpp"
 
 void testcase_gpt_helloretryrequest_validation();
 
-return_t do_test_construct_client_hello(tls_session* session, tls_direction_t dir, const char* group, binary_t& bin, const char* omit_supported_group = nullptr,
-                                        bool include_key_share = true, bool include_psk = false) {
+return_t do_test_construct_client_hello(tls_session* session, tls_direction_t dir, const char* group, binary_t& bin, const char* omit_supported_group,
+                                        bool include_key_share, bool include_psk) {
     return_t ret = errorcode_t::success;
 
     __try2 {
@@ -33,14 +34,13 @@ return_t do_test_construct_client_hello(tls_session* session, tls_direction_t di
                            {
                                openssl_prng prng;
 
-                               binary_t random;  // gmt_unix_time(4 bytes) + random(28 bytes)
+                               binary_stream random_builder;
                                time_t gmt_unix_time = time(nullptr);
-                               binary_append(random, gmt_unix_time, hton64);
-                               random.resize(sizeof(uint32));
+                               random_builder.set_endian(true).append(t_narrow_cast<uint32>(gmt_unix_time));
                                binary_t temp;
                                prng.random(temp, 28);
-                               binary_append(random, temp);
-                               handshake->set_random(random);
+                               random_builder.append(temp);
+                               handshake->set_random(random_builder.get());
 
                                binary_t session_id;
                                prng.random(session_id, 32);
@@ -174,14 +174,13 @@ return_t do_test_construct_server_hello(tls_session* session, tls_session* clien
                                openssl_prng prng;
 
                                // server_key_exchange, client_key_exchange
-                               binary_t random;  // gmt_unix_time(4 bytes) + random(28 bytes)
+                               binary_stream random_builder;
                                time_t gmt_unix_time = time(nullptr);
-                               binary_append(random, gmt_unix_time, hton64);
-                               random.resize(sizeof(uint32));
+                               random_builder.set_endian(true).append(t_narrow_cast<uint32>(gmt_unix_time));
                                binary_t temp;
                                prng.random(temp, 28);
-                               binary_append(random, temp);
-                               handshake->set_random(random);
+                               random_builder.append(temp);
+                               handshake->set_random(random_builder.get());
 
                                binary_t session_id;
                                prng.random(session_id, 32);
@@ -230,24 +229,37 @@ static bool test_append_server_hello_extension(binary_t& message, uint16 extensi
         return false;
     }
     pos += 2 + 1;
-    size_t extension_length_offset = pos;
-    size_t extension_length = test_read_u16(message, extension_length_offset);
-    size_t extension_data_offset = extension_length_offset + sizeof(uint16);
+    const size_t extension_length_offset = pos;
+    const size_t extension_length = test_read_u16(message, extension_length_offset);
+    const size_t extension_data_offset = extension_length_offset + sizeof(uint16);
     if ((extension_length != message.size() - extension_data_offset) || (extension_length + extension_data.size() + 4 > 0xffff)) {
         return false;
     }
 
-    binary_t entry;
-    binary_append(entry, extension_type, hton16);
-    binary_append(entry, static_cast<uint16>(extension_data.size()), hton16);
-    binary_append(entry, extension_data);
-    if ((entry.size() > static_cast<size_t>(0xffffu - test_read_u16(message, 3))) || (entry.size() > static_cast<size_t>(0xffffffu - test_read_u24(message, 6)))) {
+    binary_stream entry_builder;
+    entry_builder.set_endian(true).append(extension_type).append(t_narrow_cast<uint16>(extension_data.size())).append(extension_data);
+    const binary_t& entry = entry_builder.get();
+    const size_t record_length = test_read_u16(message, 3);
+    const size_t handshake_length = test_read_u24(message, 6);
+    if ((entry.size() > static_cast<size_t>(0xffffu - record_length)) || (entry.size() > static_cast<size_t>(0xffffffu - handshake_length))) {
         return false;
     }
-    message.insert(message.end(), entry.begin(), entry.end());
-    test_write_u16(message, extension_length_offset, static_cast<uint16>(extension_length + entry.size()));
-    test_write_u24(message, 6, static_cast<uint32>(test_read_u24(message, 6) + entry.size()));
-    test_write_u16(message, 3, static_cast<uint16>(test_read_u16(message, 3) + entry.size()));
+
+    // Rebuild the ServerHello so its extension vector, Handshake, and record
+    // lengths remain synchronized with the appended extension.
+    binary_stream rewritten;
+    rewritten.set_endian(true);
+    rewritten.append(message.data(), 3).append(t_narrow_cast<uint16>(record_length + entry.size()));
+    rewritten.append(message.data() + 5, 1);
+    const size_t updated_handshake_length = handshake_length + entry.size();
+    rewritten.append(t_narrow_cast<uint8>((updated_handshake_length >> 16) & 0xff))
+        .append(t_narrow_cast<uint8>((updated_handshake_length >> 8) & 0xff))
+        .append(t_narrow_cast<uint8>(updated_handshake_length & 0xff));
+    rewritten.append(message.data() + 9, extension_length_offset - 9);
+    rewritten.append(t_narrow_cast<uint16>(extension_length + entry.size()));
+    rewritten.append(message.data() + extension_data_offset, message.size() - extension_data_offset);
+    rewritten.append(entry);
+    message = rewritten.get();
     return true;
 }
 

@@ -234,7 +234,7 @@ return_t tls_record_application_data::do_preprocess(tls_direction_t dir) {
             session_status_prerequisite = session_status_hello_retry_request;
         }
     }
-    if (0 == (session_status_prerequisite & session_status)) {
+    if ((0 != session_status_prerequisite) && (0 == (session_status_prerequisite & session_status))) {
         session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
         session->reset_session_status();
         ret = errorcode_t::handshake_failure;

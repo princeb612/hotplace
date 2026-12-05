@@ -4,7 +4,8 @@
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
  * @desc
  *          Ordered, reference-counted containers for TLS records, handshakes, extensions,
- *          and QUIC packets or frames. A flag optionally enforces one item per entity type.
+ *          and QUIC packets or frames. A flag optionally enforces one item per entity type;
+ *          TLS collections may also retain the first insertion or builder failure.
  *
  * Revision History
  * Date         Name                Description
@@ -34,22 +35,27 @@ enum tls_container_flag_t {
  * @details Items are stored in insertion order. When `distinct_type_in_container` is
  *          enabled, a type-indexed dictionary supports lookup by entity type and rejects
  *          a second item of an existing type. `upref` controls whether `add()` acquires
- *          an additional reference before the entity is stored.
+ *          an additional reference before the entity is stored. With sticky errors enabled,
+ *          the first insertion/builder failure blocks later additions until `clear()`.
  * @remarks The standard TLS/QUIC record and packet collections permit repeated types;
  *          handshake, extension, and frame collections commonly enable distinct types.
  */
 template <typename TYPE_PTR, typename ENTITY_TYPE>
 class t_tls_container {
    public:
-    t_tls_container(uint32 flags = 0) : _flags(flags) {}
-    t_tls_container(const t_tls_container& other) { *this = other; }
-    t_tls_container(t_tls_container&& other) { *this = std::move(other); }
+    /** Construct a container with optional type uniqueness and sticky failure tracking. */
+    t_tls_container(uint32 flags = 0, bool sticky_error = false) : _flags(flags), _sticky_error(sticky_error), _returncode(errorcode_t::success) {}
+    t_tls_container(const t_tls_container& other) : _flags(0), _sticky_error(false), _returncode(errorcode_t::success) { *this = other; }
+    t_tls_container(t_tls_container&& other) : _flags(0), _sticky_error(false), _returncode(errorcode_t::success) { *this = std::move(other); }
     virtual ~t_tls_container() { clear(); }
 
     /**
      * @brief Append an entity to the container.
      * @param item Entity to store; null pointers are ignored.
      * @param upref If true, increment the entity reference count before storing it.
+     * @remarks With `upref=false`, the passed reference is transferred to the container
+     *          and is released even when insertion is rejected. With `upref=true`, the
+     *          acquired reference is undone on rejection and the caller retains its reference.
      * @return `success` when accepted, or `not_available` when its type is already
      *         present in a distinct-type container.
      */
@@ -61,6 +67,10 @@ class t_tls_container {
             }
 
             critical_section_guard guard(_lock);
+            if (_sticky_error && (errorcode_t::success != _returncode)) {
+                item->release();
+                return _returncode;
+            }
 
             if (distinct_type_in_container & get_flags()) {
                 // tls_handshake, tls_extension
@@ -79,6 +89,9 @@ class t_tls_container {
                 // auto type = item->get_type();
                 _members.push_back(item);
             }
+            if (_sticky_error && (errorcode_t::success != ret)) {
+                _returncode = ret;
+            }
         }
         return ret;
     }
@@ -86,7 +99,8 @@ class t_tls_container {
     /**
      * @brief Visit stored entities in insertion order.
      * @details Iteration stops when the callback returns a value other than `success`;
-     *          that callback result is returned to the caller.
+     *          that callback result is returned to the caller. A sticky collection error
+     *          is returned before invoking the callback.
      * @example
      *          container.for_each([](auto item) -> return_t {
      *              return process(item);
@@ -94,8 +108,11 @@ class t_tls_container {
      */
     return_t for_each(std::function<return_t(TYPE_PTR)> func) {
         return_t ret = errorcode_t::success;
+        critical_section_guard guard(_lock);
+        if (_sticky_error && (errorcode_t::success != _returncode)) {
+            return _returncode;
+        }
         if (func) {
-            critical_section_guard guard(_lock);
             for (const auto& item : _members) {
                 ret = func(item);
                 if (errorcode_t::success != ret) {
@@ -153,6 +170,7 @@ class t_tls_container {
         }
         _members.clear();
         _dictionary.clear();
+        _returncode = errorcode_t::success;
     }
     /**
      * @brief Find every insertion-order index whose entity has the requested type.
@@ -190,6 +208,20 @@ class t_tls_container {
         return ret;
     }
 
+    /** Return the first stored insertion/builder failure, or success. */
+    return_t get_returncode() const {
+        critical_section_guard guard(_lock);
+        return _returncode;
+    }
+    /** Store the first failure when sticky-error behavior is enabled; success does not clear it. */
+    return_t set_returncode(return_t ret) {
+        critical_section_guard guard(_lock);
+        if (_sticky_error && (errorcode_t::success == _returncode) && (errorcode_t::success != ret)) {
+            _returncode = ret;
+        }
+        return _returncode;
+    }
+
     /** Return the current container uniqueness flags. */
     uint32 get_flags() const { return _flags; }
 
@@ -217,25 +249,70 @@ class t_tls_container {
 
     /** Copy entities and acquire one reference for each copied member. */
     t_tls_container& operator=(const t_tls_container& other) {
-        _flags = other._flags;
-        _members = other._members;
-        for (auto& member : _members) {
-            member->addref();
+        if (this != &other) {
+            uint32 flags = 0;
+            bool sticky_error = false;
+            return_t returncode = errorcode_t::success;
+            std::map<ENTITY_TYPE, TYPE_PTR> dictionary;
+            std::vector<TYPE_PTR> members;
+            {
+                critical_section_guard guard(other._lock);
+                flags = other._flags;
+                sticky_error = other._sticky_error;
+                returncode = other._returncode;
+                dictionary = other._dictionary;
+                members = other._members;
+                for (auto& member : members) {
+                    member->addref();
+                }
+            }
+            clear();
+            {
+                critical_section_guard guard(_lock);
+                _flags = flags;
+                _sticky_error = sticky_error;
+                _returncode = returncode;
+                _dictionary.swap(dictionary);
+                _members.swap(members);
+            }
         }
-        _dictionary = other._dictionary;
         return *this;
     }
     /** Transfer the member list and type index from the source container. */
     t_tls_container& operator=(t_tls_container&& other) {
-        _flags = std::move(other._flags);
-        _members = std::move(other._members);
-        _dictionary = std::move(other._dictionary);
+        if (this != &other) {
+            uint32 flags = 0;
+            bool sticky_error = false;
+            return_t returncode = errorcode_t::success;
+            std::map<ENTITY_TYPE, TYPE_PTR> dictionary;
+            std::vector<TYPE_PTR> members;
+            {
+                critical_section_guard guard(other._lock);
+                flags = other._flags;
+                sticky_error = other._sticky_error;
+                returncode = other._returncode;
+                dictionary = std::move(other._dictionary);
+                members = std::move(other._members);
+                other._returncode = errorcode_t::success;
+            }
+            clear();
+            {
+                critical_section_guard guard(_lock);
+                _flags = flags;
+                _sticky_error = sticky_error;
+                _returncode = returncode;
+                _dictionary.swap(dictionary);
+                _members.swap(members);
+            }
+        }
         return *this;
     }
 
    protected:
    private:
     uint32 _flags;
+    bool _sticky_error;
+    return_t _returncode;
     mutable critical_section _lock;
     std::map<ENTITY_TYPE, TYPE_PTR> _dictionary;
     std::vector<TYPE_PTR> _members;
@@ -245,7 +322,7 @@ class t_tls_container {
 template <typename TYPE_PTR, typename ENTITY_TYPE>
 class t_tls_distinct_container : public t_tls_container<TYPE_PTR, ENTITY_TYPE> {
    public:
-    t_tls_distinct_container() : t_tls_container<TYPE_PTR, ENTITY_TYPE>(distinct_type_in_container) {}
+    t_tls_distinct_container(bool sticky_error = false) : t_tls_container<TYPE_PTR, ENTITY_TYPE>(distinct_type_in_container, sticky_error) {}
     virtual ~t_tls_distinct_container() {}
 };
 

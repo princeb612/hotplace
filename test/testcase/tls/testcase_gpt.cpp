@@ -14,6 +14,7 @@ void testcase_gpt_record_sequence();
 void testcase_gpt_handshake_protection();
 void testcase_gpt_record();
 void testcase_gpt_finished();
+void testcase_gpt_post_handshake_auth();
 void testcase_gpt_key_update();
 void testcase_gpt_session_ticket();
 void testcase_gpt_session_ticket_tls13();
@@ -46,6 +47,8 @@ void testcase_gpt() {
     testcase_gpt_handshake_protection();
     testcase_gpt_record();
     testcase_gpt_finished();
+    // TLS 1.3 post-handshake authentication request/response and composer lifecycle.
+    testcase_gpt_post_handshake_auth();
 
     // TLS 1.3 post-handshake traffic-key transition.
     testcase_gpt_key_update();

@@ -75,7 +75,7 @@ return_t tls_protection::update_transcript_hash(tls_session* session, const byte
 
         auto hash = get_transcript_hash();
         if (nullptr == hash) {
-            ret = errorcode_t::not_supported;
+            ret = errorcode_t::not_ready;
             __leave2_trace(ret);
         }
         if (hash) {
@@ -176,7 +176,7 @@ return_t tls_protection::calc_transcript_hash(tls_session* session, const byte_t
 
         auto hash = get_transcript_hash();
         if (nullptr == hash) {
-            ret = errorcode_t::not_supported;
+            ret = errorcode_t::not_ready;
             __leave2_trace(ret);
         }
         if (hash) {

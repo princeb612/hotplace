@@ -33,10 +33,13 @@ class HOTPLACE_NET_API tls_handshake_builder {
 
     tls_handshake_type_t get_type() const;
     tls_session* get_session() const;
+    return_t get_returncode() const;
+    tls_handshake_builder& clear_returncode();
 
    private:
     tls_handshake_type_t _type;
     tls_session* _session;
+    return_t _returncode;
 };
 
 }  // namespace net

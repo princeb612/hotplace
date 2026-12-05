@@ -103,12 +103,13 @@ static return_t do_test_construct_encrypted_extensions(tls_session* session, tls
                                    [&](tls_handshake* handshake) -> return_t {
                                        handshake->get_extensions().add(tls_extension_type_t::alpn, dir, handshake, [](tls_extension* extension) -> return_t {
                                            auto alpn = (tls_extension_alpn*)extension;
-                                           binary_t protocols;
-                                           binary_append(protocols, uint8(2));
-                                           binary_append(protocols, "h2");
-                                           binary_append(protocols, uint8(8));
-                                           binary_append(protocols, "http/1.1");
-                                           alpn->set_protocols(protocols);
+                                           binary_stream protocols_builder;
+                                           protocols_builder.set_endian(true)
+                                               .append(uint8(2))
+                                               .append(binary_t{0x68, 0x32})
+                                               .append(uint8(8))
+                                               .append(binary_t{0x68, 0x74, 0x74, 0x70, 0x2f, 0x31, 0x2e, 0x31});
+                                           alpn->set_protocols(protocols_builder.get());
                                            return errorcode_t::success;
                                        });
                                        return errorcode_t::success;

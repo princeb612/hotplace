@@ -2,10 +2,18 @@
 /**
  * @file   testcase_gpt_post_handshake_auth.cpp
  * @author GPT
- * @desc   TLS 1.3 PHA Certificate response context, decline, and request-context lifecycle tests.
+ * @desc   Dispatcher and tests for TLS 1.3 PHA response context, request lifecycle, and composer behavior.
  */
 
 #include "testcase_gpt_common.hpp"
+
+void test_tls13_post_handshake_certificate_authentication_composer();
+void test_tls13_pha_client_composer_accepts_ticket_resumption();
+void test_tls13_post_handshake_certificate_request_composer();
+void run_tls13_post_handshake_certificate_request_gate_cases();
+void test_tls13_certificate_request_post_handshake_offer_gate();
+void test_tls13_certificate_request_allows_psk_post_handshake_when_offered();
+void test_tls13_certificate_request_rejects_psk_post_handshake_without_offer();
 
 void test_tls13_pha_certificate_context_and_empty_decline() {
     // Scenario under test: TLS 1.3 PHA Certificate response context and empty-list decline.
@@ -582,4 +590,24 @@ void test_tls13_pending_certificate_request_context_lifecycle() {
     session.reset_certificate_request_contexts();
     _test_case.assert(session.register_certificate_request_context(first_context, true), __FUNCTION__, "reset connection context history for a fresh handshake");
     _test_case.assert(1 == session.get_pending_certificate_request_contexts().size(), __FUNCTION__, "reset clears both used and pending context collections");
+}
+
+void testcase_gpt_post_handshake_auth() {
+    // Begin with request-context and Certificate response lifecycle invariants.
+    test_tls13_pending_certificate_request_context_lifecycle();
+    test_tls13_pha_certificate_context_and_empty_decline();
+    test_tls13_empty_certificate_list_direction_policy();
+    test_tls13_pha_certificate_request_signature_policy_correlation();
+    test_tls13_session_reset_retires_pha_context_state();
+
+    // Validate request ordering, context, offer, direction, and HRR gates before composition.
+    run_tls13_post_handshake_certificate_request_gate_cases();
+    test_tls13_certificate_request_post_handshake_offer_gate();
+    test_tls13_certificate_request_allows_psk_post_handshake_when_offered();
+    test_tls13_certificate_request_rejects_psk_post_handshake_without_offer();
+
+    // Compose the server request, then the authenticated client response.
+    test_tls13_post_handshake_certificate_request_composer();
+    test_tls13_post_handshake_certificate_authentication_composer();
+    test_tls13_pha_client_composer_accepts_ticket_resumption();
 }

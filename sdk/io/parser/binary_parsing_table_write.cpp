@@ -34,7 +34,7 @@ return_t binary_parsing_table::write(const std::string& filename, parser_t& pars
             bs.append(uint16(len)).append((byte_t*)symbol.c_str(), len);  // len, char[len]
         }
         auto size = bs.size();
-        bs.prefix(uint64(size));  // block size
+        bs.insert(uint64(size));  // block size
 
         binary_append(bin, bs.get());
     }
@@ -46,7 +46,7 @@ return_t binary_parsing_table::write(const std::string& filename, parser_t& pars
             bs.append(item);
         }
         auto size = bs.size();
-        bs.prefix(uint64(size));  // block size
+        bs.insert(uint64(size));  // block size
 
         binary_append(bin, bs.get());
     }
@@ -61,7 +61,7 @@ return_t binary_parsing_table::write(const std::string& filename, parser_t& pars
             }
         }
         auto size = bs.size();
-        bs.prefix(uint64(size));  // block size
+        bs.insert(uint64(size));  // block size
 
         binary_append(bin, bs.get());
     }
@@ -73,7 +73,7 @@ return_t binary_parsing_table::write(const std::string& filename, parser_t& pars
             bs.append(item.state).append(item.lookahead).append(uint8(item.action)).append(item.target);  // state, lookahead, action, target
         }
         auto size = bs.size();
-        bs.prefix(uint64(size));  // block size
+        bs.insert(uint64(size));  // block size
 
         binary_append(bin, bs.get());
     }
@@ -85,7 +85,7 @@ return_t binary_parsing_table::write(const std::string& filename, parser_t& pars
             bs.append(item.state).append(item.nonterminal).append(item.next_state);  // state, non-terminal, next_state
         }
         auto size = bs.size();
-        bs.prefix(uint64(size));  // block size
+        bs.insert(uint64(size));  // block size
 
         binary_append(bin, bs.get());
     }

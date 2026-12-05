@@ -15,7 +15,6 @@
 #include <hotplace/sdk/base/basic/types.hpp>
 #include <hotplace/sdk/base/nostd/exception.hpp>
 #include <hotplace/sdk/base/nostd/traits.hpp>
-#include <type_traits>
 
 namespace hotplace {
 
@@ -60,22 +59,18 @@ struct t_narrow_cast_proxy_t {
 };
 
 /**
- * @brief   narrow cast with an explicitly selected destination type.
+ * @brief   Result selector for an explicitly typed or inferred narrow cast.
  *
- * The conversion is performed when the wrapper is constructed, so the
- * resulting value behaves like TYPE in comparisons and other expressions.
+ * An omitted destination type keeps the deferred conversion proxy. An
+ * explicitly supplied destination type performs the checked conversion now
+ * and returns that type directly.
  */
-template <typename TYPE>
-struct t_narrow_cast_t {
-    TYPE value;
+namespace detail {
 
-    template <typename SOURCE>
-    t_narrow_cast_t(SOURCE source) : value(cast(source)) {}
+template <typename TYPE, typename SOURCE>
+struct narrow_cast_result {
+    using type = TYPE;
 
-    operator TYPE() const { return value; }
-
-   private:
-    template <typename SOURCE>
     static TYPE cast(SOURCE source) {
 #ifdef DEBUG
         TYPE converted = static_cast<TYPE>(source);
@@ -92,9 +87,18 @@ struct t_narrow_cast_t {
     }
 };
 
-template <typename TYPE>
-constexpr t_narrow_cast_proxy_t<TYPE, true> t_narrow_cast(TYPE v) {
-    return {v};
+template <typename SOURCE>
+struct narrow_cast_result<void, SOURCE> {
+    using type = t_narrow_cast_proxy_t<SOURCE, true>;
+
+    static type cast(SOURCE source) { return {source}; }
+};
+
+}  // namespace detail
+
+template <typename TYPE = void, typename SOURCE>
+typename detail::narrow_cast_result<TYPE, SOURCE>::type t_narrow_cast(SOURCE value) {
+    return detail::narrow_cast_result<TYPE, SOURCE>::cast(value);
 }
 
 template <typename TYPE>

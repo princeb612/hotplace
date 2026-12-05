@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "testcase_gpt_common.hpp"
+#include "testcase_gpt_psk_hrr_binder_flow_helpers.hpp"
 
 void test_tls13_hrr_validates_clienthello2_binder(const char* function_name, tls_session& server, tls_session& client, const binary_t& client_hello1_wire,
                                                   const binary_t& client_hello2_wire, const binary_t& hrr_wire, const binary_t& in_flight_early_data_record,
@@ -68,11 +69,13 @@ void test_tls13_hrr_validates_clienthello2_binder(const char* function_name, tls
             ret = independent_digest.digest("sha256", client_hello1_handshake, client_hello1_hash);
             _test_case.test(ret, function_name, "independently hash the complete ClientHello1 handshake message");
             if (errorcode_t::success == ret) {
-                binary_t expected_hrr_transcript;
-                expected_hrr_transcript << uint8(tls_handshake_type_t::message_hash) << uint24_t(static_cast<uint32>(client_hello1_hash.size())) << client_hello1_hash;
-                expected_hrr_transcript.insert(expected_hrr_transcript.end(), hrr_wire.begin() + tls_record_header_size, hrr_wire.end());
-                expected_hrr_transcript.insert(expected_hrr_transcript.end(), client_hello2_wire.begin() + tls_record_header_size,
-                                               client_hello2_wire.begin() + actual_binder_list_offset);
+                binary_stream expected_hrr_transcript_builder;
+                expected_hrr_transcript_builder.append(uint8(tls_handshake_type_t::message_hash))
+                    .append24(static_cast<uint32>(client_hello1_hash.size()))
+                    .append(client_hello1_hash)
+                    .append(hrr_wire.data() + tls_record_header_size, hrr_wire.size() - tls_record_header_size)
+                    .append(client_hello2_wire.data() + tls_record_header_size, actual_binder_list_offset - tls_record_header_size);
+                binary_t expected_hrr_transcript = expected_hrr_transcript_builder.get();
                 binary_t independent_binder_hash;
                 ret = independent_digest.digest("sha256", expected_hrr_transcript, independent_binder_hash);
                 _test_case.test(ret, function_name, "independently hash message_hash(ClientHello1), HRR, and truncated ClientHello2");

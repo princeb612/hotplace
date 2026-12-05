@@ -9,6 +9,7 @@
 
 void test_tls12_new_session_ticket_wire_format();
 void test_tls12_new_session_ticket_requires_client_finished();
+void test_tls_transcript_hash_requires_negotiated_cipher_suite();
 void test_tls12_server_ticket_confirmation_store();
 void test_tls12_session_ticket_extension_wire_behavior();
 void test_tls12_session_ticket_handshake_negotiation();
@@ -23,6 +24,7 @@ void testcase_gpt_session_ticket_negotiation() {
     // Start with NewSessionTicket wire shape, Finished prerequisites, and ticket-store confirmation.
     test_tls12_new_session_ticket_wire_format();
     test_tls12_new_session_ticket_requires_client_finished();
+    test_tls_transcript_hash_requires_negotiated_cipher_suite();
     test_tls12_server_ticket_confirmation_store();
     // Exercise the SessionTicket extension acknowledgement and complete handshake negotiation.
     test_tls12_session_ticket_extension_wire_behavior();

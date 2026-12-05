@@ -166,8 +166,22 @@ void test_binaries_moveto() {
     _test_case.assert(false == bins.exist(10), __FUNCTION__, "missing source does not create destination");
 }
 
+void test_binary3() {
+    binary_t bin;
+    uint32 value = 0x00123456;
+    uint64 wide_value = 0x0000123456789abcULL;
+    binary_append(bin, (uint16)0x1234, hton16);  // uint16
+    binary_append24(bin, value, hton32);         // uint24
+    binary_append(bin, value, hton32);           // uint32
+    binary_append48(bin, wide_value, hton64);    // uint48
+    _logger->dump(bin);
+    const char* expect = "123412345600123456123456789abc";
+    _test_case.assert(base16_decode(expect) == bin, __FUNCTION__, "fixed-width append helpers preserve network byte order");
+}
+
 void testcase_binary() {
     test_binary1();
     test_binary2();
     test_binaries_moveto();
+    test_binary3();
 }

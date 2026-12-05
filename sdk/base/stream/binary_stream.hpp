@@ -16,6 +16,8 @@
 #include <string.h>
 
 #include <hotplace/sdk/base/nostd/binary.hpp>
+#include <hotplace/sdk/base/system/uint.hpp>
+#include <type_traits>
 
 namespace hotplace {
 
@@ -32,33 +34,50 @@ class HOTPLACE_BASE_API binary_stream {
     binary_stream& set_endian(bool bigendian);
     const bool is_bigendian() const;
 
-    binary_stream& prefix(int8 value);
-    binary_stream& prefix(uint8 value);
-    binary_stream& prefix(int16 value);
-    binary_stream& prefix(uint16 value);
-    binary_stream& prefix(int32 value);
-    binary_stream& prefix(uint32 value);
-    binary_stream& prefix(int64 value);
-    binary_stream& prefix(uint64 value);
-    binary_stream& prefix(const binary_t& value);
+    template <typename T, typename std::enable_if<custom::is_integral<T>::value && false == std::is_enum<T>::value && false == std::is_same<T, bool>::value &&
+                                                      (sizeof(T) <= sizeof(uint64)),
+                                                  int>::type = 0>
+    binary_stream& insert(T value, size_t pos = 0) {
+        if (pos < _bin.size()) {
+            reserve(pos + sizeof(value));
+            binary_t temp;
+            using unsigned_type = typename custom::make_unsigned<T>::type;
+            binary_append(temp, value, _bigendian ? convert_endian<unsigned_type> : nullptr);
+            _bin.insert(_bin.begin() + pos, temp.begin(), temp.end());
+        }
+        return *this;
+    }
 
-    binary_stream& append(int8 value);
-    binary_stream& append(uint8 value);
-    binary_stream& append(int16 value);
-    binary_stream& append(uint16 value);
-    binary_stream& append(int32 value);
-    binary_stream& append(uint32 value);
-    binary_stream& append(int64 value);
-    binary_stream& append(uint64 value);
+    binary_stream& insert24(uint32 value, size_t pos = 0);
+    binary_stream& insert48(uint64 value, size_t pos = 0);
+    binary_stream& insert(const binary_t& value, size_t pos = 0);
+
+    template <typename T, typename std::enable_if<custom::is_integral<T>::value && false == std::is_enum<T>::value && false == std::is_same<T, bool>::value &&
+                                                      (sizeof(T) <= sizeof(uint64)),
+                                                  int>::type = 0>
+    binary_stream& append(T value) {
+        using unsigned_type = typename custom::make_unsigned<T>::type;
+        binary_append(_bin, value, _bigendian ? convert_endian<unsigned_type> : nullptr);
+        return *this;
+    }
+
+    binary_stream& append24(uint32 value);
+    binary_stream& append48(uint64 value);
     binary_stream& append(const byte_t* p, size_t len);
     binary_stream& append(const std::string& value);
     binary_stream& append(const binary_t& value);
+
+    binary_stream& insert_n(size_t n, byte_t val, size_t pos = 0);
+    binary_stream& append_n(size_t n, byte_t val);
 
     void clear();
     binary_t& get();
     const binary_t& get() const;
     const size_t size() const;
     const bool empty() const;
+
+   protected:
+    bool reserve(size_t boundary);
 
    private:
     binary_t _bin;

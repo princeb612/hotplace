@@ -1,104 +1,17 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
- * @file   testcase_gpt_renegotiation_negotiation.cpp
+ * @file   testcase_gpt_renegotiation_signaling.cpp
  * @author GPT
- * @desc   TLS 1.2 RFC 5746 negotiation policy, signaling, and directional state transitions.
+ * @desc   TLS 1.2 RFC 5746 policy, SCSV/renegotiation_info signaling, HelloRequest, and server-initiated negotiation.
  */
 
 #include <algorithm>
 #include <functional>
 #include <thread>
+#include <utility>
 
 #include "testcase_gpt_common.hpp"
-
-static void configure_tls12_completed_secure_session(tls_session& session, bool enable_renegotiation) {
-    auto& protection = session.get_tls_protection();
-    protection.set_tls_version(tls1_2);
-    protection.set_cipher_suite(0xc02f);
-    session.get_keyvalue().set(session_tls_version, tls1_2);
-    if (enable_renegotiation) {
-        session.get_keyvalue().set(session_conf_enable_tls12_renegotiation, 1);
-    }
-    session.get_keyvalue().set(session_tls12_secure_renegotiation, 1);
-    session.get_session_info(from_client).set_status(tls_handshake_type_t::finished);
-    session.get_session_info(from_server).set_status(tls_handshake_type_t::finished);
-    session.update_session_status(session_status_client_finished);
-    session.update_session_status(session_status_server_finished);
-    protection.get_secrets().assign(tls_secret_t::client_verifydata, binary_t(12, 0x31));
-    protection.get_secrets().assign(tls_secret_t::server_verifydata, binary_t(12, 0x42));
-    session.get_session_info(from_client).set_active_cipher_suite(0xc030);
-    session.get_session_info(from_server).set_active_cipher_suite(0xc02c);
-}
-
-static return_t write_tls12_renegotiation_client_hello(tls_session& session, binary_t& wire) {
-    tls_handshake_client_hello hello(&session);
-    hello.add_ciphersuite(0xc02f);
-    auto versions = new tls_extension_client_supported_versions(&hello);
-    versions->add(tls1_2);
-    hello.get_extensions().add(versions);
-    return hello.write(from_client, wire);
-}
-
-static return_t configure_tls12_directional_renegotiation_ccs_session(tls_session& session) {
-    auto& protection = session.get_tls_protection();
-    protection.set_tls_version(tls1_2);
-    protection.set_cipher_suite(0xc02f);  // New renegotiated suite: AES-128-GCM.
-    protection.set_flow(tls_flow_t::renegotiation);
-    session.get_keyvalue().set(session_tls_version, tls1_2);
-
-    // The existing connection deliberately uses distinct AES-256-GCM suites by direction:
-    // client writes ECDHE-RSA, server writes ECDHE-ECDSA.
-    session.get_session_info(from_client).begin_protection();
-    session.get_session_info(from_server).begin_protection();
-    session.get_session_info(from_client).set_active_cipher_suite(0xc030);
-    session.get_session_info(from_server).set_active_cipher_suite(0xc02c);
-    session.update_session_status(session_status_server_key_exchange);
-    session.update_session_status(session_status_client_key_exchange);
-
-    auto& secrets = protection.get_secrets();
-    secrets.assign(tls_secret_t::client_key, binary_t(32, 0x11));
-    secrets.assign(tls_secret_t::client_iv, binary_t(4, 0x21));
-    secrets.assign(tls_secret_t::server_key, binary_t(32, 0x12));
-    secrets.assign(tls_secret_t::server_iv, binary_t(4, 0x22));
-
-    const binary_t master_secret(48, 0x31);
-    const binary_t client_random(32, 0x41);
-    const binary_t server_random(32, 0x42);
-    secrets.assign(tls_secret_t::master, master_secret);
-    secrets.assign(tls_secret_t::client_hello_random, client_random);
-    secrets.assign(tls_secret_t::server_hello_random, server_random);
-    return protection.calc_keyblock(hash_algorithm_t::sha2_256, master_secret, client_random, server_random, 0xc02f);
-}
-
-static return_t test_configure_tls12_renegotiation_ccs_session(tls_session& session) {
-    auto& protection = session.get_tls_protection();
-    protection.set_tls_version(tls1_2);
-    protection.set_cipher_suite(0xc02f);
-    protection.set_flow(tls_flow_t::renegotiation);
-    session.get_keyvalue().set(session_tls_version, tls1_2);
-    session.get_session_info(from_client).begin_protection();
-    session.get_session_info(from_server).begin_protection();
-    session.get_session_info(from_client).set_active_cipher_suite(0xc02f);
-    session.get_session_info(from_server).set_active_cipher_suite(0xc02f);
-    session.update_session_status(session_status_server_key_exchange);
-    session.update_session_status(session_status_client_key_exchange);
-
-    auto& secrets = protection.get_secrets();
-    secrets.assign(tls_secret_t::client_key, binary_t(16, 0x11));
-    secrets.assign(tls_secret_t::client_iv, binary_t(4, 0x21));
-    secrets.assign(tls_secret_t::server_key, binary_t(16, 0x12));
-    secrets.assign(tls_secret_t::server_iv, binary_t(4, 0x22));
-
-    // Exercise the production TLS 1.2 key-block derivation. The resulting
-    // renegotiation keys must remain staged until each direction's CCS.
-    const binary_t master_secret(48, 0x31);
-    const binary_t client_random(32, 0x41);
-    const binary_t server_random(32, 0x42);
-    secrets.assign(tls_secret_t::master, master_secret);
-    secrets.assign(tls_secret_t::client_hello_random, client_random);
-    secrets.assign(tls_secret_t::server_hello_random, server_random);
-    return protection.calc_keyblock(hash_algorithm_t::sha2_256, master_secret, client_random, server_random, 0xc02f);
-}
+#include "testcase_gpt_renegotiation_negotiation_helpers.hpp"
 
 void test_tls12_renegotiation_option_and_client_initiation() {
     // Scenario: a completed, securely renegotiated TLS 1.2 connection receives a
@@ -191,106 +104,6 @@ void test_tls12_renegotiation_option_and_client_initiation() {
                           "retain the old client-direction cipher suite until client CCS");
         _test_case.assert(0xc02c == server.get_session_info(from_server).get_active_cipher_suite(), __FUNCTION__,
                           "retain the old server-direction cipher suite until server CCS");
-    }
-}
-
-void test_tls12_renegotiation_ccs_transition() {
-    // Scenario: a secure TLS 1.2 renegotiation has derived new keys, but both
-    // traffic directions are still protected by their previously active keys.
-    // Action: process client and server CCS records separately on writer and
-    // reader sessions, including a failed activation case.
-    // Expected: each direction installs its pending key and resets its record
-    // sequence only at its own CCS; a failed activation preserves the old key.
-    // RFC 5746 + RFC 5246 §7.1: the old directional keys remain active until
-    // that direction's CCS installs its pending renegotiation key block.
-    _test_case.begin("TLS 1.2 renegotiation CCS activates pending directional keys");
-
-    const binary_t ccs_wire{0x14, 0x03, 0x03, 0x00, 0x01, 0x01};
-
-    binary_t client_ccs_wire;
-    binary_t server_ccs_wire;
-    {
-        tls_session writer;
-        return_t setup_ret = test_configure_tls12_renegotiation_ccs_session(writer);
-        _test_case.test(setup_ret, __FUNCTION__, "derive the pending renegotiation key block without replacing active keys");
-        const binary_t pending_client_key = writer.get_tls_protection().get_secrets().get(tls_secret_t::client_key_renegotiation);
-        const binary_t pending_server_key = writer.get_tls_protection().get_secrets().get(tls_secret_t::server_key_renegotiation);
-        _test_case.assert(16 == pending_client_key.size() && 16 == pending_server_key.size(), __FUNCTION__, "derive both AES-128 directional renegotiation keys");
-        _test_case.assert(binary_t(16, 0x11) == writer.get_tls_protection().get_secrets().get(tls_secret_t::client_key), __FUNCTION__,
-                          "keep the active client key unchanged while deriving pending keys");
-        _test_case.assert(binary_t(16, 0x12) == writer.get_tls_protection().get_secrets().get(tls_secret_t::server_key), __FUNCTION__,
-                          "keep the active server key unchanged while deriving pending keys");
-        writer.set_recordno(from_client, 101);
-        writer.set_recordno(from_server, 103);
-        tls_record_change_cipher_spec ccs(&writer);
-
-        return_t ret = ccs.write(from_client, client_ccs_wire);
-        _test_case.test(ret, __FUNCTION__, "write the client renegotiation CCS");
-        _test_case.assert((client_ccs_wire.size() > ccs_wire.size()) && (0x14 == client_ccs_wire[0]), __FUNCTION__,
-                          "encrypt the client CCS under the old client write state");
-        _test_case.assert(pending_client_key == writer.get_tls_protection().get_secrets().get(tls_secret_t::client_key), __FUNCTION__,
-                          "activate the derived client write key at client CCS");
-        _test_case.assert(binary_t(16, 0x12) == writer.get_tls_protection().get_secrets().get(tls_secret_t::server_key), __FUNCTION__,
-                          "preserve the old server write key until server CCS");
-        _test_case.assert(0 == writer.get_recordno(from_client), __FUNCTION__, "reset only the client record sequence at renegotiation CCS");
-        _test_case.assert(103 == writer.get_recordno(from_server), __FUNCTION__, "preserve the server record sequence until its CCS");
-        _test_case.assert(1 == writer.get_session_info(from_client).get_keyvalue().get(session_tls12_renegotiation_ccs), __FUNCTION__,
-                          "remember that the client direction has switched");
-
-        writer.update_session_status(session_status_client_finished);
-        ret = ccs.write(from_server, server_ccs_wire);
-        _test_case.test(ret, __FUNCTION__, "write the server renegotiation CCS after Client Finished");
-        _test_case.assert((server_ccs_wire.size() > ccs_wire.size()) && (0x14 == server_ccs_wire[0]), __FUNCTION__,
-                          "encrypt the server CCS under the old server write state");
-        _test_case.assert(pending_server_key == writer.get_tls_protection().get_secrets().get(tls_secret_t::server_key), __FUNCTION__,
-                          "activate the derived server write key at server CCS");
-        _test_case.assert(0 == writer.get_recordno(from_server), __FUNCTION__, "reset the server record sequence at its CCS");
-        binary_t duplicate_wire;
-        _test_case.assert(errorcode_t::unexpected == ccs.write(from_client, duplicate_wire), __FUNCTION__, "reject a duplicate client CCS in one renegotiation");
-    }
-
-    {
-        tls_session reader;
-        return_t setup_ret = test_configure_tls12_renegotiation_ccs_session(reader);
-        _test_case.test(setup_ret, __FUNCTION__, "derive the matching pending read key block");
-        const binary_t pending_client_key = reader.get_tls_protection().get_secrets().get(tls_secret_t::client_key_renegotiation);
-        const binary_t pending_server_key = reader.get_tls_protection().get_secrets().get(tls_secret_t::server_key_renegotiation);
-        reader.set_recordno(from_client, 101);
-        reader.set_recordno(from_server, 103);
-        tls_record_change_cipher_spec ccs(&reader);
-        size_t pos = 0;
-        return_t ret = ccs.read(from_client, client_ccs_wire.data(), client_ccs_wire.size(), pos);
-        _test_case.test(ret, __FUNCTION__, "read the client renegotiation CCS under the old client read state");
-        _test_case.assert(client_ccs_wire.size() == pos, __FUNCTION__, "consume the encrypted client CCS");
-        _test_case.assert(pending_client_key == reader.get_tls_protection().get_secrets().get(tls_secret_t::client_key), __FUNCTION__,
-                          "activate the derived client read key at client CCS");
-        _test_case.assert(103 == reader.get_recordno(from_server), __FUNCTION__, "preserve the server read sequence until its CCS");
-
-        reader.update_session_status(session_status_client_finished);
-        pos = 0;
-        ret = ccs.read(from_server, server_ccs_wire.data(), server_ccs_wire.size(), pos);
-        _test_case.test(ret, __FUNCTION__, "read the server renegotiation CCS under the old server read state");
-        _test_case.assert(server_ccs_wire.size() == pos, __FUNCTION__, "consume the encrypted server CCS");
-        _test_case.assert(pending_server_key == reader.get_tls_protection().get_secrets().get(tls_secret_t::server_key), __FUNCTION__,
-                          "activate the derived server read key at server CCS");
-        _test_case.assert(0 == reader.get_recordno(from_server), __FUNCTION__, "reset the server read sequence at its CCS");
-    }
-    {
-        tls_session reader;
-        return_t setup_ret = test_configure_tls12_renegotiation_ccs_session(reader);
-        _test_case.test(setup_ret, __FUNCTION__, "prepare a renegotiation CCS receiver with active and pending keys");
-        reader.get_tls_protection().set_cipher_suite(0);
-        reader.get_session_info(from_client).reset_protection();
-        const binary_t plaintext_ccs{0x14, 0x03, 0x03, 0x00, 0x01, 0x01};
-        tls_record_change_cipher_spec ccs(&reader);
-        size_t pos = 0;
-        return_t ret = ccs.read(from_client, plaintext_ccs.data(), plaintext_ccs.size(), pos);
-        _test_case.assert(errorcode_t::internal_error == ret, __FUNCTION__, "report an internal error when CCS has no negotiated cipher suite");
-        _test_case.assert(1 == test_count_fatal_alert(reader, from_client, tls_alertdesc_t::internal_error), __FUNCTION__,
-                          "queue fatal internal_error for missing CCS cipher-suite state");
-        _test_case.assert(binary_t(16, 0x11) == reader.get_tls_protection().get_secrets().get(tls_secret_t::client_key), __FUNCTION__,
-                          "leave the active client key unchanged when CCS activation cannot proceed");
-        _test_case.assert(0 == reader.get_recordno(from_client), __FUNCTION__, "do not reset the client record sequence when CCS activation fails");
     }
 }
 
@@ -697,8 +510,15 @@ void test_tls12_renegotiation_policy_and_binding() {
         // while retaining an otherwise well-formed renegotiation_info extension.
         {
             binary_t bad_binding_wire = wire;
-            binary_t client_binding_prefix{0xff, 0x01, 0x00, 0x0d, 0x0c};
-            binary_append(client_binding_prefix, client_verifydata);
+            binary_stream client_binding_prefix_builder;
+            client_binding_prefix_builder.set_endian(true)
+                .append(uint8(0xff))
+                .append(uint8(0x01))
+                .append(uint8(0x00))
+                .append(uint8(0x0d))
+                .append(uint8(0x0c))
+                .append(client_verifydata);
+            binary_t client_binding_prefix = std::move(client_binding_prefix_builder.get());
             auto binding = std::search(bad_binding_wire.begin(), bad_binding_wire.end(), client_binding_prefix.begin(), client_binding_prefix.end());
             _test_case.assert(binding != bad_binding_wire.end(), __FUNCTION__, "locate the ClientHello renegotiation_info binding");
             if (binding != bad_binding_wire.end()) {
@@ -759,9 +579,16 @@ void test_tls12_renegotiation_policy_and_binding() {
             // Both Finished values are part of the ServerHello renegotiation_info
             // binding. A client must reject a peer that changes either value.
             {
-                binary_t server_binding_prefix{0xff, 0x01, 0x00, 0x19, 0x18};
-                binary_append(server_binding_prefix, client_verifydata);
-                binary_append(server_binding_prefix, server_verifydata);
+                binary_stream server_binding_prefix_builder;
+                server_binding_prefix_builder.set_endian(true)
+                    .append(uint8(0xff))
+                    .append(uint8(0x01))
+                    .append(uint8(0x00))
+                    .append(uint8(0x19))
+                    .append(uint8(0x18))
+                    .append(client_verifydata)
+                    .append(server_verifydata);
+                binary_t server_binding_prefix = std::move(server_binding_prefix_builder.get());
                 const size_t binding_offsets[] = {5, 5 + client_verifydata.size()};
                 const char* mismatch_messages[] = {
                     "reject ServerHello with mismatched previous client Finished binding",
@@ -1033,111 +860,4 @@ void test_tls12_server_initiated_renegotiation() {
     ret = peer_hello.read(from_client, client_hello_wire.data(), client_hello_wire.size(), client_hello_pos);
     _test_case.test(ret, __FUNCTION__, "server accepts the ClientHello response to HelloRequest");
     _test_case.assert(client_hello_wire.size() == client_hello_pos, __FUNCTION__, "consume complete server-initiated renegotiation ClientHello");
-}
-
-void test_tls12_directional_cipher_suite_switch_at_ccs() {
-    // Scenario: TLS 1.2 renegotiation negotiates a new cipher suite while the
-    // client-to-server and server-to-client directions still use their old keys.
-    // Action: write and read each peer's ChangeCipherSpec independently.
-    // Expected: each direction switches to its pending cipher suite and resets
-    // its record sequence only when that direction's CCS is processed.
-    _test_case.begin("TLS 1.2 renegotiation selects and activates cipher suites independently by direction");
-
-    binary_t client_ccs_wire;
-    binary_t server_ccs_wire;
-    {
-        tls_session writer;
-        return_t ret = configure_tls12_directional_renegotiation_ccs_session(writer);
-        _test_case.test(ret, __FUNCTION__, "derive the pending AES-128-GCM renegotiation key block");
-        if (errorcode_t::success != ret) {
-            return;
-        }
-
-        auto& protection = writer.get_tls_protection();
-        _test_case.assert(0xc030 == protection.get_cipher_suite(&writer, from_client), __FUNCTION__, "select the active client-direction cipher suite independently");
-        _test_case.assert(0xc02c == protection.get_cipher_suite(&writer, from_server), __FUNCTION__, "select the active server-direction cipher suite independently");
-
-        writer.set_recordno(from_client, 101);
-        writer.set_recordno(from_server, 103);
-        tls_record_change_cipher_spec ccs(&writer);
-        ret = ccs.write(from_client, client_ccs_wire);
-        _test_case.test(ret, __FUNCTION__, "write client CCS using the old client-direction protection state");
-        if (errorcode_t::success != ret) {
-            return;
-        }
-        _test_case.assert(0xc02f == protection.get_cipher_suite(&writer, from_client), __FUNCTION__,
-                          "switch the client direction from its old suite to the newly negotiated suite at client CCS");
-        _test_case.assert(0xc02c == protection.get_cipher_suite(&writer, from_server), __FUNCTION__, "preserve the distinct old server-direction suite until server CCS");
-        _test_case.assert(0 == writer.get_recordno(from_client), __FUNCTION__, "reset only the client record sequence at client CCS");
-        _test_case.assert(103 == writer.get_recordno(from_server), __FUNCTION__, "preserve the server record sequence until server CCS");
-
-        writer.update_session_status(session_status_client_finished);
-        ret = ccs.write(from_server, server_ccs_wire);
-        _test_case.test(ret, __FUNCTION__, "write server CCS using the still-active server-direction protection state");
-        if (errorcode_t::success != ret) {
-            return;
-        }
-        _test_case.assert(0xc02f == protection.get_cipher_suite(&writer, from_server), __FUNCTION__,
-                          "activate the newly negotiated server-direction suite at server CCS");
-        _test_case.assert(0 == writer.get_recordno(from_server), __FUNCTION__, "reset the server record sequence only at server CCS");
-    }
-
-    {
-        tls_session reader;
-        return_t ret = configure_tls12_directional_renegotiation_ccs_session(reader);
-        _test_case.test(ret, __FUNCTION__, "derive matching pending read keys for directional CCS validation");
-        if (errorcode_t::success != ret) {
-            return;
-        }
-        reader.set_recordno(from_client, 101);
-        reader.set_recordno(from_server, 103);
-        tls_record_change_cipher_spec ccs(&reader);
-        size_t pos = 0;
-        ret = ccs.read(from_client, client_ccs_wire.data(), client_ccs_wire.size(), pos);
-        _test_case.test(ret, __FUNCTION__, "decrypt client CCS with the old client-direction cipher suite");
-        _test_case.assert(client_ccs_wire.size() == pos, __FUNCTION__, "consume complete client CCS record");
-        _test_case.assert(0xc02f == reader.get_tls_protection().get_cipher_suite(&reader, from_client), __FUNCTION__,
-                          "switch client read suite after successfully reading client CCS");
-        _test_case.assert(0xc02c == reader.get_tls_protection().get_cipher_suite(&reader, from_server), __FUNCTION__,
-                          "keep the distinct server read suite unchanged after client CCS");
-
-        reader.update_session_status(session_status_client_finished);
-        pos = 0;
-        ret = ccs.read(from_server, server_ccs_wire.data(), server_ccs_wire.size(), pos);
-        _test_case.test(ret, __FUNCTION__, "decrypt server CCS with the old server-direction cipher suite");
-        _test_case.assert(server_ccs_wire.size() == pos, __FUNCTION__, "consume complete server CCS record");
-        _test_case.assert(0xc02f == reader.get_tls_protection().get_cipher_suite(&reader, from_server), __FUNCTION__,
-                          "switch server read suite only after successfully reading server CCS");
-    }
-}
-
-void test_tls13_renegotiation_option_is_ignored() {
-    // Scenario: a TLS 1.3 client has the legacy TLS 1.2 renegotiation option
-    // enabled in its configuration.
-    // Action: serialize a TLS 1.3 ClientHello and inspect the resulting flow
-    // and extension set.
-    // Expected: the TLS 1.2 option does not add renegotiation_info or change
-    // the ordinary TLS 1.3 handshake flow; this test does not attempt a
-    // post-handshake renegotiation exchange.
-    _test_case.begin("TLS 1.2 renegotiation option does not enable renegotiation in TLS 1.3");
-
-    tls_session client;
-    client.get_tls_protection().set_tls_version(tls1_3);
-    client.get_keyvalue().set(session_tls_version, tls1_3);
-    client.get_keyvalue().set(session_conf_enable_tls12_renegotiation, 1);
-
-    tls_handshake_client_hello hello(&client);
-    hello.add_ciphersuite(0x1301);
-    auto versions = new tls_extension_client_supported_versions(&hello);
-    versions->add(tls1_3);
-    hello.get_extensions().add(versions);
-
-    binary_t wire;
-    return_t ret = hello.write(from_client, wire);
-    _test_case.test(ret, __FUNCTION__, "write an ordinary TLS 1.3 ClientHello with the TLS 1.2 renegotiation option set");
-    if (errorcode_t::success == ret) {
-        _test_case.assert(tls_flow_t::one_rtt == client.get_tls_protection().get_flow(), __FUNCTION__, "keep the ordinary TLS 1.3 handshake flow");
-        _test_case.assert(nullptr == hello.get_extensions().get(tls_extension_type_t::renegotiation_info), __FUNCTION__,
-                          "do not add the TLS 1.2 renegotiation_info extension to TLS 1.3");
-    }
 }

@@ -152,10 +152,36 @@ static void test_tls13_coalesced_clienthello_early_data_pending_buffer_limits(co
     if (has_psk_key_exchange_modes) {
         coalesced_early_data_and_psk.erase(coalesced_early_data_and_psk.begin(), coalesced_early_data_and_psk.begin() + 6);
     }
-    coalesced_client_hello_wire.insert(coalesced_client_hello_wire.end(), coalesced_early_data_and_psk.begin(), coalesced_early_data_and_psk.end());
-    test_write_u16(coalesced_client_hello_wire, coalesced_extensions_len_pos, coalesced_extensions_len + coalesced_early_data_and_psk.size());
-    test_write_u24(coalesced_client_hello_wire, 6, test_read_u24(coalesced_client_hello_wire, 6) + coalesced_early_data_and_psk.size());
-    test_write_u16(coalesced_client_hello_wire, 3, test_read_u16(coalesced_client_hello_wire, 3) + coalesced_early_data_and_psk.size());
+    const size_t coalesced_extra_size = coalesced_early_data_and_psk.size();
+    const size_t coalesced_handshake_length = test_read_u24(coalesced_client_hello_wire, 6);
+    const size_t coalesced_record_length = test_read_u16(coalesced_client_hello_wire, 3);
+    if ((coalesced_record_length != coalesced_client_hello_wire.size() - 5) || (coalesced_handshake_length != coalesced_handshake_end - 9) ||
+        (coalesced_extra_size > 0xffffu - coalesced_extensions_len) || (coalesced_extra_size > 0xffffffu - coalesced_handshake_length) ||
+        (coalesced_extra_size > 0xffffu - coalesced_record_length)) {
+        _test_case.assert(false, __FUNCTION__, "synthesized ClientHello lengths fit their TLS wire fields");
+        return;
+    }
+
+    // Rebuild the complete record and all enclosing length fields together.
+    // Keep the existing extension bytes, append early_data and the final PSK
+    // extension, then emit the new extension, Handshake, and record lengths.
+    binary_stream coalesced_rewritten;
+    coalesced_rewritten.set_endian(true);
+    auto append_coalesced_range = [&coalesced_client_hello_wire, &coalesced_rewritten](size_t begin, size_t end) {
+        if (begin < end) {
+            coalesced_rewritten.append(coalesced_client_hello_wire.data() + begin, end - begin);
+        }
+    };
+    coalesced_rewritten.append(coalesced_client_hello_wire.data(), 3)
+        .append(static_cast<uint16>(coalesced_record_length + coalesced_extra_size))
+        .append(coalesced_client_hello_wire[5])
+        .append24(static_cast<uint32>(coalesced_handshake_length + coalesced_extra_size));
+    append_coalesced_range(9, coalesced_extensions_len_pos);
+    coalesced_rewritten.append(static_cast<uint16>(coalesced_extensions_len + coalesced_extra_size));
+    append_coalesced_range(coalesced_extensions_len_pos + 2, coalesced_extensions_end);
+    coalesced_rewritten.append(coalesced_early_data_and_psk);
+    append_coalesced_range(coalesced_handshake_end, coalesced_client_hello_wire.size());
+    coalesced_client_hello_wire = coalesced_rewritten.get();
 
     tls_session coalesced_server;
     coalesced_server.set_type(session_type_t::tls);
@@ -165,8 +191,9 @@ static void test_tls13_coalesced_clienthello_early_data_pending_buffer_limits(co
     coalesced_server_protection.set_flow(tls_flow_t::zero_rtt);
     coalesced_server_protection.get_secrets().assign(tls_secret_t::c_e_traffic_key, binary_t(16, 0x11));
     coalesced_server_protection.get_secrets().assign(tls_secret_t::c_e_traffic_iv, binary_t(12, 0x22));
-    binary_t coalesced_input = coalesced_client_hello_wire;
-    coalesced_input.insert(coalesced_input.end(), early_record_wire.begin(), early_record_wire.end());
+    binary_stream coalesced_input_builder(coalesced_client_hello_wire);
+    coalesced_input_builder.append(early_record_wire);
+    binary_t coalesced_input = coalesced_input_builder.get();
     auto coalesced_prosumer = coalesced_server.get_secure_prosumer();
     coalesced_prosumer->set_pending_early_data_buffer_limit(1);
     ret = coalesced_prosumer->produce(&coalesced_server, from_client, coalesced_input.data(), coalesced_input.size());
@@ -231,10 +258,11 @@ static void test_tls13_server_pending_early_data_buffer_limits(const binary_t& e
     prepare_server(record_count_boundary_server, true);
     auto record_count_boundary_prosumer = record_count_boundary_server.get_secure_prosumer();
     record_count_boundary_prosumer->set_pending_early_data_buffer_limit(0);
-    binary_t max_pending_records;
+    binary_stream max_pending_records_builder;
     for (size_t i = 0; i < 64; ++i) {
-        max_pending_records.insert(max_pending_records.end(), early_record_wire.begin(), early_record_wire.end());
+        max_pending_records_builder.append(early_record_wire);
     }
+    binary_t max_pending_records = max_pending_records_builder.get();
     ret = record_count_boundary_prosumer->produce(&record_count_boundary_server, from_client, max_pending_records.data(), max_pending_records.size());
     _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "allow exactly 64 pending records when the byte cap is disabled");
 
@@ -242,10 +270,11 @@ static void test_tls13_server_pending_early_data_buffer_limits(const binary_t& e
     prepare_server(record_count_server, true);
     auto record_count_prosumer = record_count_server.get_secure_prosumer();
     record_count_prosumer->set_pending_early_data_buffer_limit(0);
-    binary_t too_many_pending_records;
+    binary_stream too_many_pending_records_builder;
     for (size_t i = 0; i < 65; ++i) {
-        too_many_pending_records.insert(too_many_pending_records.end(), early_record_wire.begin(), early_record_wire.end());
+        too_many_pending_records_builder.append(early_record_wire);
     }
+    binary_t too_many_pending_records = too_many_pending_records_builder.get();
     ret = record_count_prosumer->produce(&record_count_server, from_client, too_many_pending_records.data(), too_many_pending_records.size());
     _test_case.assert(errorcode_t::overflow == ret, __FUNCTION__, "enforce the pending 0-RTT record-count limit independently of the byte limit");
 
@@ -483,9 +512,9 @@ static void test_tls13_server_delivers_coalesced_early_data(const binary_t& earl
     auto coalesced_early_prosumer = coalesced_early_server.get_secure_prosumer();
     coalesced_early_prosumer->set_pending_early_data_buffer_limit(3 * early_record_wire.size());
 
-    binary_t coalesced_early_input = early_record_wire;
-    coalesced_early_input.insert(coalesced_early_input.end(), second_early_record_wire.begin(), second_early_record_wire.end());
-    coalesced_early_input.insert(coalesced_early_input.end(), third_early_record_wire.begin(), third_early_record_wire.begin() + third_record_prefix_size);
+    binary_stream coalesced_early_input_builder(early_record_wire);
+    coalesced_early_input_builder.append(second_early_record_wire).append(third_early_record_wire.data(), third_record_prefix_size);
+    binary_t coalesced_early_input = coalesced_early_input_builder.get();
     ret = coalesced_early_prosumer->produce(&coalesced_early_server, from_client, coalesced_early_input.data(), coalesced_early_input.size());
     _test_case.test(ret, __FUNCTION__, "buffer two complete coalesced 0-RTT records and an incomplete trailing record before EncryptedExtensions");
     if (errorcode_t::success != ret) {

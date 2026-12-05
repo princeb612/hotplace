@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <utility>
 
 #include "testcase_gpt_common.hpp"
 
@@ -63,23 +64,18 @@ static void test_tls13_psk_ticket_age_limit() {
         kv.set(session_ticket_timestamp, now_ms - server_ticket_age_ms);
 
         uint32 obfuscated_ticket_age = vector.ticket_age_ms + vector.ticket_age_add;
-        binary_t wire = {0x00,
-                         0x29,
-                         0x00,
-                         0x2c,  // pre_shared_key extension header
-                         0x00,
-                         0x07,  // identities vector length
-                         0x00,
-                         0x01,
-                         0xaa,  // identity
-                         (byte_t)(obfuscated_ticket_age >> 24),
-                         (byte_t)(obfuscated_ticket_age >> 16),
-                         (byte_t)(obfuscated_ticket_age >> 8),
-                         (byte_t)obfuscated_ticket_age,
-                         0x00,
-                         0x21,   // binders vector length
-                         0x20};  // binder length
-        wire.insert(wire.end(), 32, 0x00);
+        binary_stream wire_builder;
+        wire_builder.set_endian(true)
+            .append(uint16(0x0029))  // pre_shared_key extension type
+            .append(uint16(0x002c))  // extension body length
+            .append(uint16(7))       // identities vector length
+            .append(uint16(1))
+            .append(uint8(0xaa))  // identity
+            .append(obfuscated_ticket_age)
+            .append(uint16(0x0021))  // binders vector length
+            .append(uint8(0x20))     // binder length
+            .append_n(32, 0x00);
+        const binary_t& wire = wire_builder.get();
 
         tls_handshake_client_hello handshake(&session);
         size_t pos = 0;
@@ -180,28 +176,30 @@ static void test_tls13_psk_expired_clienthello_fallback() {
     }
 
     uint32 obfuscated_ticket_age = expired_ticket_age_ms + ticket_age_add;
-    binary_t psk_extension = {0x00,
-                              0x29,
-                              0x00,
-                              0x2c,  // pre_shared_key extension header
-                              0x00,
-                              0x07,  // identities vector length
-                              0x00,
-                              0x01,
-                              0xaa,  // identity
-                              (byte_t)(obfuscated_ticket_age >> 24),
-                              (byte_t)(obfuscated_ticket_age >> 16),
-                              (byte_t)(obfuscated_ticket_age >> 8),
-                              (byte_t)obfuscated_ticket_age,
-                              0x00,
-                              0x21,   // binders vector length
-                              0x20};  // binder length
-    psk_extension.insert(psk_extension.end(), 32, 0x00);
+    binary_stream psk_extension_builder;
+    psk_extension_builder.set_endian(true)
+        .append(uint16(0x0029))  // pre_shared_key extension type
+        .append(uint16(0x002c))  // extension body length
+        .append(uint16(7))       // identities vector length
+        .append(uint16(1))
+        .append(uint8(0xaa))  // identity
+        .append(obfuscated_ticket_age)
+        .append(uint16(0x0021))  // binders vector length
+        .append(uint8(0x20))     // binder length
+        .append_n(32, 0x00);
+    const binary_t& psk_extension = psk_extension_builder.get();
 
-    client_hello.insert(client_hello.end(), psk_extension.begin(), psk_extension.end());
-    test_write_u16(client_hello, extensions_len_pos, extensions_len + (uint16)psk_extension.size());
-    test_write_u24(client_hello, 6, test_read_u24(client_hello, 6) + (uint32)psk_extension.size());
-    test_write_u16(client_hello, 3, test_read_u16(client_hello, 3) + (uint16)psk_extension.size());
+    binary_stream client_hello_builder;
+    client_hello_builder.set_endian(true)
+        .append(client_hello.data(), 3)
+        .append(static_cast<uint16>(test_read_u16(client_hello, 3) + psk_extension.size()))
+        .append(client_hello.data() + 5, 1)
+        .append24(test_read_u24(client_hello, 6) + static_cast<uint32>(psk_extension.size()))
+        .append(client_hello.data() + 9, extensions_len_pos - 9)
+        .append(static_cast<uint16>(extensions_len + psk_extension.size()))
+        .append(client_hello.data() + extensions_len_pos + 2, client_hello.size() - (extensions_len_pos + 2))
+        .append(psk_extension);
+    client_hello = client_hello_builder.get();
 
     tls_records records;
     ret = records.read(&server, from_client, client_hello);

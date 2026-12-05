@@ -81,38 +81,34 @@ static void test_serverhello_unoffered_supported_version() {
     uint16 cipher_suite = test_read_u16(client_hello, client_hello_pos);
 
     // Minimal ServerHello selecting TLS 1.3 although the ClientHello offered TLS 1.2 only.
-    binary_t body;
-    body.push_back(0x03);
-    body.push_back(0x03);              // legacy_version
-    body.resize(body.size() + 32, 0);  // random
-    body.push_back(session_id_len);
-    body.insert(body.end(), session_id.begin(), session_id.end());
-    body.push_back((byte_t)(cipher_suite >> 8));
-    body.push_back((byte_t)cipher_suite);
-    body.push_back(0);  // legacy_compression_method
-    body.push_back(0);
-    body.push_back(6);  // extensions length
-    body.push_back(0);
-    body.push_back(0x2b);  // supported_versions
-    body.push_back(0);
-    body.push_back(2);
-    body.push_back(0x03);
-    body.push_back(0x04);  // TLS 1.3
+    binary_stream body_builder;
+    body_builder.set_endian(true)
+        .append(uint16(0x0303))  // legacy_version
+        .append_n(32, 0x00)      // random
+        .append(session_id_len)
+        .append(session_id)
+        .append(cipher_suite)
+        .append(uint8(0))        // legacy_compression_method
+        .append(uint16(6))       // extensions length
+        .append(uint16(0x002b))  // supported_versions
+        .append(uint16(2))
+        .append(uint16(0x0304));  // TLS 1.3
+    const binary_t& body = body_builder.get();
 
-    binary_t handshake;
-    handshake.push_back(0x02);  // server_hello
-    handshake.push_back((byte_t)(body.size() >> 16));
-    handshake.push_back((byte_t)(body.size() >> 8));
-    handshake.push_back((byte_t)body.size());
-    handshake.insert(handshake.end(), body.begin(), body.end());
+    binary_stream handshake_builder;
+    handshake_builder.set_endian(true)
+        .append(uint8(0x02))  // server_hello
+        .append24(t_narrow_cast<uint32>(body.size()))
+        .append(body);
+    const binary_t& handshake = handshake_builder.get();
 
-    binary_t server_hello;
-    server_hello.push_back(0x16);  // handshake record
-    server_hello.push_back(0x03);
-    server_hello.push_back(0x03);
-    server_hello.push_back((byte_t)(handshake.size() >> 8));
-    server_hello.push_back((byte_t)handshake.size());
-    server_hello.insert(server_hello.end(), handshake.begin(), handshake.end());
+    binary_stream server_hello_builder;
+    server_hello_builder.set_endian(true)
+        .append(uint8(0x16))  // handshake record
+        .append(uint16(0x0303))
+        .append(t_narrow_cast<uint16>(handshake.size()))
+        .append(handshake);
+    binary_t server_hello = server_hello_builder.get();
 
     client_session.get_tls_protection().set_tls_version(tls1_2);
     const uint16 original_cipher_suite = client_session.get_tls_protection().get_cipher_suite();
@@ -145,12 +141,13 @@ static void test_supported_versions_negative_paths() {
     test_client_supported_versions_vector("supported_versions vector length 1", 1, binary_t{0x03}, false);
     test_client_supported_versions_vector("supported_versions odd vector length 3", 3, binary_t{0x03, 0x04, 0x03}, false);
 
-    binary_t versions_254;
+    binary_stream versions_builder;
+    versions_builder.set_endian(true);
     for (uint16 i = 0; i < 127; ++i) {
         uint16 version = (uint16)(0x7f00 + i);
-        versions_254.push_back((byte_t)(version >> 8));
-        versions_254.push_back((byte_t)version);
+        versions_builder.append(version);
     }
+    const binary_t& versions_254 = versions_builder.get();
     test_client_supported_versions_vector("supported_versions vector length 254 boundary", 254, versions_254, true);
 
     binary_t versions_255(255, (byte_t)0x7f);

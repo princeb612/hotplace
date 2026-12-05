@@ -5,6 +5,8 @@
  * @desc   TLS 1.3 KeyUpdate failure atomicity, request/response coordination, and PHA transcript continuity.
  */
 
+#include <utility>
+
 #include "testcase_gpt_common.hpp"
 static void configure_tls13_key_update_activation_endpoint(tls_session& session, tls_direction_t dir, tls_secret_t traffic_secret, tls_secret_t traffic_key,
                                                            tls_secret_t traffic_iv, session_status_t finished_status) {
@@ -73,7 +75,9 @@ class malformed_tls13_key_update : public tls_handshake_key_update {
    protected:
     return_t do_write_body(tls_direction_t dir, binary_t& bin) override {
         (void)dir;
-        binary_append(bin, uint8(2));
+        binary_stream builder(std::move(bin));
+        builder.set_endian(true).append(uint8(2));
+        bin = std::move(builder.get());
         return errorcode_t::success;
     }
 };

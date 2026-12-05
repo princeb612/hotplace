@@ -226,6 +226,27 @@ void tls_session::remove_resumption_ticket(const binary_t& identity) {
     }
 }
 
+void tls_session::stage_tls13_resumption_ticket(const tls_resumption_ticket& ticket) {
+    critical_section_guard guard(_lock);
+    for (auto& pending : _pending_tls13_resumption_tickets) {
+        if (pending.identity == ticket.identity) {
+            pending = ticket;
+            return;
+        }
+    }
+    _pending_tls13_resumption_tickets.emplace_back(ticket);
+}
+
+std::vector<tls_resumption_ticket> tls_session::get_pending_tls13_resumption_tickets() const {
+    critical_section_guard guard(_lock);
+    return _pending_tls13_resumption_tickets;
+}
+
+void tls_session::discard_all_pending_tls13_resumption_tickets() {
+    critical_section_guard guard(_lock);
+    _pending_tls13_resumption_tickets.clear();
+}
+
 void tls1_2_resumption_ticket_store::store(const tls1_2_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
     for (auto& active : _tickets) {
@@ -495,6 +516,7 @@ void tls_session::discard_pending_handshake_state() {
     // Discard only unconfirmed TLS 1.2 server-side ticket state. Previously
     // confirmed tickets and the independent TLS 1.3 PSK cache remain usable.
     discard_all_pending_tls1_2_resumption_tickets();
+    discard_all_pending_tls13_resumption_tickets();
 }
 
 void tls_session::reset_session_status() {

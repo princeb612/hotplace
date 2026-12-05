@@ -71,7 +71,11 @@ return_t dh_key_agreement(const EVP_PKEY* pkey, const EVP_PKEY* pkey_pub, binary
             secret.resize(size_secret);
             return EVP_PKEY_derive(pkey_context.get(), secret.data(), &size_secret);
         });
-    return pipeline.result_to_return_t();
+    auto ret = pipeline.result_to_return_t();
+    if (errorcode_t::success != ret) {
+        secret.clear();
+    }
+    return ret;
 }
 
 binary_t kdf_parameter_int(uint32 source) {

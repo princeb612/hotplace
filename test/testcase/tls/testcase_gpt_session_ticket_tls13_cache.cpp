@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "testcase_gpt_common.hpp"
@@ -27,37 +29,46 @@ static void test_tls13_multiple_new_session_tickets_are_cached_independently() {
     const binary_t expected_alpn{0x02, 'h', '2'};
     protection.get_secrets().assign(tls_secret_t::alpn, expected_alpn);
     session.set_client_server_name({'E', 'X', 'A', 'M', 'P', 'L', 'E', '.', 'C', 'O', 'M'});
+    return_t finished_ret = session.update_session_status(session_status_server_finished);
+    _test_case.test(finished_ret, __FUNCTION__, "model authenticated server Finished before receiving NewSessionTicket");
+    if (errorcode_t::success == finished_ret) {
+        finished_ret = session.update_session_status(session_status_client_finished);
+        _test_case.test(finished_ret, __FUNCTION__, "model client Finished before caching post-handshake NewSessionTicket");
+    }
 
     auto make_ticket = [](uint32 lifetime, uint32 age_add, const binary_t& nonce, const binary_t& identity) {
-        binary_t wire = {static_cast<byte_t>(tls_handshake_type_t::new_session_ticket), 0, 0, 0};
-        auto append_u16 = [&](uint16 value) {
-            wire.push_back(static_cast<byte_t>(value >> 8));
-            wire.push_back(static_cast<byte_t>(value));
-        };
-        auto append_u32 = [&](uint32 value) {
-            wire.push_back(static_cast<byte_t>(value >> 24));
-            wire.push_back(static_cast<byte_t>(value >> 16));
-            wire.push_back(static_cast<byte_t>(value >> 8));
-            wire.push_back(static_cast<byte_t>(value));
-        };
-        append_u32(lifetime);
-        append_u32(age_add);
-        wire.push_back(static_cast<byte_t>(nonce.size()));
-        wire.insert(wire.end(), nonce.begin(), nonce.end());
-        append_u16(t_narrow_cast(identity.size()));
-        wire.insert(wire.end(), identity.begin(), identity.end());
-        append_u16(0);  // empty extensions
-        uint32 body_size = t_narrow_cast(wire.size() - 4);
-        wire[1] = static_cast<byte_t>(body_size >> 16);
-        wire[2] = static_cast<byte_t>(body_size >> 8);
-        wire[3] = static_cast<byte_t>(body_size);
-        return wire;
+        uint32 body_size = t_narrow_cast(13 + nonce.size() + identity.size());
+        binary_stream stream;
+        stream.set_endian(true)
+            .append(static_cast<byte_t>(tls_handshake_type_t::new_session_ticket))
+            .append24(body_size)
+            .append(lifetime)
+            .append(age_add)
+            .append(static_cast<uint8>(nonce.size()))
+            .append(nonce)
+            .append(t_narrow_cast<uint16>(identity.size()))
+            .append(identity)
+            .append(uint16(0));  // empty extensions
+        return std::move(stream.get());
     };
 
     const binary_t nonce1 = {0x01, 0x02};
     const binary_t nonce2 = {0x03, 0x04};
     const binary_t identity1 = {0xa1, 0x01};
     const binary_t identity2 = {0xa2, 0x02};
+
+    static_assert(std::is_same<decltype(t_narrow_cast<uint16>(size_t())), uint16>::value, "an explicitly typed narrow cast returns its destination type");
+    const uint16 max_identity_length = t_narrow_cast<uint16>(static_cast<size_t>(0xffff));
+    _test_case.assert(0xffff == max_identity_length, __FUNCTION__, "accept the maximum uint16 narrowing boundary");
+#ifdef DEBUG
+    bool rejected_oversized_identity_length = false;
+    try {
+        t_narrow_cast<uint16>(static_cast<size_t>(0x10000));
+    } catch (const exception& e) {
+        rejected_oversized_identity_length = (errorcode_t::miscast_narrow == e.get_errorcode());
+    }
+    _test_case.assert(rejected_oversized_identity_length, __FUNCTION__, "reject a size_t value beyond the uint16 boundary in DEBUG builds");
+#endif
 
     binary_t wire1 = make_ticket(3600, 0x10203040, nonce1, identity1);
     binary_t wire2 = make_ticket(1800, 0x50607080, nonce2, identity2);
@@ -114,6 +125,10 @@ static void test_tls13_new_session_ticket_nonce_uniqueness() {
     protection.get_secrets().assign(tls_secret_t::res_master, binary_t(32, 0x11));
     const binary_t expected_issued_alpn{0x02, 'h', '2'};
     protection.get_secrets().assign(tls_secret_t::alpn, expected_issued_alpn);
+    session.get_keyvalue().set(session_client_psk_modes_present, 1);
+    session.get_keyvalue().set(session_client_psk_modes, 0x02);
+    return_t finished_ret = session.update_session_status(session_status_server_finished);
+    _test_case.test(finished_ret, __FUNCTION__, "establish server Finished before issuing NewSessionTicket");
 
     std::vector<binary_t> nonces;
     for (size_t i = 0; i < 3; ++i) {

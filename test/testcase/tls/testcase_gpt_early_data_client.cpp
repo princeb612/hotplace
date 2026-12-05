@@ -127,21 +127,19 @@ void test_tls13_client_validates_early_data_acceptance_parameters() {
         ticket.max_early_data_size = static_cast<uint32>(early_data_limit);
         session.set_early_data_ticket(ticket);
 
-        binary_t extensions;
+        binary_stream extensions_builder;
         if ((false == negotiated_alpn.empty())) {
-            binary_t alpn_body;
-            alpn_body.push_back(0x00);
-            alpn_body.push_back(0x03);
-            alpn_body.insert(alpn_body.end(), negotiated_alpn.begin(), negotiated_alpn.end());
-            extensions.push_back(0x00);
-            extensions.push_back(0x10);
-            extensions.push_back(0x00);
-            extensions.push_back(static_cast<byte_t>(alpn_body.size()));
-            extensions.insert(extensions.end(), alpn_body.begin(), alpn_body.end());
+            binary_stream alpn_body_builder;
+            alpn_body_builder.append(static_cast<uint16>(0x0003)).append(negotiated_alpn);
+            const binary_t& alpn_body = alpn_body_builder.get();
+            extensions_builder.append(static_cast<uint16>(0x0010)).append(static_cast<uint16>(alpn_body.size())).append(alpn_body);
         }
-        extensions.insert(extensions.end(), {0x00, 0x2a, 0x00, 0x00});
-        binary_t wire{0x08, 0x00, 0x00, static_cast<byte_t>(2 + extensions.size()), static_cast<byte_t>(extensions.size() >> 8), static_cast<byte_t>(extensions.size())};
-        wire.insert(wire.end(), extensions.begin(), extensions.end());
+        extensions_builder.append(static_cast<uint16>(0x002a)).append(static_cast<uint16>(0x0000));
+        const binary_t& extensions = extensions_builder.get();
+        binary_stream wire_builder(
+            binary_t{0x08, 0x00, 0x00, static_cast<byte_t>(2 + extensions.size()), static_cast<byte_t>(extensions.size() >> 8), static_cast<byte_t>(extensions.size())});
+        wire_builder.append(extensions);
+        binary_t wire = wire_builder.get();
 
         tls_handshake_encrypted_extensions encrypted_extensions(&session);
         size_t pos = 0;

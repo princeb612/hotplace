@@ -297,6 +297,7 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         if (tls_flow_t::hello_retry_request != protection.get_flow()) {
             session->get_keyvalue().set(session_client_post_handshake_auth, 0);
             session->reset_certificate_request_contexts();
+            session->get_keyvalue().set(session_tls13_main_handshake_certificate_request, 0);
             // The negotiated ALPN belongs to the connection that issued a
             // ticket. Clear the previous connection's value before parsing or
             // composing a new ClientHello; the new EncryptedExtensions will

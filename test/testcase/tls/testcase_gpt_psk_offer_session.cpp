@@ -150,7 +150,7 @@ static void test_tls13_clienthello_early_key_schedule_failure_is_terminal() {
         session.set_type(session_type_t::tls);
         auto& protection = session.get_tls_protection();
         protection.set_tls_version(tls1_3);
-        protection.set_cipher_suite(0);
+        protection.set_cipher_suite(0x1301);
         protection.set_flow(tls_flow_t::zero_rtt);
         return_t ret = protection.reset_transcript_hash(&session);
         _test_case.test(ret, __FUNCTION__, "initialize the TLS 1.3 ClientHello transcript");

@@ -58,10 +58,33 @@ static void test_tls13_client_hello2_pha_offer_consistency(const char* function_
     _test_case.assert((initial_offer ? 1 : 0) == client.get_keyvalue().get(session_client_post_handshake_auth), function_name, state_description);
 }
 
-static void test_tls13_certificate_request_must_follow_encrypted_extensions(const char* function_name, const binary_t& request_message) {
+static return_t test_make_tls13_certificate_request_message(binary_t& request_message) {
+    tls_session request_writer;
+    request_writer.set_type(session_type_t::tls);
+    request_writer.get_tls_protection().set_tls_version(tls1_3);
+    request_writer.get_tls_protection().set_cipher_suite(0x1301);
+    request_writer.update_session_status(session_status_client_hello);
+    request_writer.update_session_status(session_status_server_hello);
+    request_writer.update_session_status(session_status_encrypted_extensions);
+    tls_handshake_certificate_request request(&request_writer);
+    auto algorithms = new tls_extension_signature_algorithms(&request);
+    algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+    request.get_extensions().add(algorithms);
+    return request.write(from_server, request_message);
+}
+
+static void test_tls13_certificate_request_must_follow_encrypted_extensions() {
     // Scenario under test: RFC 8446 4.3.2 requires a main-handshake CertificateRequest to follow EncryptedExtensions.
     // Action: receive and serialize CertificateRequest before EncryptedExtensions.
     // Expected: the client rejects the out-of-order message and the server emits no bytes.
+    _test_case.begin("TLS 1.3 CertificateRequest must follow EncryptedExtensions");
+
+    binary_t request_message;
+    return_t request_ret = test_make_tls13_certificate_request_message(request_message);
+    _test_case.test(request_ret, __FUNCTION__, "construct a valid main-handshake TLS 1.3 CertificateRequest");
+    if (errorcode_t::success != request_ret) {
+        return;
+    }
 
     {
         tls_session reader;
@@ -72,14 +95,14 @@ static void test_tls13_certificate_request_must_follow_encrypted_extensions(cons
 
         size_t pos = 0;
         auto parsed = tls_handshake::read(&reader, from_server, request_message.data(), request_message.size(), pos);
-        _test_case.assert(nullptr == parsed, function_name, "reject CertificateRequest received before EncryptedExtensions");
+        _test_case.assert(nullptr == parsed, __FUNCTION__, "reject CertificateRequest received before EncryptedExtensions");
         if (nullptr != parsed) {
             parsed->release();
         }
         std::set<tls_alertdesc_t> fatal_alerts;
         size_t fatal_count = test_collect_fatal_alerts(reader, from_server, fatal_alerts);
-        _test_case.assert(1 == fatal_count, function_name, "queue exactly one fatal alert for out-of-order CertificateRequest");
-        _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unexpected_message}, function_name,
+        _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert for out-of-order CertificateRequest");
+        _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unexpected_message}, __FUNCTION__,
                           "use unexpected_message for CertificateRequest received before EncryptedExtensions");
         _test_case.assert(0 != reader.get_session_status(), __FUNCTION__, "retain handshake/record-protection state until the socket flushes the protected fatal alert");
         reader.reset_session_status();
@@ -99,15 +122,23 @@ static void test_tls13_certificate_request_must_follow_encrypted_extensions(cons
         request.get_extensions().add(algorithms);
         binary_t message;
         return_t ret = request.write(from_server, message);
-        _test_case.assert(errorcode_t::invalid_parameter == ret, function_name, "refuse to serialize CertificateRequest before EncryptedExtensions");
-        _test_case.assert(message.empty(), function_name, "emit no bytes for out-of-order CertificateRequest");
+        _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "refuse to serialize CertificateRequest before EncryptedExtensions");
+        _test_case.assert(message.empty(), __FUNCTION__, "emit no bytes for out-of-order CertificateRequest");
     }
 }
 
-static void test_tls13_post_handshake_certificate_request_context_rules(const char* function_name, const binary_t& request_message) {
+static void test_tls13_post_handshake_certificate_request_context_rules() {
     // Scenario under test: TLS 1.3 CertificateRequest request_context rules.
     // Action: serialize and parse main-handshake and post-handshake request contexts.
     // Expected: enforce main-handshake context format and reject reused post-handshake contexts.
+    _test_case.begin("TLS 1.3 post-handshake CertificateRequest context rules");
+
+    binary_t request_message;
+    return_t request_ret = test_make_tls13_certificate_request_message(request_message);
+    _test_case.test(request_ret, __FUNCTION__, "construct a valid main-handshake TLS 1.3 CertificateRequest");
+    if (errorcode_t::success != request_ret) {
+        return;
+    }
 
     return_t ret = errorcode_t::success;
     binary_t empty_post_handshake_message;
@@ -124,9 +155,9 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
         empty_post_algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
         empty_post_handshake_request.get_extensions().add(empty_post_algorithms);
         ret = empty_post_handshake_request.write(from_server, empty_post_handshake_message);
-        _test_case.test(ret, function_name, "construct a post-handshake CertificateRequest with an empty request context");
+        _test_case.test(ret, __FUNCTION__, "construct a post-handshake CertificateRequest with an empty request context");
         if (errorcode_t::success == ret) {
-            _test_case.assert(1 == empty_context_writer.get_pending_certificate_request_contexts().size(), function_name,
+            _test_case.assert(1 == empty_context_writer.get_pending_certificate_request_contexts().size(), __FUNCTION__,
                               "track the written post-handshake request context as pending");
             tls_session reader;
             reader.set_type(session_type_t::tls);
@@ -137,14 +168,14 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
             reader.update_session_status(session_status_client_finished);
             size_t pos = 0;
             auto parsed = tls_handshake::read(&reader, from_server, empty_post_handshake_message.data(), empty_post_handshake_message.size(), pos);
-            _test_case.assert(nullptr != parsed, function_name, "accept an empty request_context when it is unique within the connection");
-            _test_case.assert(1 == reader.get_pending_certificate_request_contexts().size(), function_name,
+            _test_case.assert(nullptr != parsed, __FUNCTION__, "accept an empty request_context when it is unique within the connection");
+            _test_case.assert(1 == reader.get_pending_certificate_request_contexts().size(), __FUNCTION__,
                               "track the received post-handshake request context as pending");
             if (nullptr != parsed) {
                 parsed->release();
             }
             size_t fatal_count = test_count_fatal_alerts(reader, from_server);
-            _test_case.assert(0 == fatal_count, function_name, "do not require a non-empty post-handshake request_context when unique");
+            _test_case.assert(0 == fatal_count, __FUNCTION__, "do not require a non-empty post-handshake request_context when unique");
         }
     }
 
@@ -162,7 +193,7 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
         first.get_extensions().add(first_algorithms);
         binary_t first_message;
         ret = first.write(from_server, first_message);
-        _test_case.test(ret, function_name, "serialize the first empty CertificateRequest context");
+        _test_case.test(ret, __FUNCTION__, "serialize the first empty CertificateRequest context");
         if (errorcode_t::success == ret) {
             tls_handshake_certificate_request duplicate(&duplicate_writer);
             auto duplicate_algorithms = new tls_extension_signature_algorithms(&duplicate);
@@ -170,8 +201,8 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
             duplicate.get_extensions().add(duplicate_algorithms);
             binary_t duplicate_message;
             ret = duplicate.write(from_server, duplicate_message);
-            _test_case.assert(errorcode_t::invalid_parameter == ret, function_name, "refuse to serialize a duplicate CertificateRequest context");
-            _test_case.assert(duplicate_message.empty(), function_name, "do not emit bytes for a duplicate CertificateRequest context");
+            _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "refuse to serialize a duplicate CertificateRequest context");
+            _test_case.assert(duplicate_message.empty(), __FUNCTION__, "do not emit bytes for a duplicate CertificateRequest context");
         }
     }
 
@@ -185,7 +216,7 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
         duplicate_reader.update_session_status(session_status_encrypted_extensions);
         size_t pos = 0;
         auto first = tls_handshake::read(&duplicate_reader, from_server, request_message.data(), request_message.size(), pos);
-        _test_case.assert(nullptr != first, function_name, "accept the first empty CertificateRequest context");
+        _test_case.assert(nullptr != first, __FUNCTION__, "accept the first empty CertificateRequest context");
         if (nullptr != first) {
             first->release();
         }
@@ -194,12 +225,12 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
         duplicate_reader.update_session_status(session_status_client_finished);
         pos = 0;
         auto duplicate = tls_handshake::read(&duplicate_reader, from_server, empty_post_handshake_message.data(), empty_post_handshake_message.size(), pos);
-        _test_case.assert(nullptr == duplicate, function_name, "reject a post-handshake CertificateRequest that reuses the main-handshake context");
+        _test_case.assert(nullptr == duplicate, __FUNCTION__, "reject a post-handshake CertificateRequest that reuses the main-handshake context");
         if (nullptr != duplicate) {
             duplicate->release();
         }
         size_t illegal_parameter_count = test_count_fatal_alert(duplicate_reader, from_server, tls_alertdesc_t::illegal_parameter);
-        _test_case.assert(1 == illegal_parameter_count, function_name, "queue fatal illegal_parameter for a duplicate request_context");
+        _test_case.assert(1 == illegal_parameter_count, __FUNCTION__, "queue fatal illegal_parameter for a duplicate request_context");
     }
 
     {
@@ -216,8 +247,8 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
         nonempty_main_request.get_extensions().add(main_algorithms);
         binary_t rejected_main_message;
         ret = nonempty_main_request.write(from_server, rejected_main_message);
-        _test_case.assert(errorcode_t::invalid_parameter == ret, function_name, "refuse to serialize a non-empty main-handshake request_context");
-        _test_case.assert(rejected_main_message.empty(), function_name, "do not emit a malformed main-handshake CertificateRequest");
+        _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "refuse to serialize a non-empty main-handshake request_context");
+        _test_case.assert(rejected_main_message.empty(), __FUNCTION__, "do not emit a malformed main-handshake CertificateRequest");
 
         binary_t nonempty_main_message = request_message;
         nonempty_main_message.insert(nonempty_main_message.begin() + 5, {0x4d, 0x41, 0x49, 0x4e});
@@ -237,20 +268,21 @@ static void test_tls13_post_handshake_certificate_request_context_rules(const ch
             reader.update_session_status(session_status_encrypted_extensions);
             size_t pos = 0;
             auto parsed = tls_handshake::read(&reader, from_server, nonempty_main_message.data(), nonempty_main_message.size(), pos);
-            _test_case.assert(nullptr == parsed, function_name, "reject a non-empty request_context in main-handshake CertificateRequest");
+            _test_case.assert(nullptr == parsed, __FUNCTION__, "reject a non-empty request_context in main-handshake CertificateRequest");
             if (nullptr != parsed) {
                 parsed->release();
             }
             size_t decode_error_count = test_count_fatal_alert(reader, from_server, tls_alertdesc_t::decode_error);
-            _test_case.assert(1 == decode_error_count, function_name, "queue fatal decode_error for a non-empty main-handshake request_context");
+            _test_case.assert(1 == decode_error_count, __FUNCTION__, "queue fatal decode_error for a non-empty main-handshake request_context");
         }
     }
 }
 
-static void test_tls13_post_handshake_certificate_request_offer_lifecycle(const char* function_name) {
+static void test_tls13_post_handshake_certificate_request_offer_lifecycle() {
     // Scenario under test: ClientHello post_handshake_auth offer lifecycle.
     // Action: serialize ClientHello messages with and without the extension.
     // Expected: record the current offer and clear stale offer state when omitted.
+    _test_case.begin("TLS 1.3 post-handshake CertificateRequest offer lifecycle");
 
     return_t ret = errorcode_t::success;
     {
@@ -266,22 +298,22 @@ static void test_tls13_post_handshake_certificate_request_offer_lifecycle(const 
         offered.get_extensions().add(new tls_extension_unknown(tls_extension_type_t::post_handshake_auth, &offered));
         binary_t offered_client_hello;
         ret = offered.write(from_client, offered_client_hello);
-        _test_case.test(ret, function_name, "serialize ClientHello with post_handshake_auth");
+        _test_case.test(ret, __FUNCTION__, "serialize ClientHello with post_handshake_auth");
         if (errorcode_t::success != ret) {
             return;
         }
-        _test_case.assert(1 == client.get_keyvalue().get(session_client_post_handshake_auth), function_name, "remember the extension actually offered by the client");
+        _test_case.assert(1 == client.get_keyvalue().get(session_client_post_handshake_auth), __FUNCTION__, "remember the extension actually offered by the client");
 
         tls_session server;
         server.set_type(session_type_t::tls);
         size_t server_pos = 0;
         auto server_parsed = tls_handshake::read(&server, from_client, offered_client_hello.data(), offered_client_hello.size(), server_pos);
-        _test_case.assert(nullptr != server_parsed, function_name, "parse ClientHello with post_handshake_auth on the server side");
+        _test_case.assert(nullptr != server_parsed, __FUNCTION__, "parse ClientHello with post_handshake_auth on the server side");
         if (nullptr == server_parsed) {
             return;
         }
         server_parsed->release();
-        _test_case.assert(1 == server.get_keyvalue().get(session_client_post_handshake_auth), function_name,
+        _test_case.assert(1 == server.get_keyvalue().get(session_client_post_handshake_auth), __FUNCTION__,
                           "server records the client's actual post_handshake_auth offer");
 
         tls_handshake_client_hello not_offered(&client);
@@ -291,31 +323,32 @@ static void test_tls13_post_handshake_certificate_request_offer_lifecycle(const 
         not_offered.get_extensions().add(plain_versions);
         binary_t plain_client_hello;
         ret = not_offered.write(from_client, plain_client_hello);
-        _test_case.test(ret, function_name, "serialize a subsequent ClientHello without post_handshake_auth");
+        _test_case.test(ret, __FUNCTION__, "serialize a subsequent ClientHello without post_handshake_auth");
         if (errorcode_t::success != ret) {
             return;
         }
-        _test_case.assert(0 == client.get_keyvalue().get(session_client_post_handshake_auth), function_name,
+        _test_case.assert(0 == client.get_keyvalue().get(session_client_post_handshake_auth), __FUNCTION__,
                           "clear a previous offer when the new ClientHello omits the extension");
 
         tls_session server_without_offer;
         server_without_offer.set_type(session_type_t::tls);
         size_t plain_server_pos = 0;
         auto plain_server_parsed = tls_handshake::read(&server_without_offer, from_client, plain_client_hello.data(), plain_client_hello.size(), plain_server_pos);
-        _test_case.assert(nullptr != plain_server_parsed, function_name, "parse ClientHello without post_handshake_auth on the server side");
+        _test_case.assert(nullptr != plain_server_parsed, __FUNCTION__, "parse ClientHello without post_handshake_auth on the server side");
         if (nullptr == plain_server_parsed) {
             return;
         }
         plain_server_parsed->release();
-        _test_case.assert(0 == server_without_offer.get_keyvalue().get(session_client_post_handshake_auth), function_name,
+        _test_case.assert(0 == server_without_offer.get_keyvalue().get(session_client_post_handshake_auth), __FUNCTION__,
                           "server records the absence of the client's post_handshake_auth offer");
     }
 }
 
-static void test_tls13_post_handshake_certificate_request_malformed_offer(const char* function_name) {
+static void test_tls13_post_handshake_certificate_request_malformed_offer() {
     // Scenario under test: malformed post_handshake_auth extension body.
     // Action: corrupt the empty marker extension into a non-empty body.
     // Expected: reject it with decode_error and do not record a valid offer.
+    _test_case.begin("TLS 1.3 post-handshake CertificateRequest rejects malformed offers");
 
     return_t ret = errorcode_t::success;
     // The extension is an empty marker. A non-empty body must not be treated as a valid offer.
@@ -331,7 +364,7 @@ static void test_tls13_post_handshake_certificate_request_malformed_offer(const 
         offered.get_extensions().add(new tls_extension_unknown(tls_extension_type_t::post_handshake_auth, &offered));
         binary_t malformed_client_hello;
         ret = offered.write(from_client, malformed_client_hello);
-        _test_case.test(ret, function_name, "construct a valid ClientHello before corrupting the PHA extension length");
+        _test_case.test(ret, __FUNCTION__, "construct a valid ClientHello before corrupting the PHA extension length");
         if (errorcode_t::success != ret) {
             return;
         }
@@ -353,7 +386,7 @@ static void test_tls13_post_handshake_certificate_request_malformed_offer(const 
                 break;
             }
         }
-        _test_case.assert(malformed_client_hello.size() != post_handshake_auth_pos, function_name, "locate the empty post_handshake_auth extension");
+        _test_case.assert(malformed_client_hello.size() != post_handshake_auth_pos, __FUNCTION__, "locate the empty post_handshake_auth extension");
         if (malformed_client_hello.size() == post_handshake_auth_pos) {
             return;
         }
@@ -376,21 +409,22 @@ static void test_tls13_post_handshake_certificate_request_malformed_offer(const 
         server.set_type(session_type_t::tls);
         size_t server_pos = 0;
         auto parsed = tls_handshake::read(&server, from_client, malformed_client_hello.data(), malformed_client_hello.size(), server_pos);
-        _test_case.assert(nullptr == parsed, function_name, "reject a non-empty post_handshake_auth extension");
+        _test_case.assert(nullptr == parsed, __FUNCTION__, "reject a non-empty post_handshake_auth extension");
         if (nullptr != parsed) {
             parsed->release();
         }
         size_t decode_error_count = test_count_fatal_alert(server, from_client, tls_alertdesc_t::decode_error);
-        _test_case.assert(1 == decode_error_count, function_name, "queue fatal decode_error for a non-empty post_handshake_auth extension");
-        _test_case.assert(0 == server.get_keyvalue().get(session_client_post_handshake_auth), function_name,
+        _test_case.assert(1 == decode_error_count, __FUNCTION__, "queue fatal decode_error for a non-empty post_handshake_auth extension");
+        _test_case.assert(0 == server.get_keyvalue().get(session_client_post_handshake_auth), __FUNCTION__,
                           "do not record a malformed post_handshake_auth extension as an offer");
     }
 }
 
-static void test_tls13_post_handshake_certificate_request_direction_and_hrr(const char* function_name) {
+static void test_tls13_post_handshake_certificate_request_direction_and_hrr() {
     // Scenario under test: post_handshake_auth extension direction policy.
     // Action: attempt to send the extension in server EncryptedExtensions.
     // Expected: reject server-originated post_handshake_auth.
+    _test_case.begin("TLS 1.3 post-handshake CertificateRequest direction and HRR");
 
     return_t ret = errorcode_t::success;
     // post_handshake_auth is permitted only in a client-originated ClientHello.
@@ -401,32 +435,33 @@ static void test_tls13_post_handshake_certificate_request_direction_and_hrr(cons
         encrypted_extensions.get_extensions().add(new tls_extension_unknown(tls_extension_type_t::post_handshake_auth, &encrypted_extensions));
         binary_t wire;
         ret = encrypted_extensions.write(from_server, wire);
-        _test_case.assert(errorcode_t::invalid_parameter == ret, function_name, "do not serialize post_handshake_auth from a server EncryptedExtensions");
+        _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "do not serialize post_handshake_auth from a server EncryptedExtensions");
 
         binary_t server_extension{0x00, 0x31, 0x00, 0x00};
         size_t pos = 0;
         auto parsed = tls_extension::read(&encrypted_extensions, from_server, server_extension.data(), server_extension.size(), pos);
-        _test_case.assert(nullptr == parsed, function_name, "reject server-sent post_handshake_auth in EncryptedExtensions");
+        _test_case.assert(nullptr == parsed, __FUNCTION__, "reject server-sent post_handshake_auth in EncryptedExtensions");
         size_t illegal_parameter_count = test_count_fatal_alert(server, from_server, tls_alertdesc_t::illegal_parameter);
-        _test_case.assert(1 == illegal_parameter_count, function_name, "queue fatal illegal_parameter for server-sent post_handshake_auth");
+        _test_case.assert(1 == illegal_parameter_count, __FUNCTION__, "queue fatal illegal_parameter for server-sent post_handshake_auth");
     }
 }
 
-static void test_tls13_post_handshake_certificate_request_hrr_consistency(const char* function_name) {
+static void test_tls13_post_handshake_certificate_request_hrr_consistency() {
     // Scenario under test: post_handshake_auth consistency across HelloRetryRequest.
     // Action: compare ClientHello2 offer with ClientHello1 offer.
     // Expected: reject changed offers and accept an unchanged offer.
+    _test_case.begin("TLS 1.3 post-handshake CertificateRequest HRR consistency");
 
     // ClientHello2 must preserve the post_handshake_auth offer from ClientHello1.
-    test_tls13_client_hello2_pha_offer_consistency(function_name, true, false, false, "write initial ClientHello with post_handshake_auth before HRR",
+    test_tls13_client_hello2_pha_offer_consistency(__FUNCTION__, true, false, false, "write initial ClientHello with post_handshake_auth before HRR",
                                                    "reject ClientHello2 that removes the original post_handshake_auth offer",
                                                    "reject inconsistent ClientHello2 with one fatal illegal_parameter",
                                                    "retain the original PHA offer after rejecting inconsistent ClientHello2");
-    test_tls13_client_hello2_pha_offer_consistency(function_name, false, true, false, "write initial ClientHello without post_handshake_auth before HRR",
+    test_tls13_client_hello2_pha_offer_consistency(__FUNCTION__, false, true, false, "write initial ClientHello without post_handshake_auth before HRR",
                                                    "reject ClientHello2 that adds a new post_handshake_auth offer",
                                                    "reject inconsistent ClientHello2 with one fatal illegal_parameter",
                                                    "do not promote a CH2-only PHA extension into an initial offer");
-    test_tls13_client_hello2_pha_offer_consistency(function_name, true, true, true, "write initial ClientHello with post_handshake_auth for valid HRR retry",
+    test_tls13_client_hello2_pha_offer_consistency(__FUNCTION__, true, true, true, "write initial ClientHello with post_handshake_auth for valid HRR retry",
                                                    "accept ClientHello2 that preserves post_handshake_auth", "",
                                                    "preserve the original PHA offer across a valid HRR retry");
 }
@@ -581,35 +616,12 @@ void test_tls13_post_handshake_certificate_request_composer() {
     }
 }
 
-void test_tls13_post_handshake_certificate_request_gate() {
-    // Scenario under test: TLS 1.3 post-handshake CertificateRequest offer gate.
-    // Action: construct a valid main-handshake TLS 1.3 CertificateRequest.
-    // Expected: refuse a post-handshake CertificateRequest when the client did not offer PHA.
-    _test_case.begin("TLS 1.3 post-handshake CertificateRequest offer gate");
-
-    tls_session request_writer;
-    request_writer.set_type(session_type_t::tls);
-    request_writer.get_tls_protection().set_tls_version(tls1_3);
-    request_writer.get_tls_protection().set_cipher_suite(0x1301);
-    request_writer.update_session_status(session_status_client_hello);
-    request_writer.update_session_status(session_status_server_hello);
-    request_writer.update_session_status(session_status_encrypted_extensions);
-    tls_handshake_certificate_request request(&request_writer);
-    auto algorithms = new tls_extension_signature_algorithms(&request);
-    algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
-    request.get_extensions().add(algorithms);
-
-    binary_t request_message;
-    return_t ret = request.write(from_server, request_message);
-    _test_case.test(ret, __FUNCTION__, "construct a valid main-handshake TLS 1.3 CertificateRequest");
-    if (errorcode_t::success != ret) {
-        return;
-    }
-
-    test_tls13_certificate_request_must_follow_encrypted_extensions(__FUNCTION__, request_message);
-    test_tls13_post_handshake_certificate_request_context_rules(__FUNCTION__, request_message);
-    test_tls13_post_handshake_certificate_request_offer_lifecycle(__FUNCTION__);
-    test_tls13_post_handshake_certificate_request_malformed_offer(__FUNCTION__);
-    test_tls13_post_handshake_certificate_request_direction_and_hrr(__FUNCTION__);
-    test_tls13_post_handshake_certificate_request_hrr_consistency(__FUNCTION__);
+void run_tls13_post_handshake_certificate_request_gate_cases() {
+    // Each gate/ordering rule is checked with its own session and test result.
+    test_tls13_certificate_request_must_follow_encrypted_extensions();
+    test_tls13_post_handshake_certificate_request_context_rules();
+    test_tls13_post_handshake_certificate_request_offer_lifecycle();
+    test_tls13_post_handshake_certificate_request_malformed_offer();
+    test_tls13_post_handshake_certificate_request_direction_and_hrr();
+    test_tls13_post_handshake_certificate_request_hrr_consistency();
 }

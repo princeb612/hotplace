@@ -5,6 +5,8 @@
  * @desc   DTLS record content-type demultiplexing, ciphertext sizing, publisher boundaries, and PMTU.
  */
 
+#include <utility>
+
 #include "testcase_gpt_common.hpp"
 
 static void test_dtls_record_publisher_segment_boundary() {
@@ -256,10 +258,11 @@ static void test_dtls13_minimum_ciphertext_sample() {
     test_configure_dtls13_ccm8_session(writer);
     dtls13_padding_probe outgoing(&writer);
 
-    binary_t inner;
-    inner.push_back(static_cast<byte_t>(tls_alertlevel_t::fatal));
-    inner.push_back(static_cast<byte_t>(tls_alertdesc_t::internal_error));
-    inner.push_back(static_cast<byte_t>(tls_content_type_t::alert));
+    binary_stream inner_builder;
+    inner_builder.append(static_cast<byte_t>(tls_alertlevel_t::fatal))
+        .append(static_cast<byte_t>(tls_alertdesc_t::internal_error))
+        .append(static_cast<byte_t>(tls_content_type_t::alert));
+    binary_t inner = inner_builder.get();
 
     binary_t wire;
     return_t ret = outgoing.write_inner(from_client, inner, wire);
@@ -306,9 +309,9 @@ static void test_dtls13_minimum_ciphertext_sample() {
     _test_case.assert(errorcode_t::success == ret && 21 == above_wire.size() && 17 == test_read_u16(above_wire, 2), __FUNCTION__,
                       "leave a ciphertext sample larger than 16 bytes unpadded");
 
-    binary_t with_trailing{0xa1, 0xb2, 0xc3};
-    binary_append(with_trailing, wire);
-    binary_append(with_trailing, binary_t(16, 0x5a));
+    binary_stream with_trailing_builder;
+    with_trailing_builder.set_endian(true).append(uint8(0xa1)).append(uint8(0xb2)).append(uint8(0xc3)).append(wire).append_n(16, 0x5a);
+    binary_t with_trailing = std::move(with_trailing_builder.get());
 
     tls_session reader(session_type_t::dtls);
     test_configure_dtls13_ccm8_session(reader);
@@ -363,12 +366,17 @@ static void test_dtls13_minimum_ciphertext_sample() {
     }
 
     for (size_t sample_size = 0; sample_size < 16; ++sample_size) {
-        binary_t malformed{0xa1, 0xb2, 0xc3};
-        binary_append(malformed, binary_t(wire.begin(), wire.begin() + 4));
-        malformed.resize(3 + 4 + sample_size, 0x5a);
+        binary_stream malformed_builder;
+        malformed_builder.set_endian(true)
+            .append(uint8(0xa1))
+            .append(uint8(0xb2))
+            .append(uint8(0xc3))
+            .append(wire.data(), 4)
+            .append_n(sample_size, 0x5a)
+            .append_n(16, 0x5a);
+        binary_t malformed = std::move(malformed_builder.get());
         malformed[5] = static_cast<byte_t>((sample_size >> 8) & 0xff);
         malformed[6] = static_cast<byte_t>(sample_size & 0xff);
-        binary_append(malformed, binary_t(16, 0x5a));
 
         tls_session short_reader(session_type_t::dtls);
         test_configure_dtls13_ccm8_session(short_reader);

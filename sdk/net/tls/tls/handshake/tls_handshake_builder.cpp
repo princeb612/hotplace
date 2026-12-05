@@ -31,7 +31,7 @@
 namespace hotplace {
 namespace net {
 
-tls_handshake_builder::tls_handshake_builder() : _type(tls_handshake_type_t::client_hello), _session(nullptr) {}
+tls_handshake_builder::tls_handshake_builder() : _type(tls_handshake_type_t::client_hello), _session(nullptr), _returncode(errorcode_t::success) {}
 
 tls_handshake_builder& tls_handshake_builder::set(tls_handshake_type_t type) {
     _type = type;
@@ -45,6 +45,9 @@ tls_handshake_builder& tls_handshake_builder::set(tls_session* session) {
 
 tls_handshake* tls_handshake_builder::build() {
     tls_handshake* handshake = nullptr;
+    if (errorcode_t::success != _returncode) {
+        return handshake;
+    }
     auto hstype = get_type();
     auto session = get_session();
     switch (hstype) {
@@ -110,6 +113,9 @@ tls_handshake* tls_handshake_builder::build() {
 
 tls_handshake* tls_handshake_builder::build(tls_handshake_type_t type, tls_session* session, std::function<return_t(tls_handshake*)> func) {
     tls_handshake* handshake = nullptr;
+    if (errorcode_t::success != _returncode) {
+        return handshake;
+    }
     auto temp = set(type).set(session).build();
     if (temp) {
         if (func) {
@@ -117,6 +123,7 @@ tls_handshake* tls_handshake_builder::build(tls_handshake_type_t type, tls_sessi
             if (errorcode_t::success == test) {
                 handshake = temp;
             } else {
+                _returncode = test;
                 temp->release();
             }
         } else {
@@ -129,6 +136,13 @@ tls_handshake* tls_handshake_builder::build(tls_handshake_type_t type, tls_sessi
 tls_handshake_type_t tls_handshake_builder::get_type() const { return _type; }
 
 tls_session* tls_handshake_builder::get_session() const { return _session; }
+
+return_t tls_handshake_builder::get_returncode() const { return _returncode; }
+
+tls_handshake_builder& tls_handshake_builder::clear_returncode() {
+    _returncode = errorcode_t::success;
+    return *this;
+}
 
 }  // namespace net
 }  // namespace hotplace

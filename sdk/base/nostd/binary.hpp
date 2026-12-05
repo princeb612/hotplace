@@ -115,6 +115,9 @@ HOTPLACE_BASE_API return_t binary_append(binary_t& target, const char* buf, size
 HOTPLACE_BASE_API return_t binary_append(binary_t& target, const byte_t* buf, size_t size);
 HOTPLACE_BASE_API return_t binary_append(binary_t& target, const byte_t* buf, size_t from, size_t to);
 
+HOTPLACE_BASE_API return_t binary_append24(binary_t& target, uint32 value, uint32 (*func)(uint32) = nullptr);
+HOTPLACE_BASE_API return_t binary_append48(binary_t& target, uint64 value, uint64 (*func)(uint64) = nullptr);
+
 /**
  * @brief   append
  * @param   binary_t& target [out]

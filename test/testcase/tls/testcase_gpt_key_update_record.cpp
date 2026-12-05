@@ -5,6 +5,8 @@
  * @desc   TLS 1.3 KeyUpdate record-finality and protected-record receive framing.
  */
 
+#include <utility>
+
 #include "testcase_gpt_common.hpp"
 static void configure_tls13_key_update_record_endpoint(tls_session& session) {
     session.set_type(session_type_t::tls);
@@ -26,8 +28,9 @@ class tls13_key_update_record_fixture : public tls_record_application_data {
 
    protected:
     virtual return_t do_write_body(tls_direction_t, binary_t& bin) override {
-        bin = _handshake_payload;
-        binary_append(bin, uint8(tls_content_type_t::handshake));
+        binary_stream builder(_handshake_payload);
+        builder.set_endian(true).append(uint8(tls_content_type_t::handshake));
+        bin = std::move(builder.get());
         return errorcode_t::success;
     }
 

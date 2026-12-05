@@ -904,6 +904,12 @@ return_t tls_advisor::set_tls_groups(const char* groups) {
         split_begin(&context, groups, ":");
         split_foreach(context, lambda);
         split_end(context);
+
+        // An explicitly configured list with no supported entries must not
+        // collapse into the unrestricted default represented by an empty set.
+        if (_groups.empty()) {
+            _groups.insert(tls_group_t::unknown);
+        }
     }
     __finally2 {}
     return ret;
@@ -918,10 +924,13 @@ return_t tls_advisor::set_default_tls_groups() {
 
 bool tls_advisor::test_tls_group(tls_group_t group) {
     bool ret = false;
+    critical_section_guard guard(_lock);
+    if (tls_group_t::unknown == group) {
+        return ret;
+    }
     if (_groups.empty()) {
         ret = true;
     } else {
-        critical_section_guard guard(_lock);
         auto iter = _groups.find(group);
         if (_groups.end() != iter) {
             ret = true;

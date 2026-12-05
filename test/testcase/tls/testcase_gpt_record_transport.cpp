@@ -5,6 +5,8 @@
  * @desc   TLS socket, TLS record writer, and DTLS publisher send-failure propagation.
  */
 
+#include <utility>
+
 #include "testcase_gpt_common.hpp"
 
 static void test_trial_tls_socket_send_propagates_record_failure() {
@@ -48,19 +50,20 @@ static void test_trial_tls_socket_send_propagates_record_failure() {
     }
 }
 
-class dtls_fragment_test_handshake : public hotplace::net::tls_handshake {
+class dtls_fragment_test_handshake : public tls_handshake {
    public:
-    dtls_fragment_test_handshake(hotplace::net::tls_handshake_type_t type, hotplace::net::tls_session* session, size_t size)
-        : tls_handshake(type, session), _body(size, 0x5a) {}
+    dtls_fragment_test_handshake(tls_handshake_type_t type, tls_session* session, size_t size) : tls_handshake(type, session), _body(size, 0x5a) {}
 
    protected:
-    hotplace::return_t do_write_body(hotplace::net::tls_direction_t, hotplace::binary_t& bin) override {
-        bin.insert(bin.end(), _body.begin(), _body.end());
-        return hotplace::errorcode_t::success;
+    return_t do_write_body(tls_direction_t, binary_t& bin) override {
+        binary_stream builder(std::move(bin));
+        builder.set_endian(true).append(_body);
+        bin = std::move(builder.get());
+        return errorcode_t::success;
     }
 
    private:
-    hotplace::binary_t _body;
+    binary_t _body;
 };
 
 static void test_tls_record_writer_propagates_send_callback_failure() {

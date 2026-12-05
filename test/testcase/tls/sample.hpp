@@ -53,7 +53,9 @@ void testcase_rfc8448_7();
 void testcase_pre_master_secret();
 
 void testcase_tls12_aead();
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
 void testcase_mlkem_encoding();
+#endif
 
 void testcase_testvector_pcap();
 

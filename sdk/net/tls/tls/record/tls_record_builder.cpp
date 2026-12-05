@@ -26,7 +26,8 @@
 namespace hotplace {
 namespace net {
 
-tls_record_builder::tls_record_builder() : _session(nullptr), _type(tls_content_type_t{}), _dir(from_any), _construct(false), _protected(false) {}
+tls_record_builder::tls_record_builder()
+    : _session(nullptr), _type(tls_content_type_t{}), _dir(from_any), _construct(false), _protected(false), _returncode(errorcode_t::success) {}
 
 tls_record_builder& tls_record_builder::set(tls_session* session) {
     _session = session;
@@ -55,17 +56,31 @@ tls_record_builder& tls_record_builder::set_protected(bool protect) {
 
 tls_record_builder& tls_record_builder::add(tls_records* records, tls_content_type_t type, tls_session* session, std::function<return_t(tls_record*)> func) {
     __try2 {
+        if (errorcode_t::success != _returncode) {
+            __leave2;
+        }
         if (records) {
+            auto collection_error = records->get_returncode();
+            if (errorcode_t::success != collection_error) {
+                _returncode = collection_error;
+                __leave2;
+            }
             auto record = set(type).set(session).build();
             if (record) {
                 if (func) {
                     auto test = func(record);
                     if (errorcode_t::success != test) {
+                        _returncode = test;
+                        records->set_returncode(test);
                         record->release();
                         __leave2;
                     }
                 }
                 *records << record;
+                auto collection_error = records->get_returncode();
+                if (errorcode_t::success != collection_error) {
+                    _returncode = collection_error;
+                }
             }
         }
     }
@@ -75,6 +90,9 @@ tls_record_builder& tls_record_builder::add(tls_records* records, tls_content_ty
 
 tls_record* tls_record_builder::build() {
     tls_record* record = nullptr;
+    if (errorcode_t::success != _returncode) {
+        return record;
+    }
     auto session = get_session();
     if (session) {
         auto session_type = session->get_type();
@@ -144,6 +162,9 @@ tls_record* tls_record_builder::build() {
 
 tls_record* tls_record_builder::build(tls_content_type_t type, tls_session* session, std::function<return_t(tls_record*)> func) {
     tls_record* record = nullptr;
+    if (errorcode_t::success != _returncode) {
+        return record;
+    }
     auto temp = set(type).set(session).build();
     if (temp) {
         if (func) {
@@ -151,6 +172,7 @@ tls_record* tls_record_builder::build(tls_content_type_t type, tls_session* sess
             if (errorcode_t::success == test) {
                 record = temp;
             } else {
+                _returncode = test;
                 temp->release();
             }
         } else {
@@ -169,6 +191,13 @@ tls_direction_t tls_record_builder::get_direction() const { return _dir; }
 bool tls_record_builder::is_construct() const { return _construct; }
 
 bool tls_record_builder::is_protected() const { return _protected; }
+
+return_t tls_record_builder::get_returncode() const { return _returncode; }
+
+tls_record_builder& tls_record_builder::clear_returncode() {
+    _returncode = errorcode_t::success;
+    return *this;
+}
 
 }  // namespace net
 }  // namespace hotplace

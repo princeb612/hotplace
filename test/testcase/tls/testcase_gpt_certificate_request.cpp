@@ -85,19 +85,19 @@ void test_tls13_certificate_request_signature_algorithms() {
         // Action: encode the supplied malformed extension body and parse the CertificateRequest.
         // Expected: reject the malformed vector and queue fatal decode_error.
         _test_case.begin(name);
-        binary_t body{0x00};  // empty certificate_request_context
-        uint16 extensions_len = (uint16)(4 + extension_body.size());
-        binary_append(body, extensions_len, hton16);
-        binary_append(body, (uint16)tls_extension_type_t::signature_algorithms, hton16);
-        binary_append(body, (uint16)extension_body.size(), hton16);
-        binary_append(body, extension_body);
+        uint16 extensions_len = t_narrow_cast<uint16>(4 + extension_body.size());
+        binary_stream body_builder;
+        body_builder.set_endian(true)
+            .append(uint8(0))  // empty certificate_request_context
+            .append(extensions_len)
+            .append(static_cast<uint16>(tls_extension_type_t::signature_algorithms))
+            .append(t_narrow_cast<uint16>(extension_body.size()))
+            .append(extension_body);
+        const binary_t& body = body_builder.get();
 
-        binary_t message;
-        message.push_back((byte_t)tls_handshake_type_t::certificate_request);
-        message.push_back((byte_t)(body.size() >> 16));
-        message.push_back((byte_t)(body.size() >> 8));
-        message.push_back((byte_t)body.size());
-        binary_append(message, body);
+        binary_stream message_builder;
+        message_builder.set_endian(true).append(static_cast<byte_t>(tls_handshake_type_t::certificate_request)).append24(t_narrow_cast<uint32>(body.size())).append(body);
+        const binary_t& message = message_builder.get();
 
         tls_session malformed_session;
         malformed_session.get_tls_protection().set_tls_version(tls1_3);
@@ -120,13 +120,21 @@ void test_tls13_certificate_request_signature_algorithms() {
     // Action: parse a CertificateRequest whose outer extensions length exceeds its encoded extension bytes.
     // Expected: reject the malformed message and queue fatal decode_error.
     _test_case.begin("CertificateRequest extension vector declared-length mismatch");
-    binary_t bad_body{0x00};
-    binary_append(bad_body, (uint16)8, hton16);  // declares 8 bytes; only 7 follow
-    binary_append(bad_body, (uint16)tls_extension_type_t::signature_algorithms, hton16);
-    binary_append(bad_body, (uint16)3, hton16);
-    binary_append(bad_body, binary_t{0x00, 0x01, 0x08});
-    binary_t bad_message{(byte_t)tls_handshake_type_t::certificate_request, 0x00, 0x00, (byte_t)bad_body.size()};
-    binary_append(bad_message, bad_body);
+    binary_stream bad_body_builder;
+    bad_body_builder.set_endian(true)
+        .append(uint8(0))
+        .append(uint16(8))  // declares 8 bytes; only 7 follow
+        .append(static_cast<uint16>(tls_extension_type_t::signature_algorithms))
+        .append(uint16(3))
+        .append(binary_t{0x00, 0x01, 0x08});
+    const binary_t& bad_body = bad_body_builder.get();
+
+    binary_stream bad_message_builder;
+    bad_message_builder.set_endian(true)
+        .append(static_cast<byte_t>(tls_handshake_type_t::certificate_request))
+        .append24(t_narrow_cast<uint32>(bad_body.size()))
+        .append(bad_body);
+    const binary_t& bad_message = bad_message_builder.get();
     tls_session bad_length_session;
     bad_length_session.get_tls_protection().set_tls_version(tls1_3);
     bad_length_session.update_session_status(session_status_client_hello);
@@ -296,6 +304,8 @@ void test_tls13_certificate_request_allows_declined_psk() {
         if (nullptr != parsed) {
             parsed->release();
         }
+        _test_case.assert(1 == reader.get_keyvalue().get(session_tls13_main_handshake_certificate_request), __FUNCTION__,
+                          "record the received main-handshake CertificateRequest for ticket-order enforcement");
         _test_case.assert(0 == test_count_fatal_alerts(reader, from_server), __FUNCTION__, "do not queue a fatal alert when no PSK identity was selected");
     }
 
@@ -306,6 +316,8 @@ void test_tls13_certificate_request_allows_declined_psk() {
         ret = write_test_tls13_certificate_request(writer, message);
         _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "serialize main-handshake CertificateRequest when the offered PSK was declined");
         _test_case.assert(false == message.empty(), __FUNCTION__, "emit CertificateRequest when no PSK identity was selected");
+        _test_case.assert(1 == writer.get_keyvalue().get(session_tls13_main_handshake_certificate_request), __FUNCTION__,
+                          "record the sent main-handshake CertificateRequest for ticket-order enforcement");
     }
 }
 
@@ -331,6 +343,8 @@ void test_tls13_certificate_request_allows_psk_post_handshake_when_offered() {
         if (nullptr != parsed) {
             parsed->release();
         }
+        _test_case.assert(0 == reader.get_keyvalue().get(session_tls13_main_handshake_certificate_request), __FUNCTION__,
+                          "do not classify a post-handshake CertificateRequest as main-handshake client authentication");
         _test_case.assert(0 == test_count_fatal_alerts(reader, from_server), __FUNCTION__, "do not queue a fatal alert for permitted post-handshake authentication");
     }
 
@@ -341,6 +355,8 @@ void test_tls13_certificate_request_allows_psk_post_handshake_when_offered() {
         ret = write_test_tls13_certificate_request(writer, message, binary_t{0x50, 0x53, 0x4b, 0x31});
         _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "serialize PSK-authenticated post-handshake CertificateRequest when PHA was offered");
         _test_case.assert(false == message.empty(), __FUNCTION__, "emit the permitted post-handshake CertificateRequest");
+        _test_case.assert(0 == writer.get_keyvalue().get(session_tls13_main_handshake_certificate_request), __FUNCTION__,
+                          "do not classify an outgoing PHA request as main-handshake client authentication");
     }
 }
 

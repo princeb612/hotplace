@@ -28,10 +28,9 @@ static return_t test_build_tls12_cbc_mte_record(tls_session& session, const bina
     const binary_t& enckey = protection.get_secrets().get(tls_secret_t::client_key);
     const binary_t& mackey = protection.get_secrets().get(tls_secret_t::client_mac_key);
 
-    binary_t aad;
-    binary_append(aad, record_no, hton64);
-    binary_append(aad, uint8(0x17));
-    binary_append(aad, uint16(0x0303), hton16);  // application_data || TLS 1.2
+    binary_stream aad_builder;
+    aad_builder.set_endian(true).append(record_no).append(uint8(0x17)).append(uint16(0x0303));  // application_data || TLS 1.2
+    const binary_t& aad = aad_builder.get();
     crypto_hmac_builder builder;
     crypto_hmac* hmac = builder.set(hash_algorithm_t::sha2_256).set(mackey).build();
     if (nullptr == hmac) {
@@ -45,10 +44,9 @@ static return_t test_build_tls12_cbc_mte_record(tls_session& session, const bina
         mac[0] ^= 0x01;
     }
 
-    binary_t raw;
-    binary_append(raw, content);
-    binary_append(raw, mac);
-    binary_append(raw, padding);
+    binary_stream raw_builder;
+    raw_builder.append(content).append(mac).append(padding);
+    const binary_t& raw = raw_builder.get();
 
     openssl_crypt crypt;
     crypt_context_t* handle = nullptr;
@@ -67,11 +65,14 @@ static return_t test_build_tls12_cbc_mte_record(tls_session& session, const bina
         return ret;
     }
 
-    binary_t fragment = iv;
-    fragment.insert(fragment.end(), ciphertext.begin(), ciphertext.end());
+    binary_stream fragment_builder;
+    fragment_builder.append(iv).append(ciphertext);
+    const binary_t& fragment = fragment_builder.get();
     const uint16 fragment_size = static_cast<uint16>(fragment.size());
-    wire = binary_t{0x17, 0x03, 0x03, static_cast<byte_t>(fragment_size >> 8), static_cast<byte_t>(fragment_size)};
-    wire.insert(wire.end(), fragment.begin(), fragment.end());
+
+    binary_stream wire_builder;
+    wire_builder.set_endian(true).append(uint8(0x17)).append(uint8(0x03)).append(uint8(0x03)).append(fragment_size).append(fragment);
+    wire = wire_builder.get();
     return errorcode_t::success;
 }
 
@@ -94,11 +95,14 @@ static return_t test_build_tls12_cbc_mte_raw_record(tls_session& session, const 
         return ret;
     }
 
-    binary_t fragment = iv;
-    fragment.insert(fragment.end(), ciphertext.begin(), ciphertext.end());
+    binary_stream fragment_builder;
+    fragment_builder.append(iv).append(ciphertext);
+    const binary_t& fragment = fragment_builder.get();
     const uint16 fragment_size = static_cast<uint16>(fragment.size());
-    wire = binary_t{0x17, 0x03, 0x03, static_cast<byte_t>(fragment_size >> 8), static_cast<byte_t>(fragment_size)};
-    wire.insert(wire.end(), fragment.begin(), fragment.end());
+
+    binary_stream wire_builder;
+    wire_builder.set_endian(true).append(uint8(0x17)).append(uint8(0x03)).append(uint8(0x03)).append(fragment_size).append(fragment);
+    wire = wire_builder.get();
     return errorcode_t::success;
 }
 
@@ -168,9 +172,12 @@ static void test_tls12_cbc_mte_padding_validation() {
         test_configure_tls12_cbc_mte_session(reader);
         const binary_t iv(16, 0x42);
         const binary_t partial_ciphertext(15, 0x73);
-        binary_t wire{0x17, 0x03, 0x03, 0x00, 0x1f};  // 16-byte IV plus a non-block-aligned 15-byte ciphertext.
-        wire.insert(wire.end(), iv.begin(), iv.end());
-        wire.insert(wire.end(), partial_ciphertext.begin(), partial_ciphertext.end());
+        binary_stream wire_builder;
+        wire_builder
+            .append(binary_t{0x17, 0x03, 0x03, 0x00, 0x1f})  // 16-byte IV plus a non-block-aligned 15-byte ciphertext.
+            .append(iv)
+            .append(partial_ciphertext);
+        binary_t wire = wire_builder.get();
 
         binary_t plaintext;
         return_t ret = reader.get_tls_protection().decrypt(&reader, from_client, wire.data(), wire.size(), 0, plaintext);
@@ -264,8 +271,9 @@ static void test_tls12_cbc_mte_one_byte_padding_boundary() {
 
     if (errorcode_t::success == ret) {
         const uint16 fragment_size = static_cast<uint16>(fragment.size());
-        binary_t wire{0x17, 0x03, 0x03, static_cast<byte_t>(fragment_size >> 8), static_cast<byte_t>(fragment_size)};
-        wire.insert(wire.end(), fragment.begin(), fragment.end());
+        binary_stream wire_builder;
+        wire_builder.set_endian(true).append(uint8(0x17)).append(uint8(0x03)).append(uint8(0x03)).append(fragment_size).append(fragment);
+        binary_t wire = wire_builder.get();
 
         binary_t plaintext;
         ret = reader.get_tls_protection().decrypt(&reader, from_client, wire.data(), wire.size(), 0, plaintext);

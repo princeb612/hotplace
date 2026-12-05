@@ -428,8 +428,9 @@ static void test_tls13_inner_plaintext_padding_and_content_type() {
     {
         tls_session reader;
         tls_records records;
-        binary_t plaintext(16384, 0x41);
-        plaintext.push_back((byte_t)tls_content_type_t::application_data);
+        binary_stream plaintext_builder;
+        plaintext_builder.append_n(16384, 0x41).append(static_cast<byte_t>(tls_content_type_t::application_data));
+        binary_t plaintext = plaintext_builder.get();
         return_t ret = test_read_tls13_inner_plaintext(plaintext, from_client, reader, records);
         _test_case.test(ret, __FUNCTION__, "accept maximum TLSInnerPlaintext application content at 2^14+1");
         if (errorcode_t::success == ret && records.size()) {
@@ -443,8 +444,9 @@ static void test_tls13_inner_plaintext_padding_and_content_type() {
     {
         tls_session reader;
         tls_records records;
-        binary_t plaintext{(byte_t)tls_content_type_t::application_data};
-        plaintext.insert(plaintext.end(), 16384, 0x00);
+        binary_stream plaintext_builder;
+        plaintext_builder.append(static_cast<byte_t>(tls_content_type_t::application_data)).append_n(16384, 0x00);
+        binary_t plaintext = plaintext_builder.get();
         return_t ret = test_read_tls13_inner_plaintext(plaintext, from_client, reader, records);
         _test_case.test(ret, __FUNCTION__, "accept maximum TLSInnerPlaintext padding at 2^14+1");
         if (errorcode_t::success == ret && records.size()) {
@@ -483,10 +485,9 @@ static void test_tls13_inner_plaintext_padding_and_content_type() {
             return;
         }
 
-        binary_t plaintext = handshake_message;
-        plaintext.push_back((byte_t)tls_content_type_t::handshake);
-        plaintext.push_back(0x00);
-        plaintext.push_back(0x00);
+        binary_stream plaintext_builder;
+        plaintext_builder.append(handshake_message).append(static_cast<byte_t>(tls_content_type_t::handshake)).append(uint8(0x00)).append(uint8(0x00));
+        binary_t plaintext = plaintext_builder.get();
 
         tls_session record_writer;
         test_configure_tls13_inner_plaintext_session(record_writer, false, false);
@@ -572,8 +573,9 @@ static void test_tls13_rejects_truncated_aead_record_before_tag_extraction() {
     // this low-level trial-decrypt case remains an authentication failure.
     // Keep one encrypted byte so this case exercises an ordinary failed
     // AEAD authentication, independently of the empty-plaintext edge case.
-    binary_t invalid_tag_record = {0x17, 0x03, 0x03, 0x00, 0x11, 0x70};
-    invalid_tag_record.insert(invalid_tag_record.end(), 16, 0);
+    binary_stream invalid_tag_record_builder;
+    invalid_tag_record_builder.append(binary_t{0x17, 0x03, 0x03, 0x00, 0x11, 0x70}).append_n(16, 0x00);
+    binary_t invalid_tag_record = invalid_tag_record_builder.get();
     ret = protection.decrypt_aead(&session, from_client, invalid_tag_record.data(), invalid_tag_record.size(), 0, plaintext, protection_space_t::tls,
                                   decrypt_alert_policy_t::suppress);
     _test_case.assert(errorcode_t::verification_failure == ret, __FUNCTION__, "propagate the AEAD authentication failure for an invalid TLS 1.3 tag");

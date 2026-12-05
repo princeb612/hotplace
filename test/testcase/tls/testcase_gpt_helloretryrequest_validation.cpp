@@ -10,13 +10,7 @@
 #include <thread>
 
 #include "testcase_gpt_common.hpp"
-
-return_t do_test_construct_client_hello(tls_session* session, tls_direction_t dir, const char* group, binary_t& bin, const char* omit_supported_group = nullptr,
-                                        bool include_key_share = true, bool include_psk = false);
-
-return_t do_test_construct_server_hello(tls_session* session, tls_session* client_session, tls_direction_t dir, binary_t& bin);
-
-return_t do_test_send_record(tls_session* session, tls_direction_t dir, const binary_t& bin);
+#include "testcase_gpt_helloretryrequest_helpers.hpp"
 
 static bool mutate_client_hello2_key_share(binary_t& message, uint8 mutation) {
     test_tls_client_hello_view hello;
@@ -29,54 +23,78 @@ static bool mutate_client_hello2_key_share(binary_t& message, uint8 mutation) {
         return false;
     }
 
-    size_t vector_length_offset = extension.body_offset;
-    size_t vector_length = test_read_u16(message, vector_length_offset);
-    size_t entries_begin = vector_length_offset + 2;
+    const size_t vector_length_offset = extension.body_offset;
+    const size_t vector_length = test_read_u16(message, vector_length_offset);
+    const size_t entries_begin = vector_length_offset + 2;
     if (vector_length != extension.extension_length - 2) {
         return false;
     }
 
+    auto append_range = [&message](binary_stream& stream, size_t begin, size_t end) {
+        if (begin < end) {
+            stream.append(message.data() + begin, end - begin);
+        }
+    };
+
+    binary_stream rewritten;
+    rewritten.set_endian(true);
+    auto append_u24 = [&rewritten](size_t value) {
+        rewritten.append(t_narrow_cast<uint8>((value >> 16) & 0xff)).append(t_narrow_cast<uint8>((value >> 8) & 0xff)).append(t_narrow_cast<uint8>(value & 0xff));
+    };
     if (0 == mutation) {
         if (vector_length < 4) {
             return false;
         }
-        test_write_u16(message, entries_begin, t_underlying(tls_group_t::secp256r1));
-        return true;
-    }
-
-    if (1 == mutation) {
-        size_t added = vector_length;
-        if (vector_length < 4 || added > 0xffff - vector_length || added > 0xffff - extension.extension_length || added > 0xffff - extension.extensions_length ||
-            added > 0xffff - hello.record_length || added > 0xffffff - hello.handshake_length) {
+        append_range(rewritten, 0, entries_begin);
+        rewritten.append(t_narrow_cast<uint16>(t_underlying(tls_group_t::secp256r1)));
+        append_range(rewritten, entries_begin + 2, message.size());
+    } else if (1 == mutation) {
+        const size_t added = vector_length;
+        if ((vector_length < 4) || (added > 0xffffu - vector_length) || (added > 0xffffu - extension.extension_length) ||
+            (added > 0xffffu - extension.extensions_length) || (added > 0xffffu - hello.record_length) || (added > 0xffffffu - hello.handshake_length) ||
+            (extension.end_offset > message.size())) {
             return false;
         }
 
-        binary_t entry(message.begin() + entries_begin, message.begin() + extension.end_offset);
-        message.insert(message.begin() + extension.end_offset, entry.begin(), entry.end());
-        test_write_u16(message, vector_length_offset, static_cast<uint16>(vector_length + added));
-        test_write_u16(message, extension.extension_length_offset, static_cast<uint16>(extension.extension_length + added));
-        test_write_u16(message, extension.extensions_length_offset, static_cast<uint16>(extension.extensions_length + added));
-        test_write_u16(message, 3, static_cast<uint16>(hello.record_length + added));
-        test_write_u24(message, 6, static_cast<uint32>(hello.handshake_length + added));
-        return true;
-    }
-
-    if (2 == mutation) {
-        size_t removed = vector_length;
-        if ((removed > extension.extensions_length) || (removed > hello.record_length) || (removed > hello.handshake_length)) {
+        // Duplicate the complete KeyShareEntry vector, then rebuild every
+        // enclosing length in wire order rather than patching the byte vector.
+        append_range(rewritten, 0, 3);
+        rewritten.append(t_narrow_cast<uint16>(hello.record_length + added));
+        append_range(rewritten, 5, 6);
+        append_u24(hello.handshake_length + added);
+        append_range(rewritten, 9, extension.extensions_length_offset);
+        rewritten.append(t_narrow_cast<uint16>(extension.extensions_length + added));
+        append_range(rewritten, extension.extensions_length_offset + 2, extension.extension_length_offset);
+        rewritten.append(t_narrow_cast<uint16>(extension.extension_length + added));
+        append_range(rewritten, extension.extension_length_offset + 2, vector_length_offset);
+        rewritten.append(t_narrow_cast<uint16>(vector_length + added));
+        append_range(rewritten, entries_begin, extension.end_offset);
+        append_range(rewritten, entries_begin, extension.end_offset);
+        append_range(rewritten, extension.end_offset, message.size());
+    } else if (2 == mutation) {
+        const size_t removed = vector_length;
+        if ((removed > extension.extensions_length) || (removed > hello.record_length) || (removed > hello.handshake_length) || (extension.end_offset > message.size())) {
             return false;
         }
 
-        message.erase(message.begin() + entries_begin, message.begin() + extension.end_offset);
-        test_write_u16(message, vector_length_offset, 0);
-        test_write_u16(message, extension.extension_length_offset, 2);
-        test_write_u16(message, extension.extensions_length_offset, static_cast<uint16>(extension.extensions_length - removed));
-        test_write_u16(message, 3, static_cast<uint16>(hello.record_length - removed));
-        test_write_u24(message, 6, static_cast<uint32>(hello.handshake_length - removed));
-        return true;
+        // Retain an empty key_share vector and omit its former entries.
+        append_range(rewritten, 0, 3);
+        rewritten.append(t_narrow_cast<uint16>(hello.record_length - removed));
+        append_range(rewritten, 5, 6);
+        append_u24(hello.handshake_length - removed);
+        append_range(rewritten, 9, extension.extensions_length_offset);
+        rewritten.append(t_narrow_cast<uint16>(extension.extensions_length - removed));
+        append_range(rewritten, extension.extensions_length_offset + 2, extension.extension_length_offset);
+        rewritten.append(static_cast<uint16>(2));
+        append_range(rewritten, extension.extension_length_offset + 2, vector_length_offset);
+        rewritten.append(static_cast<uint16>(0));
+        append_range(rewritten, extension.end_offset, message.size());
+    } else {
+        return false;
     }
 
-    return false;
+    message = rewritten.get();
+    return true;
 }
 
 static bool do_test_mutate_server_hello_key_share(binary_t& bin, tls_group_t group, bool empty_key_exchange = false) {
@@ -120,15 +138,117 @@ static bool do_test_mutate_server_hello_key_share(binary_t& bin, tls_group_t gro
     if (false == test_find_tls_extension(bin, pos, handshake_end, 0x0033, extension) || (extension.extension_length < 2)) {
         return false;
     }
+    if (empty_key_exchange && (extension.extension_length < 4)) {
+        return false;
+    }
 
-    test_write_u16(bin, extension.body_offset, static_cast<uint16>(group));
+    binary_stream rewritten;
+    rewritten.append(bin.data(), extension.body_offset);
+    rewritten.set_endian(true).append(t_narrow_cast<uint16>(t_underlying(group)));
     if (empty_key_exchange) {
-        if (extension.extension_length < 4) {
-            return false;
+        rewritten.append(static_cast<uint16>(0));
+        const size_t key_exchange_offset = extension.body_offset + 4;
+        if (key_exchange_offset < extension.end_offset) {
+            rewritten.append(bin.data() + key_exchange_offset, extension.end_offset - key_exchange_offset);
         }
-        test_write_u16(bin, extension.body_offset + 2, 0);
+        if (extension.end_offset < bin.size()) {
+            rewritten.append(bin.data() + extension.end_offset, bin.size() - extension.end_offset);
+        }
+    } else {
+        const size_t remainder_offset = extension.body_offset + 2;
+        if (remainder_offset < bin.size()) {
+            rewritten.append(bin.data() + remainder_offset, bin.size() - remainder_offset);
+        }
+    }
+    bin = rewritten.get();
+    return true;
+}
+
+static bool do_test_mutate_server_hello_random(binary_t& bin, bool use_hrr_random) {
+    if ((bin.size() < 9) || (0x16 != bin[0]) || (0x02 != bin[5])) {
+        return false;
+    }
+
+    size_t record_length = test_read_u16(bin, 3);
+    if ((record_length < 4) || (record_length > bin.size() - 5)) {
+        return false;
+    }
+    size_t record_end = 5 + record_length;
+    size_t handshake_length = test_read_u24(bin, 6);
+    if (handshake_length > record_end - 9) {
+        return false;
+    }
+    size_t handshake_end = 9 + handshake_length;
+    size_t random_offset = 9 + 2;
+    if ((handshake_end < random_offset) || (handshake_end - random_offset < 32)) {
+        return false;
+    }
+
+    if (use_hrr_random) {
+        static const byte_t hrr_random[32] = {
+            0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+            0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+        };
+        std::copy(hrr_random, hrr_random + sizeof(hrr_random), bin.begin() + random_offset);
+    } else {
+        std::fill(bin.begin() + random_offset, bin.begin() + random_offset + 32, 0x42);
     }
     return true;
+}
+
+static void test_server_hello_hrr_random_and_key_share_shape_must_match() {
+    // Scenario under test: the fixed HRR Random distinguishes HelloRetryRequest from an ordinary ServerHello.
+    // Action: build both message forms, then mutate the Random while retaining the original key_share payload shape.
+    // Expected: reject mismatched Random/payload combinations with fatal illegal_parameter and terminate the handshake.
+    // RFC 8446 4.1.3-4.1.4: the fixed HRR Random selects the HRR message
+    // interpretation, whose key_share payload is selected_group only.
+    _test_case.begin("ServerHello Random must match the key_share message shape");
+
+    auto run_case = [](bool construct_hrr, bool mutate_to_hrr_random, const char* label) -> void {
+        tls_session session_client;
+        tls_session session_server;
+        binary_t client_hello;
+        binary_t server_hello;
+
+        return_t ret = do_test_construct_client_hello(&session_client, from_client, "secp256r1", client_hello);
+        _test_case.test(ret, __FUNCTION__, "%s: construct ClientHello", label);
+        if (errorcode_t::success != ret) {
+            return;
+        }
+        ret = do_test_send_record(&session_server, from_client, client_hello);
+        _test_case.test(ret, __FUNCTION__, "%s: process ClientHello", label);
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        tls_group_t selected_group = construct_hrr ? tls_group_t::x25519 : tls_group_t::secp256r1;
+        session_server.get_keyvalue().set(session_conf_enforce_key_share_group, t_underlying(selected_group));
+        ret = do_test_construct_server_hello(&session_server, &session_client, from_server, server_hello);
+        _test_case.test(ret, __FUNCTION__, "%s: construct %s", label, construct_hrr ? "HelloRetryRequest" : "ServerHello");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        bool mutated = do_test_mutate_server_hello_random(server_hello, mutate_to_hrr_random);
+        _test_case.assert(mutated, __FUNCTION__, "%s: mutate ServerHello Random", label);
+        if (false == mutated) {
+            return;
+        }
+
+        ret = do_test_send_record(&session_client, from_server, server_hello);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "%s: reject mismatched ServerHello form", label);
+
+        std::set<tls_alertdesc_t> fatal_alerts;
+        size_t fatal_alert_count = test_collect_fatal_alerts(session_client, from_server, fatal_alerts);
+        _test_case.assert(1 == fatal_alert_count && fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}, __FUNCTION__,
+                          "%s: report exactly one fatal illegal_parameter", label);
+        _test_case.assert(0 == session_client.get_session_status(), __FUNCTION__, "%s: terminate handshake", label);
+    };
+
+    // A selected_group-only HRR key_share must not be accepted with an ordinary ServerHello Random.
+    run_case(true, false, "HRR key_share with ordinary Random");
+    // A full KeyShareEntry must not be accepted when the fixed HRR Random is present.
+    run_case(false, true, "ServerHello key_share with HRR Random");
 }
 
 static void test_server_hello_key_share_validation(const char* name, const char* omit_supported_group, bool mutate_group) {
@@ -410,6 +530,7 @@ static void test_server_hello_after_hrr_group_validation() {
 }
 
 void testcase_gpt_helloretryrequest_validation() {
+    test_server_hello_hrr_random_and_key_share_shape_must_match();
     test_server_hello_key_share_validation("ServerHello key_share not offered", nullptr, true);
     test_server_hello_key_share_validation("ServerHello key_share not supported", "secp256r1", false);
     test_server_hello_key_share_rejects_empty_key_exchange();

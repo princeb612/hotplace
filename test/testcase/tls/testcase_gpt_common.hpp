@@ -9,6 +9,8 @@
 #define __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTCOMMON__
 
 #include <set>
+#include <string>
+#include <vector>
 
 #include "sample.hpp"
 
@@ -37,9 +39,6 @@ struct test_tls_client_hello_view {
 
 bool test_parse_client_hello_view(const binary_t& message, test_tls_client_hello_view& view);
 bool test_find_client_hello_extension(const binary_t& message, uint16 extension_type, size_t& body_pos, size_t& body_size);
-void test_append_u16(binary_t& bin, uint16 value);
-void test_append_u32(binary_t& bin, uint32 value);
-void test_write_u32(binary_t& bin, size_t pos, uint32 value);
 
 struct test_tls_extension_view {
     size_t extensions_length_offset;
@@ -51,6 +50,42 @@ struct test_tls_extension_view {
 };
 
 bool test_find_tls_extension(const binary_t& message, size_t extensions_length_offset, size_t message_end, uint16 extension_type, test_tls_extension_view& view);
+bool test_get_hello_extensions_offset(const binary_t& message, uint8 handshake_type, size_t& extension_offset, bool& field_present);
+
+/**
+ * Temporarily isolates the process-wide TLS group policy for a testcase.
+ * reset() applies the default policy; destruction restores the prior effective group set.
+ */
+class test_tls_group_policy_guard {
+   public:
+    test_tls_group_policy_guard();
+    ~test_tls_group_policy_guard();
+
+    test_tls_group_policy_guard(const test_tls_group_policy_guard&) = delete;
+    test_tls_group_policy_guard& operator=(const test_tls_group_policy_guard&) = delete;
+
+    return_t reset();
+
+   private:
+    std::string _groups;
+};
+
+/**
+ * Isolate one process-wide certificate-key identifier and restore its prior entries on scope exit.
+ */
+class test_tls_certificate_key_scope {
+   public:
+    test_tls_certificate_key_scope(crypto_key& keys, const std::string& kid);
+    ~test_tls_certificate_key_scope();
+
+    test_tls_certificate_key_scope(const test_tls_certificate_key_scope&) = delete;
+    test_tls_certificate_key_scope& operator=(const test_tls_certificate_key_scope&) = delete;
+
+   private:
+    crypto_key& _keys;
+    std::string _kid;
+    std::vector<crypto_key_object> _saved;
+};
 
 inline size_t test_count_fatal_alert(tls_session& session, tls_direction_t dir, tls_alertdesc_t expected) {
     size_t count = 0;
@@ -140,8 +175,6 @@ return_t test_client_supportedversion_clienthello(tls_session* session, tls_vers
 return_t test_client_supportedversion_serverhello(tls_session* session, tls_version_t minspec, tls_version_t maxspec, tls_version_t& server_version);
 uint16 test_read_u16(const binary_t& bin, size_t pos);
 uint32 test_read_u24(const binary_t& bin, size_t pos);
-void test_write_u16(binary_t& bin, size_t pos, uint16 value);
-void test_write_u24(binary_t& bin, size_t pos, uint32 value);
 bool test_rewrite_client_hello_supported_versions(binary_t& bin, uint8 vector_len, const binary_t& versions);
 bool test_remove_client_hello_supported_versions(binary_t& bin);
 return_t test_build_tls12_serverhello(tls_session& client, tls_session& server, tls_version_t client_min, tls_version_t client_max, binary_t& wire,

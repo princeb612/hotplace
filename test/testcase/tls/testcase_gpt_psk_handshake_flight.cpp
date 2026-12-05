@@ -78,10 +78,10 @@ static void test_tls13_psk_server_flight_omits_certificate_authentication() {
     _test_case.assert(0 == server.get_keyvalue().get(session_server_psk_selected_identity), __FUNCTION__, "select the offered ticket identity");
     _test_case.assert(1 == server.get_keyvalue().get(session_server_psk_is_resumption), __FUNCTION__, "record verified ticket-resumption provenance");
 
-    binary_t server_flight_wire;
+    binary_stream server_flight_builder;
     size_t send_count = 0;
     ret = server.get_tls_composer()->session_status_changed(session_status_client_hello, from_server, 3000, [&](tls_session*, binary_t& output) -> return_t {
-        server_flight_wire.insert(server_flight_wire.end(), output.begin(), output.end());
+        server_flight_builder.append(output);
         ++send_count;
         return errorcode_t::success;
     });
@@ -90,7 +90,7 @@ static void test_tls13_psk_server_flight_omits_certificate_authentication() {
         return;
     }
     _test_case.assert(2 == send_count, __FUNCTION__, "send ServerHello and the protected server flight as separate composer batches");
-    _test_case.assert(false == server_flight_wire.empty(), __FUNCTION__, "produce the complete server handshake flight");
+    _test_case.assert(false == server_flight_builder.get().empty(), __FUNCTION__, "produce the complete server handshake flight");
 
     const uint32 server_status = server.get_session_status();
     _test_case.assert(0 != (server_status & session_status_server_finished), __FUNCTION__, "complete the server Finished after composing the PSK flight");
@@ -98,7 +98,7 @@ static void test_tls13_psk_server_flight_omits_certificate_authentication() {
     _test_case.assert(0 == (server_status & session_status_server_cert_verified), __FUNCTION__, "do not mark server certificate verification for PSK authentication");
 
     tls_records client_server_flight_records;
-    ret = client_server_flight_records.read(&client, from_server, server_flight_wire);
+    ret = client_server_flight_records.read(&client, from_server, server_flight_builder.get());
     _test_case.test(ret, __FUNCTION__, "parse and authenticate the complete PSK server flight on the client");
     if (errorcode_t::success != ret) {
         return;

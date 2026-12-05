@@ -119,20 +119,26 @@ static void test_tls13_clienthello_extension_vector_message_boundary() {
     session.get_tls_protection().set_tls_version(tls1_3);
 
     tls_handshake_client_hello handshake(&session);
-    binary_t wire = {
-        0x01, 0x00, 0x00, 0x2b,  // ClientHello handshake header: 43-byte body
-        0x03, 0x03               // legacy_version
-    };
-    wire.insert(wire.end(), 32, 0x00);  // random
-    wire.insert(wire.end(), {
-                                0x00,                    // legacy_session_id length
-                                0x00, 0x02, 0x13, 0x01,  // cipher_suites
-                                0x01, 0x00,              // legacy_compression_methods
-                                0x00, 0x04               // extension vector claims four bytes outside ClientHello
-                            });
+    binary_stream body_stream;
+    body_stream.set_endian(true)
+        .append(static_cast<uint16>(0x0303))   // legacy_version
+        .append(binary_t(32, 0x00))            // random
+        .append(static_cast<uint8>(0x00))      // legacy_session_id length
+        .append(static_cast<uint16>(0x0002))   // cipher_suites length
+        .append(static_cast<uint16>(0x1301))   // TLS_AES_128_GCM_SHA256
+        .append(static_cast<uint8>(0x01))      // legacy_compression_methods length
+        .append(static_cast<uint8>(0x00))      // null compression method
+        .append(static_cast<uint16>(0x0004));  // extension vector claims four bytes outside ClientHello
+
     // These bytes follow the declared ClientHello message. They resemble an
     // empty unknown extension and must not be consumed as part of its vector.
-    wire.insert(wire.end(), {0xff, 0xff, 0x00, 0x00});
+    binary_stream wire_stream;
+    wire_stream.set_endian(true)
+        .append(static_cast<uint8>(tls_handshake_type_t::client_hello))
+        .append24(0x2b)  // ClientHello handshake header: 43-byte body
+        .append(body_stream.get())
+        .append(binary_t{0xff, 0xff, 0x00, 0x00});
+    binary_t wire = std::move(wire_stream.get());
 
     size_t pos = 0;
     return_t ret = handshake.read(from_client, wire.data(), wire.size(), pos);
@@ -153,18 +159,25 @@ static void test_tls13_clienthello_extension_vector_message_boundary() {
         truncated_session.get_tls_protection().set_tls_version(tls1_3);
         tls_handshake_client_hello truncated_handshake(&truncated_session);
 
-        binary_t truncated_wire = {0x01, 0x00, 0x00, 0x00,  // ClientHello header; body length filled below
-                                   0x03, 0x03};
-        truncated_wire.insert(truncated_wire.end(), 32, 0x00);
-        truncated_wire.insert(truncated_wire.end(), {0x00,                    // legacy_session_id length
-                                                     0x00, 0x02, 0x13, 0x01,  // cipher_suites
-                                                     0x01, 0x00,              // legacy_compression_methods
-                                                     static_cast<byte_t>((extensions.size() >> 8) & 0xff), static_cast<byte_t>(extensions.size() & 0xff)});
-        truncated_wire.insert(truncated_wire.end(), extensions.begin(), extensions.end());
-        const uint32 body_length = t_narrow_cast(truncated_wire.size() - 4);
-        truncated_wire[1] = static_cast<byte_t>((body_length >> 16) & 0xff);
-        truncated_wire[2] = static_cast<byte_t>((body_length >> 8) & 0xff);
-        truncated_wire[3] = static_cast<byte_t>(body_length & 0xff);
+        binary_stream truncated_body_stream;
+        truncated_body_stream.set_endian(true)
+            .append(static_cast<uint16>(0x0303))  // legacy_version
+            .append(binary_t(32, 0x00))           // random
+            .append(static_cast<uint8>(0x00))     // legacy_session_id length
+            .append(static_cast<uint16>(0x0002))  // cipher_suites length
+            .append(static_cast<uint16>(0x1301))  // TLS_AES_128_GCM_SHA256
+            .append(static_cast<uint8>(0x01))     // legacy_compression_methods length
+            .append(static_cast<uint8>(0x00))     // null compression method
+            .append(static_cast<uint16>(extensions.size()))
+            .append(extensions);
+        binary_t truncated_body = std::move(truncated_body_stream.get());
+
+        binary_stream truncated_wire_stream;
+        truncated_wire_stream.set_endian(true)
+            .append(static_cast<uint8>(tls_handshake_type_t::client_hello))
+            .append24(t_narrow_cast(truncated_body.size()))
+            .append(truncated_body);
+        binary_t truncated_wire = std::move(truncated_wire_stream.get());
 
         size_t truncated_pos = 0;
         return_t truncated_ret = truncated_handshake.read(from_client, truncated_wire.data(), truncated_wire.size(), truncated_pos);

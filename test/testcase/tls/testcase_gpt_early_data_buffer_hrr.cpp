@@ -130,18 +130,20 @@ static void test_tls13_hrr_clienthello2_preserves_rejected_early_data_counters(t
     // rejected-record ceiling accumulated for ClientHello1's 0-RTT flight.
     tls_handshake_client_hello client_hello2(&session);
     tls_extension_client_psk client_hello2_psk(&client_hello2);
-    binary_t client_hello2_psk_wire{0x00, 0x29, 0x00, 0x2c, 0x00, 0x07, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x20};
-    client_hello2_psk_wire.insert(client_hello2_psk_wire.end(), 32, 0x00);
+    binary_stream client_hello2_psk_wire_builder(binary_t{0x00, 0x29, 0x00, 0x2c, 0x00, 0x07, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x20});
+    client_hello2_psk_wire_builder.append_n(32, 0x00);
+    binary_t client_hello2_psk_wire = client_hello2_psk_wire_builder.get();
     size_t client_hello2_psk_pos = 0;
     ret = client_hello2_psk.read(from_client, client_hello2_psk_wire.data(), client_hello2_psk_wire.size(), client_hello2_psk_pos);
     _test_case.test(ret, test_name, "parse ClientHello2 pre_shared_key without resetting the HRR discard counter");
     _test_case.assert(1 == early_state.get(session_early_data_discarded_records), test_name, "preserve the rejected-record count across ClientHello2 PSK parsing");
     _test_case.assert(16 == early_state.get(session_early_data_discarded), test_name, "preserve the rejected-ciphertext byte count across ClientHello2 PSK parsing");
 
-    binary_t remaining_hrr_records;
+    binary_stream remaining_hrr_records_builder;
     for (size_t i = 0; i < 63; ++i) {
-        remaining_hrr_records.insert(remaining_hrr_records.end(), in_flight_record.begin(), in_flight_record.end());
+        remaining_hrr_records_builder.append(in_flight_record);
     }
+    binary_t remaining_hrr_records = remaining_hrr_records_builder.get();
     ret = prosumer->produce(&session, from_client, remaining_hrr_records.data(), remaining_hrr_records.size());
     _test_case.test(ret, test_name, "accept the remaining rejected records up to the connection-wide 64-record ceiling");
     _test_case.assert(64 == early_state.get(session_early_data_discarded_records), test_name, "retain one cumulative 64-record ceiling across HRR and ClientHello2");
@@ -219,8 +221,9 @@ void test_tls13_hrr_drains_buffered_early_data() {
 
     // Simulate a complete 0-RTT record coalesced after ClientHello1 while the
     // server has not yet committed its response.
-    binary_t in_flight_record{0x17, 0x03, 0x03, 0x00, 0x10};
-    in_flight_record.insert(in_flight_record.end(), 16, 0xaa);
+    binary_stream in_flight_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    in_flight_record_builder.append_n(16, 0xaa);
+    binary_t in_flight_record = in_flight_record_builder.get();
     auto prosumer = session.get_secure_prosumer();
     return_t ret = prosumer->produce(&session, from_client, in_flight_record.data(), in_flight_record.size());
     _test_case.test(ret, __FUNCTION__, "buffer in-flight 0-RTT while the early-data decision is pending");
@@ -268,8 +271,9 @@ void test_tls13_hrr_rejected_early_data_discard_bounds() {
 
     // An opaque application_data record is intentionally not decryptable.
     // During HRR it must be skipped without attempting 0-RTT authentication.
-    binary_t rejected_record = {0x17, 0x03, 0x03, 0x00, 0x10};
-    rejected_record.insert(rejected_record.end(), 16, 0xa5);
+    binary_stream rejected_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+    rejected_record_builder.append_n(16, 0xa5);
+    binary_t rejected_record = rejected_record_builder.get();
 
     for (size_t i = 0; i < 64; ++i) {
         tls_records records;

@@ -40,8 +40,8 @@ static bool test_install_tls13_server_identity(tls_session& session) {
     }
 
     auto& keys = session.get_tls_protection().get_key();
-    hotplace::crypto::crypto_key_object private_key(pkey.get(), hotplace::crypto::keydesc(KID_TLS_SERVER_CERTIFICATE_PRIVATE));
-    hotplace::crypto::crypto_key_object public_certificate(pkey.get(), certificate.get(), hotplace::crypto::keydesc(KID_TLS_SERVER_CERTIFICATE_PUBLIC));
+    crypto_key_object private_key(pkey.get(), keydesc(KID_TLS_SERVER_CERTIFICATE_PRIVATE));
+    crypto_key_object public_certificate(pkey.get(), certificate.get(), keydesc(KID_TLS_SERVER_CERTIFICATE_PUBLIC));
     pkey.reset();
     certificate.reset();
 

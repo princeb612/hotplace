@@ -30,6 +30,9 @@ static bool test_tls13_ticket_psk_issue_and_first_identity_resumption(const char
     server_protection.get_secrets().assign(tls_secret_t::res_master, binary_t(32, 0x11));
     const binary_t server_active_early_secret(32, 0xa5);
     server_protection.get_secrets().assign(tls_secret_t::resumption_early, server_active_early_secret);
+    server.get_keyvalue().set(session_client_psk_modes_present, 1);
+    server.get_keyvalue().set(session_client_psk_modes, 0x02);
+    server.update_session_status(session_status_server_finished);
 
     auto& client = context.client;
     client.set_type(session_type_t::tls);
@@ -39,6 +42,10 @@ static bool test_tls13_ticket_psk_issue_and_first_identity_resumption(const char
     client_protection.get_secrets().assign(tls_secret_t::res_master, binary_t(32, 0x11));
     const binary_t client_active_early_secret(32, 0x5a);
     client_protection.get_secrets().assign(tls_secret_t::resumption_early, client_active_early_secret);
+    return_t finished_ret = client.update_session_status(session_status_server_finished);
+    _test_case.test(finished_ret, function_name, "model authenticated server Finished before receiving NewSessionTicket");
+    finished_ret = client.update_session_status(session_status_client_finished);
+    _test_case.test(finished_ret, function_name, "model completed client Finished before receiving post-handshake NewSessionTicket");
 
     for (size_t i = 0; i < 2; ++i) {
         tls_handshake_new_session_ticket issued(&server);
@@ -229,8 +236,9 @@ static bool test_tls13_ticket_psk_second_identity_early_data_rejection(const cha
         _test_case.assert(4096 == rejected_early_state.get(session_early_data_discard_limit), function_name,
                           "use the configured rejection skip limit when identity zero has no cached ticket");
 
-        binary_t rejected_early_record{0x17, 0x03, 0x03, 0x00, 0x10};
-        rejected_early_record.insert(rejected_early_record.end(), 16, 0xaa);
+        binary_stream rejected_early_record_builder(binary_t{0x17, 0x03, 0x03, 0x00, 0x10});
+        rejected_early_record_builder.append_n(16, 0xaa);
+        binary_t rejected_early_record = rejected_early_record_builder.get();
         tls_records rejected_early_records;
         return_t rejected_early_ret = rejected_early_records.read(&resumed_server_second, from_client, rejected_early_record);
         _test_case.test(rejected_early_ret, function_name, "skip rejected 0-RTT records when identity zero is unknown");
@@ -526,6 +534,9 @@ static void test_tls13_ticket_nonce_resumption_psk() {
 
     protection.set_cipher_suite(0x1302);
     protection.get_secrets().assign(tls_secret_t::res_master, binary_t(48, 0x11));
+    session.get_keyvalue().set(session_client_psk_modes_present, 1);
+    session.get_keyvalue().set(session_client_psk_modes, 0x02);
+    session.update_session_status(session_status_server_finished);
     binary_t psk_sha384;
     ret = protection.calc_resumption_ticket_psk(nonce1, psk_sha384);
     _test_case.test(ret, __FUNCTION__, "derive ticket PSK using SHA-384 cipher suite hash");
@@ -546,6 +557,10 @@ static void test_tls13_ticket_nonce_resumption_psk() {
         sha384_client_protection.set_tls_version(tls1_3);
         sha384_client_protection.set_cipher_suite(0x1302);
         sha384_client_protection.get_secrets().assign(tls_secret_t::res_master, binary_t(48, 0x11));
+        return_t sha384_finished_ret = sha384_client.update_session_status(session_status_server_finished);
+        _test_case.test(sha384_finished_ret, __FUNCTION__, "model authenticated server Finished before receiving the SHA-384 NewSessionTicket");
+        sha384_finished_ret = sha384_client.update_session_status(session_status_client_finished);
+        _test_case.test(sha384_finished_ret, __FUNCTION__, "model completed client Finished before receiving the SHA-384 NewSessionTicket");
 
         tls_handshake_new_session_ticket received_sha384(&sha384_client);
         size_t sha384_pos = 0;

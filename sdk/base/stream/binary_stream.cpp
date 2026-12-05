@@ -39,100 +39,50 @@ binary_stream& binary_stream::set_endian(bool bigendian) {
 
 const bool binary_stream::is_bigendian() const { return _bigendian; }
 
-binary_stream& binary_stream::prefix(int8 value) {
-    _bin.insert(_bin.begin(), (byte_t)value);
+bool binary_stream::reserve(size_t boundary) {
+    bool ret = false;
+    if (_bin.size() < boundary) {
+        _bin.reserve(boundary);
+        ret = true;
+    }
+    return ret;
+}
+
+binary_stream& binary_stream::insert24(uint32 value, size_t pos) {
+    if (pos < _bin.size()) {
+        reserve(pos + 3);
+        binary_t temp;
+        binary_append24(temp, value, _bigendian ? convert_endian<uint32> : nullptr);
+        _bin.insert(_bin.begin() + pos, temp.begin(), temp.end());
+    }
     return *this;
 }
 
-binary_stream& binary_stream::prefix(uint8 value) {
-    _bin.insert(_bin.begin(), value);
+binary_stream& binary_stream::insert48(uint64 value, size_t pos) {
+    if (pos < _bin.size()) {
+        reserve(pos + 6);
+        binary_t temp;
+        binary_append48(temp, value, _bigendian ? convert_endian<uint64> : nullptr);
+        _bin.insert(_bin.begin() + pos, temp.begin(), temp.end());
+    }
     return *this;
 }
 
-binary_stream& binary_stream::prefix(int16 value) {
-    binary_t temp;
-    binary_append(temp, value, _bigendian ? hton16 : nullptr);
-    _bin.insert(_bin.begin(), temp.begin(), temp.end());
+binary_stream& binary_stream::insert(const binary_t& value, size_t pos) {
+    if (pos < _bin.size()) {
+        reserve(pos + value.size());
+        _bin.insert(_bin.begin() + pos, value.begin(), value.end());
+    }
     return *this;
 }
 
-binary_stream& binary_stream::prefix(uint16 value) {
-    binary_t temp;
-    binary_append(temp, value, _bigendian ? hton16 : nullptr);
-    _bin.insert(_bin.begin(), temp.begin(), temp.end());
+binary_stream& binary_stream::append24(uint32 value) {
+    binary_append24(_bin, value, _bigendian ? convert_endian<uint32> : nullptr);
     return *this;
 }
 
-binary_stream& binary_stream::prefix(int32 value) {
-    binary_t temp;
-    binary_append(temp, value, _bigendian ? hton32 : nullptr);
-    _bin.insert(_bin.begin(), temp.begin(), temp.end());
-    return *this;
-}
-
-binary_stream& binary_stream::prefix(uint32 value) {
-    binary_t temp;
-    binary_append(temp, value, _bigendian ? hton32 : nullptr);
-    _bin.insert(_bin.begin(), temp.begin(), temp.end());
-    return *this;
-}
-
-binary_stream& binary_stream::prefix(int64 value) {
-    binary_t temp;
-    binary_append(temp, value, _bigendian ? hton64 : nullptr);
-    _bin.insert(_bin.begin(), temp.begin(), temp.end());
-    return *this;
-}
-
-binary_stream& binary_stream::prefix(uint64 value) {
-    binary_t temp;
-    binary_append(temp, value, _bigendian ? hton64 : nullptr);
-    _bin.insert(_bin.begin(), temp.begin(), temp.end());
-    return *this;
-}
-
-binary_stream& binary_stream::prefix(const binary_t& value) {
-    _bin.insert(_bin.begin(), value.begin(), value.end());
-    return *this;
-}
-
-binary_stream& binary_stream::append(int8 value) {
-    _bin.push_back((byte_t)value);
-    return *this;
-}
-
-binary_stream& binary_stream::append(uint8 value) {
-    _bin.push_back(value);
-    return *this;
-}
-
-binary_stream& binary_stream::append(int16 value) {
-    binary_append(_bin, value, _bigendian ? hton16 : nullptr);
-    return *this;
-}
-
-binary_stream& binary_stream::append(uint16 value) {
-    binary_append(_bin, value, _bigendian ? hton16 : nullptr);
-    return *this;
-}
-
-binary_stream& binary_stream::append(int32 value) {
-    binary_append(_bin, value, _bigendian ? hton32 : nullptr);
-    return *this;
-}
-
-binary_stream& binary_stream::append(uint32 value) {
-    binary_append(_bin, value, _bigendian ? hton32 : nullptr);
-    return *this;
-}
-
-binary_stream& binary_stream::append(int64 value) {
-    binary_append(_bin, value, _bigendian ? hton64 : nullptr);
-    return *this;
-}
-
-binary_stream& binary_stream::append(uint64 value) {
-    binary_append(_bin, value, _bigendian ? hton64 : nullptr);
+binary_stream& binary_stream::append48(uint64 value) {
+    binary_append48(_bin, value, _bigendian ? convert_endian<uint64> : nullptr);
     return *this;
 }
 
@@ -148,6 +98,19 @@ binary_stream& binary_stream::append(const std::string& value) {
 
 binary_stream& binary_stream::append(const binary_t& value) {
     binary_append(_bin, value);
+    return *this;
+}
+
+binary_stream& binary_stream::insert_n(size_t n, byte_t val, size_t pos) {
+    if (pos < _bin.size()) {
+        reserve(pos + n);
+        _bin.insert(_bin.begin() + pos, n, val);
+    }
+    return *this;
+}
+
+binary_stream& binary_stream::append_n(size_t n, byte_t val) {
+    _bin.insert(_bin.end(), n, val);
     return *this;
 }
 

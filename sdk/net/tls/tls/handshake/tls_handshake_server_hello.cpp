@@ -722,7 +722,7 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                 session->reset_session_status();
                 // An unusable locally configured cipher suite can prevent
                 // transcript-hash initialization before key-schedule processing.
-                if (errorcode_t::not_supported == ret) {
+                if ((errorcode_t::not_supported == ret) || (errorcode_t::not_ready == ret)) {
                     ret = errorcode_t::internal_error;
                 }
                 __leave2_trace(ret);
@@ -738,7 +738,7 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                 // An unsupported locally selected cipher suite is not a
                 // peer-facing TLS alert description. Report the RFC alert's
                 // corresponding local failure instead of leaking not_supported.
-                if (errorcode_t::not_supported == test) {
+                if ((errorcode_t::not_supported == test) || (errorcode_t::not_ready == test)) {
                     ret = errorcode_t::internal_error;
                 } else {
                     ret = test;
@@ -1142,6 +1142,9 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
             // particular, RFC 5746 permits a server that did not negotiate
             // secure renegotiation to omit renegotiation_info on the initial
             // handshake. A zero-length extension vector is therefore valid.
+            // This marker describes only the current ServerHello. session_hrr retains
+            // the selected group across HRR and ClientHello2 processing.
+            session->get_session_info(from_server).get_keyvalue().set(session_hrr_key_share_group_only, 0);
             if (0 != extension_len) {
                 ret = get_extensions().read(this, dir, stream, body_end, pos);
                 if (errorcode_t::no_more == ret) {
@@ -1161,6 +1164,19 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
                 session->reset_session_status();
                 ret = errorcode_t::bad_format;
+                __leave2_trace(ret);
+            }
+
+            // RFC 8446 4.1.3-4.1.4: the fixed Random distinguishes a
+            // HelloRetryRequest from a final ServerHello. The key_share
+            // extension uses a different wire shape in each message.
+            auto key_share_extension = get_extensions().get(tls_extension_type_t::key_share);
+            bool hrr_random = is_hello_retry_request_random(random);
+            bool hrr_key_share = (0 != session->get_session_info(from_server).get_keyvalue().get(session_hrr_key_share_group_only));
+            if ((key_share_extension && (hrr_random != hrr_key_share)) || (!key_share_extension && hrr_key_share)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
                 __leave2_trace(ret);
             }
 
@@ -1495,6 +1511,16 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
         } else if (32 != _random.size()) {
             // Preserve the legacy behavior for ordinary (non-ticket) handshakes.
             _session_id = secrets.get(tls_secret_t::session_id);
+        }
+
+        uint16 retry_group = t_narrow_cast(session->get_session_info(from_server).get_keyvalue().get(session_hrr));
+        if ((from_server == dir) && protection.is_kindof_tls1_3() && (0 != retry_group)) {
+            // RFC 8446 4.1.3: the fixed ServerHello.random identifies HelloRetryRequest.
+            static const byte_t hello_retry_request_random[32] = {
+                0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+                0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+            };
+            _random.assign(hello_retry_request_random, hello_retry_request_random + sizeof(hello_retry_request_random));
         }
 
         if (32 != _random.size()) {

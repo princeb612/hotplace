@@ -38,8 +38,15 @@ return_t crypto_keygen::add_ec_uncompressed(crypto_key* cryptokey, uint32 nid, c
             // call both o2i_ECPublicKey and EC_KEY_set_private_key
             int rc = 1;
             if (pubkey && pubsize) {
-                o2i_ECPublicKey(/* inout */ &eck, &pubkey, t_narrow_cast(pubsize));
+                auto decoded = o2i_ECPublicKey(/* inout */ &eck, &pubkey, t_narrow_cast(pubsize));
                 eckey = std::move(EC_KEY_ptr(eck));
+                if (nullptr == decoded || nullptr == eckey.get()) {
+                    return 0;
+                }
+                rc = EC_KEY_check_key(eckey.get());
+                if (rc < 1) {
+                    return rc;
+                }
             }
             if (privkey && privsize) {
                 BN_ptr bn_priv(BN_bin2bn(privkey, t_narrow_cast(privsize), nullptr));

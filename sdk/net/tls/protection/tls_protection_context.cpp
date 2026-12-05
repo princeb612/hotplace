@@ -71,8 +71,10 @@ protection_context& protection_context::add_ec_point_format(uint8 epf) {
 }
 
 protection_context& protection_context::add_keyshare_group(tls_group_t group) {
-    _keyshare_groups.push_back(group);
-    _keyshare_set.insert(group);
+    auto inserted = _keyshare_set.insert(group);
+    if (inserted.second) {
+        _keyshare_groups.push_back(group);
+    }
     return *this;
 }
 
@@ -176,7 +178,7 @@ void protection_context::for_each_ec_point_formats(std::function<void(uint8, boo
 
 void protection_context::for_each_keyshare_groups(std::function<void(tls_group_t, bool*)> fn) const {
     bool cont = false;
-    for (const auto& item : _keyshare_set) {
+    for (const auto& item : _keyshare_groups) {
         fn(item, &cont);
         if (cont) {
             break;
@@ -438,42 +440,65 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         }
 
         {
-            // _supported_groups
-
+            // Keep PQC groups ahead of classical groups without changing the
+            // peer's preference order within either class.
+            std::list<tls_group_t> pqc_groups;
+            std::list<tls_group_t> classical_groups;
             other.for_each_supported_groups([&](tls_group_t group, bool*) -> void {
                 auto hint = advisor->hintof_tls_group(group);
-                if (hint && (tls_flag_support & hint->flags)) {
+                // RFC 7027 Brainpool identifiers are for TLS 1.2 and earlier;
+                // RFC 8734 defines separate identifiers for TLS 1.3.
+                bool version_eligible = true;
+                switch (group) {
+                    case tls_group_t::brainpoolP256r1:
+                    case tls_group_t::brainpoolP384r1:
+                    case tls_group_t::brainpoolP512r1:
+                        version_eligible = (tls1_3 != spec);
+                        break;
+                    case tls_group_t::brainpoolP256r1tls13:
+                    case tls_group_t::brainpoolP384r1tls13:
+                    case tls_group_t::brainpoolP512r1tls13:
+                        version_eligible = (tls1_3 == spec);
+                        break;
+                    default:
+                        break;
+                }
+                if (hint && version_eligible && (tls_flag_support & hint->flags) && tlsadvisor->test_tls_group(group)) {
                     bool cond = true;
-                    if (tlsadvisor->test_tls_group(group)) {
-                        if (tls_flag_pqc & hint->flags) {
+                    if (0 != (tls_flag_pqc & hint->flags)) {
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L
-                            cond = (tls1_3 == spec);
+                        cond = (tls1_3 == spec);
 #else
-                            cond = false;
+                        cond = false;
 #endif
-                        }
-                        if (cond) {
-                            if (tls_flag_secure & hint->flags) {
-                                _supported_groups.insert(_supported_groups.begin(), group);
-                            } else {
-                                _supported_groups.push_back(group);
-                            }
+                    }
+                    if (cond) {
+                        if (0 != (tls_flag_pqc & hint->flags)) {
+                            pqc_groups.push_back(group);
+                        } else {
+                            classical_groups.push_back(group);
                         }
                     }
                 }
             });
+            _supported_groups.splice(_supported_groups.end(), pqc_groups);
+            _supported_groups.splice(_supported_groups.end(), classical_groups);
         }
 
         {
-            // deselect GREASE
+            // Preserve the peer's key_share order; server preference is
+            // selected from the filtered supported_groups list.
             other.for_each_keyshare_groups([&](tls_group_t group, bool*) -> void {
                 auto hint = advisor->hintof_tls_group(group);
-                if (hint && (tls_flag_support & hint->flags)) {
-                    if (tls_flag_secure & hint->flags) {
-                        _keyshare_groups.insert(_keyshare_groups.begin(), group);
-                    } else {
-                        _keyshare_groups.push_back(group);
+                bool locally_enabled = false;
+                for (auto supported_group : _supported_groups) {
+                    if (supported_group == group) {
+                        locally_enabled = true;
+                        break;
                     }
+                }
+                if (hint && (tls_flag_support & hint->flags) && locally_enabled) {
+                    _keyshare_groups.push_back(group);
                     _keyshare_set.insert(group);
 #if defined DEBUG
                     if (istraceable(trace_category_t::trace_category_net)) {

@@ -246,7 +246,9 @@ int main(int argc, char** argv) {
             load_certificate("server-mldsa.crt", "server-mldsa.key", nullptr);
 
             testcase_tls12_aead();
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
             testcase_mlkem_encoding();
+#endif
 
             testcase_testvector_pcap();
 

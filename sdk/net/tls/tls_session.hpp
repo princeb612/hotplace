@@ -140,6 +140,7 @@ enum sessioninfo_conf_t : uint8 {
     session_ticket_timestamp = 6,               // RFC 8446 4.2.11. see obfuscated_ticket_age
     session_key_share_group = 7,                // key share group (tls_extension_key_share)
     session_hrr = 8,                            // HRR (tls_extension_key_share case pubkeylen == 0)
+    session_hrr_key_share_group_only = 27,      // Current ServerHello key_share uses the HRR selected_group-only wire shape
     session_record_size_limit = 9,              // RFC 8449: receive limit advertised by this endpoint
     session_tls13_key_usage_bytes = 10,         // RFC 9846 5.5: plaintext encrypted with the current directional traffic key
     session_early_data_limit = 11,              // RFC 8446 4.2.10: selected ticket's max_early_data_size
@@ -175,33 +176,35 @@ enum session_conf_t : uint16 {
     session_conf_enable_tls12_renegotiation = 0x1003,     // TLS 1.2 renegotiation
     session_conf_enable_extended_master_secret = 0x1004,  // extended master secret
     session_conf_enable_post_handshake_auth = 0x1005,     // TLS 1.3 client post-handshake authentication offer
+    session_conf_replay_pcap = 0x1006,                    // Parse captured handshakes without local ephemeral private keys
     // status
-    session_tls_version = 0x2001,                           // TLS version
-    session_encrypt_then_mac = 0x2002,                      // TLS 1.2 EtM
-    session_handshake_finished = 0x2003,                    // if finished HRR->0-RTT else HRR->1-RTT
-    session_extended_master_secret = 0x2004,                // PRF("extended master secret", transcript_hash)
-    session_client_post_handshake_auth = 0x2006,            // RFC 9846 4.7.2: ClientHello offer for post-handshake authentication
-    session_client_psk_identity_count = 0x2007,             // RFC 8446 4.2.11: identities offered in the latest ClientHello
-    session_client_psk_modes_present = 0x2008,              // RFC 8446 4.2.9: psk_key_exchange_modes extension was offered
-    session_client_psk_modes = 0x2009,                      // RFC 8446 4.2.9: bit mask of offered PSK key exchange modes
-    session_client_psk_hash = 0x200A,                       // RFC 8446 4.2.11: hash associated with the offered PSK binder
-    session_server_psk_selected_identity = 0x200B,          // RFC 8446 4.2.11: identity selected by the server
-    session_server_psk_ticket_cipher_suite = 0x200C,        // RFC 8446 4.6.1: cipher suite that established the selected ticket PSK
-    session_server_psk_key_exchange_mode = 0x200D,          // RFC 8446 4.2.9: selected psk_ke (0) or psk_dhe_ke (1) mode
-    session_client_session_ticket_offered = 0x200E,         // RFC 5077: SessionTicket extension was offered in ClientHello
-    session_client_session_ticket_offer_observed = 0x200F,  // RFC 5077: ClientHello offer state was observed
-    session_tls1_2_ticket_candidate = 0x2010,               // RFC 5077: locally validated ticket candidate
-    session_tls1_2_ticket_resumed = 0x2011,                 // RFC 5077: abbreviated handshake selected
-    session_tls1_2_ticket_cipher_suite = 0x2012,            // Cipher suite bound to the candidate ticket
-    session_tls1_2_ticket_identity_present = 0x2013,        // ClientHello carried a non-empty ticket identity
-    session_tls1_2_ticket_ems = 0x2014,                     // EMS state bound to the cached TLS 1.2 ticket
-    session_tls1_2_ticket_etm = 0x2015,                     // EtM state bound to the cached TLS 1.2 ticket
-    session_tls1_2_ticket_acknowledged = 0x2016,            // ServerHello acknowledged ticket issuance
-    session_client_session_ticket_offer_enabled = 0x2017,   // Client is prepared to receive TLS 1.2 tickets
-    session_tls12_secure_renegotiation_offered = 0x2018,    // RFC 5746: initial ClientHello signaled secure renegotiation
-    session_tls12_secure_renegotiation = 0x2019,            // RFC 5746: secure renegotiation was established
-    session_server_psk_is_resumption = 0x201A,              // TLS 1.3: selected server PSK came from a resumption ticket
-    session_client_cipher_suites_offer_observed = 0x201B,   // ClientHello cipher_suites vector was processed
+    session_tls_version = 0x2001,                               // TLS version
+    session_encrypt_then_mac = 0x2002,                          // TLS 1.2 EtM
+    session_handshake_finished = 0x2003,                        // if finished HRR->0-RTT else HRR->1-RTT
+    session_extended_master_secret = 0x2004,                    // PRF("extended master secret", transcript_hash)
+    session_client_post_handshake_auth = 0x2006,                // RFC 9846 4.7.2: ClientHello offer for post-handshake authentication
+    session_client_psk_identity_count = 0x2007,                 // RFC 8446 4.2.11: identities offered in the latest ClientHello
+    session_client_psk_modes_present = 0x2008,                  // RFC 8446 4.2.9: psk_key_exchange_modes extension was offered
+    session_client_psk_modes = 0x2009,                          // RFC 8446 4.2.9: bit mask of offered PSK key exchange modes
+    session_client_psk_hash = 0x200A,                           // RFC 8446 4.2.11: hash associated with the offered PSK binder
+    session_server_psk_selected_identity = 0x200B,              // RFC 8446 4.2.11: identity selected by the server
+    session_server_psk_ticket_cipher_suite = 0x200C,            // RFC 8446 4.6.1: cipher suite that established the selected ticket PSK
+    session_server_psk_key_exchange_mode = 0x200D,              // RFC 8446 4.2.9: selected psk_ke (0) or psk_dhe_ke (1) mode
+    session_client_session_ticket_offered = 0x200E,             // RFC 5077: SessionTicket extension was offered in ClientHello
+    session_client_session_ticket_offer_observed = 0x200F,      // RFC 5077: ClientHello offer state was observed
+    session_tls1_2_ticket_candidate = 0x2010,                   // RFC 5077: locally validated ticket candidate
+    session_tls1_2_ticket_resumed = 0x2011,                     // RFC 5077: abbreviated handshake selected
+    session_tls1_2_ticket_cipher_suite = 0x2012,                // Cipher suite bound to the candidate ticket
+    session_tls1_2_ticket_identity_present = 0x2013,            // ClientHello carried a non-empty ticket identity
+    session_tls1_2_ticket_ems = 0x2014,                         // EMS state bound to the cached TLS 1.2 ticket
+    session_tls1_2_ticket_etm = 0x2015,                         // EtM state bound to the cached TLS 1.2 ticket
+    session_tls1_2_ticket_acknowledged = 0x2016,                // ServerHello acknowledged ticket issuance
+    session_client_session_ticket_offer_enabled = 0x2017,       // Client is prepared to receive TLS 1.2 tickets
+    session_tls12_secure_renegotiation_offered = 0x2018,        // RFC 5746: initial ClientHello signaled secure renegotiation
+    session_tls12_secure_renegotiation = 0x2019,                // RFC 5746: secure renegotiation was established
+    session_server_psk_is_resumption = 0x201A,                  // TLS 1.3: selected server PSK came from a resumption ticket
+    session_client_cipher_suites_offer_observed = 0x201B,       // ClientHello cipher_suites vector was processed
+    session_tls13_main_handshake_certificate_request = 0x201C,  // TLS 1.3 main-handshake CertificateRequest was exchanged
     // debug
     session_debug_deprecated_ciphersuite = 0x3001,        // to test unsupported cipher suite
     session_debug_unsupported_signature_scheme = 0x3002,  // exact SignatureScheme value to test unsupported scheme handling
@@ -252,6 +255,10 @@ class HOTPLACE_NET_API tls_session {
     return_t generate_ticket_nonce(binary_t& nonce);
     void store_resumption_ticket(const tls_resumption_ticket& ticket);
     std::vector<tls_resumption_ticket> get_resumption_tickets() const;
+    /** Stage a TLS 1.3 ticket received before the local Client Finished. */
+    void stage_tls13_resumption_ticket(const tls_resumption_ticket& ticket);
+    std::vector<tls_resumption_ticket> get_pending_tls13_resumption_tickets() const;
+    void discard_all_pending_tls13_resumption_tickets();
     bool find_resumption_ticket(const binary_t& identity, tls_resumption_ticket& ticket);
     void remove_resumption_ticket(const binary_t& identity);
     /** Configure the shared store used for server-side TLS 1.3 ticket lookup. */
@@ -492,6 +499,7 @@ class HOTPLACE_NET_API tls_session {
     std::shared_ptr<tls_resumption_ticket_store> _tls13_ticket_store;
     std::shared_ptr<tls1_2_resumption_ticket_store> _tls12_ticket_store;
     std::vector<tls1_2_resumption_ticket> _pending_tls1_2_resumption_tickets;
+    std::vector<tls_resumption_ticket> _pending_tls13_resumption_tickets;
     std::vector<tls_resumption_ticket> _offered_resumption_tickets;
     tls_resumption_ticket _early_data_ticket;
     uint64 _early_data_discard_limit = 1024 * 1024;

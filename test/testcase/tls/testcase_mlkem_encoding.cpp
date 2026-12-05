@@ -12,10 +12,10 @@
 
 #include "sample.hpp"
 
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
 void test_mlkem_encoding() {
     // TLS 1.3 key_share raw encoding
     _test_case.begin("TLS 1.3 keyshare MLKEM encoding");
-#if OPENSSL_VERSION_NUMBER >= 0x30500000L
     struct testvector {
         const char* desc;
         const char* name;
@@ -93,21 +93,18 @@ void test_mlkem_encoding() {
         binary_t bin_pub = base16_decode(item->keydata);
         binary_t encode_pub;
 
-        EVP_PKEY* pkey = nullptr;
-        ret = keychain.pkey_decode_raw(nullptr, name, &pkey, bin_pub, key_encoding_pub_raw);
+        EVP_PKEY* decoded = nullptr;
+        ret = keychain.pkey_decode_raw(nullptr, name, &decoded, bin_pub, key_encoding_pub_raw);
+        EVP_PKEY_ptr pkey(decoded);
         _test_case.test(ret, __FUNCTION__, "decode %s", name);
 
-        ret = keychain.pkey_encode_raw(nullptr, pkey, encode_pub, key_encoding_pub_raw);
+        ret = keychain.pkey_encode_raw(nullptr, pkey.get(), encode_pub, key_encoding_pub_raw);
         _test_case.test(ret, __FUNCTION__, "encode %s", name);
         _test_case.assert(bin_pub == encode_pub, __FUNCTION__, "confirm %s", name);
 
-        _logger->writeln([&](basic_stream& dbs) -> void { dump_key(pkey, &dbs); });
-
-        EVP_PKEY_free(pkey);
+        _logger->writeln([&](basic_stream& dbs) -> void { dump_key(pkey.get(), &dbs); });
     }
-#else
-    _test_case.test(errorcode_t::not_supported, __FUNCTION__, "openssl 3.5 required");
-#endif
 }
 
 void testcase_mlkem_encoding() { test_mlkem_encoding(); }
+#endif

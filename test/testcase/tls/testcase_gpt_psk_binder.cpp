@@ -11,6 +11,23 @@
 
 #include "testcase_gpt_common.hpp"
 
+static bool test_replace_wire_field(binary_t& wire, size_t offset, size_t width, uint32 value) {
+    if ((offset > wire.size()) || (width > wire.size() - offset) || ((2 != width) && (3 != width))) {
+        return false;
+    }
+
+    binary_stream rewritten;
+    rewritten.set_endian(true).append(wire.data(), offset);
+    if (2 == width) {
+        rewritten.append(static_cast<uint16>(value));
+    } else {
+        rewritten.append24(value);
+    }
+    rewritten.append(wire.data() + offset + width, wire.size() - offset - width);
+    wire = rewritten.get();
+    return true;
+}
+
 static void test_tls13_psk_binder_rfc8448_vector() {
     // Scenario under test: TLS 1.3 PSK binder SHA-256 and SHA-384 known-answer vectors.
     // Action: derive the RFC 8448 empty transcript hash.
@@ -323,9 +340,9 @@ static void test_tls13_psk_binder_rejects_malformed_offers(const char* function_
         _test_case.assert(modes_size > 0, function_name, "locate psk_key_exchange_modes in the valid ClientHello");
         if (modes_size > 0) {
             missing_modes_wire.erase(missing_modes_wire.begin() + modes_offset, missing_modes_wire.begin() + modes_offset + modes_size);
-            test_write_u16(missing_modes_wire, extension_block - 2, static_cast<uint16>(test_read_u16(wire, extension_block - 2) - modes_size));
-            test_write_u24(missing_modes_wire, 6, test_read_u24(wire, 6) - static_cast<uint32>(modes_size));
-            test_write_u16(missing_modes_wire, 3, static_cast<uint16>(test_read_u16(wire, 3) - modes_size));
+            test_replace_wire_field(missing_modes_wire, extension_block - 2, sizeof(uint16), static_cast<uint16>(test_read_u16(wire, extension_block - 2) - modes_size));
+            test_replace_wire_field(missing_modes_wire, 6, 3, test_read_u24(wire, 6) - static_cast<uint32>(modes_size));
+            test_replace_wire_field(missing_modes_wire, 3, sizeof(uint16), static_cast<uint16>(test_read_u16(wire, 3) - modes_size));
 
             tls_session missing_modes_server;
             configure_tls13_psk_binder_resumption(missing_modes_server, context);
@@ -368,31 +385,33 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
     // corresponding second binder must be selected and validated.
     if ((psk_size > 0) && (psk_offset + psk_size == wire.size())) {
         const binary_t unknown_ticket = {0x91, 0x92, 0x93};
-        binary_t identities;
-        test_append_u16(identities, t_narrow_cast(unknown_ticket.size()));
-        identities.insert(identities.end(), unknown_ticket.begin(), unknown_ticket.end());
-        test_append_u32(identities, 0);
-        test_append_u16(identities, t_narrow_cast(ticket.size()));
-        identities.insert(identities.end(), ticket.begin(), ticket.end());
-        test_append_u32(identities, ticket_age_add + 25);
+        binary_stream identities;
+        identities.set_endian(true)
+            .append(static_cast<uint16>(unknown_ticket.size()))
+            .append(unknown_ticket)
+            .append(uint32(0))
+            .append(static_cast<uint16>(ticket.size()))
+            .append(ticket)
+            .append(ticket_age_add + 25);
 
-        binary_t psk_body;
-        test_append_u16(psk_body, t_narrow_cast(identities.size()));
-        psk_body.insert(psk_body.end(), identities.begin(), identities.end());
-        test_append_u16(psk_body, 66);  // two SHA-256 binder entries
-        psk_body.push_back(32);
-        psk_body.insert(psk_body.end(), 32, 0);
-        psk_body.push_back(32);
-        psk_body.insert(psk_body.end(), 32, 0);
+        binary_stream psk_body;
+        psk_body.set_endian(true)
+            .append(static_cast<uint16>(identities.size()))
+            .append(identities.get())
+            .append(uint16(66))  // two SHA-256 binder entries
+            .append(uint8(32))
+            .append(binary_t(32, 0))
+            .append(uint8(32))
+            .append(binary_t(32, 0));
 
-        binary_t multi_identity_wire(wire.begin(), wire.begin() + psk_offset);
-        multi_identity_wire.insert(multi_identity_wire.end(), {0x00, 0x29, static_cast<byte_t>(psk_body.size() >> 8), static_cast<byte_t>(psk_body.size())});
-        multi_identity_wire.insert(multi_identity_wire.end(), psk_body.begin(), psk_body.end());
+        binary_t multi_identity_prefix(wire.begin(), wire.begin() + psk_offset);
+        binary_stream multi_identity_builder(multi_identity_prefix);
+        multi_identity_builder.set_endian(true).append(uint16(0x0029)).append(static_cast<uint16>(psk_body.size())).append(psk_body.get());
+        binary_t multi_identity_wire = multi_identity_builder.get();
         const size_t delta = multi_identity_wire.size() - wire.size();
-        test_write_u16(multi_identity_wire, psk_offset + 2, t_narrow_cast(psk_body.size()));
-        test_write_u16(multi_identity_wire, extension_block - 2, static_cast<uint16>(test_read_u16(wire, extension_block - 2) + delta));
-        test_write_u24(multi_identity_wire, 6, test_read_u24(wire, 6) + static_cast<uint32>(delta));
-        test_write_u16(multi_identity_wire, 3, static_cast<uint16>(test_read_u16(wire, 3) + delta));
+        test_replace_wire_field(multi_identity_wire, extension_block - 2, sizeof(uint16), static_cast<uint16>(test_read_u16(wire, extension_block - 2) + delta));
+        test_replace_wire_field(multi_identity_wire, 6, 3, test_read_u24(wire, 6) + static_cast<uint32>(delta));
+        test_replace_wire_field(multi_identity_wire, 3, sizeof(uint16), static_cast<uint16>(test_read_u16(wire, 3) + delta));
 
         const size_t binders_length_offset = psk_offset + 4 + 2 + identities.size();
         tls_session binder_session;
@@ -508,8 +527,21 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
                     // Ticket lifetime is determined by the server's issuance timestamp, not this age.
                     binary_t duplicate_identity_wire = multi_identity_wire;
                     std::copy(ticket.begin(), ticket.end(), duplicate_identity_wire.begin() + psk_offset + 8);
-                    test_write_u32(duplicate_identity_wire, psk_offset + 11, ticket_age_add + ticket_lifetime * 1000 + 1000);
-                    test_write_u32(duplicate_identity_wire, psk_offset + 20, ticket_age_add + 25);
+                    binary_stream duplicate_identity_stream(duplicate_identity_wire);
+                    duplicate_identity_stream.set_endian(true);
+                    const size_t first_age_offset = psk_offset + 11;
+                    if ((first_age_offset <= duplicate_identity_stream.size()) && (duplicate_identity_stream.size() - first_age_offset >= sizeof(uint32))) {
+                        duplicate_identity_stream.insert(ticket_age_add + ticket_lifetime * 1000 + 1000, first_age_offset);
+                        duplicate_identity_stream.get().erase(duplicate_identity_stream.get().begin() + first_age_offset + sizeof(uint32),
+                                                              duplicate_identity_stream.get().begin() + first_age_offset + 2 * sizeof(uint32));
+                    }
+                    const size_t second_age_offset = psk_offset + 20;
+                    if ((second_age_offset <= duplicate_identity_stream.size()) && (duplicate_identity_stream.size() - second_age_offset >= sizeof(uint32))) {
+                        duplicate_identity_stream.insert(ticket_age_add + 25, second_age_offset);
+                        duplicate_identity_stream.get().erase(duplicate_identity_stream.get().begin() + second_age_offset + sizeof(uint32),
+                                                              duplicate_identity_stream.get().begin() + second_age_offset + 2 * sizeof(uint32));
+                    }
+                    duplicate_identity_wire = std::move(duplicate_identity_stream.get());
 
                     tls_session duplicate_binder_session;
                     configure_tls13_psk_binder_resumption(duplicate_binder_session, context);
@@ -547,7 +579,16 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
                     const size_t first_binder_offset = binders_length_offset + 3;
                     const size_t second_duplicate_binder_offset = first_binder_offset + 33;
                     binary_t first_usable_duplicate_wire = duplicate_identity_wire;
-                    test_write_u32(first_usable_duplicate_wire, psk_offset + 11, ticket_age_add + 25);
+                    binary_stream first_usable_duplicate_stream(first_usable_duplicate_wire);
+                    first_usable_duplicate_stream.set_endian(true);
+                    const size_t first_usable_age_offset = psk_offset + 11;
+                    if ((first_usable_age_offset <= first_usable_duplicate_stream.size()) &&
+                        (first_usable_duplicate_stream.size() - first_usable_age_offset >= sizeof(uint32))) {
+                        first_usable_duplicate_stream.insert(ticket_age_add + 25, first_usable_age_offset);
+                        first_usable_duplicate_stream.get().erase(first_usable_duplicate_stream.get().begin() + first_usable_age_offset + sizeof(uint32),
+                                                                  first_usable_duplicate_stream.get().begin() + first_usable_age_offset + 2 * sizeof(uint32));
+                    }
+                    first_usable_duplicate_wire = std::move(first_usable_duplicate_stream.get());
 
                     tls_session first_usable_duplicate_binder_session;
                     configure_tls13_psk_binder_resumption(first_usable_duplicate_binder_session, context);
@@ -579,7 +620,7 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
                     // The parser must validate the complete identities vector,
                     // even when an earlier identity is already eligible.
                     binary_t malformed_later_identity = multi_identity_wire;
-                    test_write_u16(malformed_later_identity, psk_offset + 15, 0xffff);
+                    test_replace_wire_field(malformed_later_identity, psk_offset + 15, sizeof(uint16), 0xffff);
                     tls_session malformed_later_identity_server;
                     configure_tls13_psk_binder_resumption(malformed_later_identity_server, context);
                     tls_records malformed_later_identity_records;
@@ -589,7 +630,7 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
                     // A later identity with an incomplete obfuscated_ticket_age
                     // must not be accepted by borrowing bytes from the binder vector.
                     binary_t truncated_later_ticket_age = multi_identity_wire;
-                    test_write_u16(truncated_later_ticket_age, psk_offset + 4, 17);
+                    test_replace_wire_field(truncated_later_ticket_age, psk_offset + 4, sizeof(uint16), 17);
                     tls_session truncated_later_ticket_age_server;
                     configure_tls13_psk_binder_resumption(truncated_later_ticket_age_server, context);
                     tls_records truncated_later_ticket_age_records;
@@ -608,7 +649,7 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
 
                     // Two identities cannot be paired with only one binder.
                     binary_t mismatched_binder_count = multi_identity_wire;
-                    test_write_u16(mismatched_binder_count, binders_length_offset, 33);
+                    test_replace_wire_field(mismatched_binder_count, binders_length_offset, sizeof(uint16), 33);
                     tls_session mismatched_binder_count_server;
                     configure_tls13_psk_binder_resumption(mismatched_binder_count_server, context);
                     tls_records mismatched_binder_count_records;

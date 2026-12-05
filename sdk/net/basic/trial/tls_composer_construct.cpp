@@ -124,15 +124,47 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
                          // Clients and servers SHOULD support the NIST P-256 (secp256r1) [RFC8422] and X25519 (x25519) [RFC7748] curves.
                          // Keep the local offer in the protection context as well: the client
                          // validates the server's selected key-share group against this list.
-                         advisor->for_each_tls_group([&](const hint_group_t* hint) -> void {
-                             auto group = hint->group;
-                             if (tlsadvisor->test_tls_group(group)) {
-                                 if (tls_flag_support & hint->flags) {
-                                     (*ext).add(group);
-                                     protection_context.add_supported_group(group);
-                                 }
+                         std::set<tls_group_t> offered_groups;
+                         auto add_group = [&](tls_group_t group) -> void {
+                             auto hint = advisor->hintof_tls_group(group);
+                             bool is_pqc_group = (nullptr != hint) && (0 != (tls_flag_pqc & hint->flags));
+                             // RFC 8734's brainpoolP*r1tls13 groups are TLS 1.3-only.
+                             bool version_eligible = true;
+                             switch (group) {
+                                 case tls_group_t::brainpoolP256r1:
+                                 case tls_group_t::brainpoolP384r1:
+                                 case tls_group_t::brainpoolP512r1:
+                                     // RFC 7027 Brainpool identifiers are for TLS 1.2 and earlier.
+                                     version_eligible = (tls1_3 != minspec);
+                                     break;
+                                 case tls_group_t::brainpoolP256r1tls13:
+                                 case tls_group_t::brainpoolP384r1tls13:
+                                 case tls_group_t::brainpoolP512r1tls13:
+                                     // RFC 8734 defines separate Brainpool identifiers for TLS 1.3.
+                                     version_eligible = (tls1_3 == maxspec);
+                                     break;
+                                 default:
+                                     break;
                              }
-                         });
+                             if (hint && version_eligible && tlsadvisor->test_tls_group(group) && (tls_flag_support & hint->flags) &&
+                                 (false == is_pqc_group || tls1_3 == maxspec) && offered_groups.insert(group).second) {
+                                 (*ext).add(group);
+                                 protection_context.add_supported_group(group);
+                             }
+                         };
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+                         // Keep the supported_groups order aligned with the ClientHello key_share preference.
+                         const tls_group_t preferred_pqc_groups[] = {tls_group_t::x25519mlkem768, tls_group_t::secp256r1mlkem768, tls_group_t::secp384r1mlkem1024,
+                                                                     tls_group_t::mlkem768,       tls_group_t::mlkem512,          tls_group_t::mlkem1024};
+                         for (const auto group : preferred_pqc_groups) {
+                             add_group(group);
+                         }
+#endif
+                         advisor->for_each_tls_group([&](const hint_group_t* hint) -> void { add_group(hint->group); });
+                         if (0 == ext->numberof_groups()) {
+                             // Do not serialize an invalid empty NamedGroupList when no locally enabled group applies to this version.
+                             return errorcode_t::handshake_failure;
+                         }
                          return errorcode_t::success;
                      })
                 .add(tls_extension_type_t::signature_algorithms, dir, hs, [&](tls_extension* extension) -> return_t {
@@ -175,38 +207,62 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
 
                             advisor->for_each_tls_group([&](const hint_group_t* hint) -> void {
                                 auto group = hint->group;
-                                if (tlsadvisor->test_tls_group(group)) {
-                                    if (tls_flag_support & hint->flags) {
-                                        auto pib = groups_set.insert(group);
-                                        if (false == pib.second) {
-                                            groups_list.push_back(group);
-                                        }
+                                bool tls13_eligible = true;
+                                switch (group) {
+                                    case tls_group_t::brainpoolP256r1:
+                                    case tls_group_t::brainpoolP384r1:
+                                    case tls_group_t::brainpoolP512r1:
+                                        // RFC 7027 identifiers are not used for TLS 1.3 key shares.
+                                        tls13_eligible = false;
+                                        break;
+                                    default:
+                                        break;
+                                }
+                                if (tls13_eligible && tlsadvisor->test_tls_group(group) && (tls_flag_support & hint->flags)) {
+                                    auto pib = groups_set.insert(group);
+                                    if (pib.second) {
+                                        groups_list.push_back(group);
                                     }
                                 }
                             });
 
-                            if (groups_set.empty()) {
-                                session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
-                                session->reset_session_status();
-                            } else {
-                                auto lambda = [&keyshare, &groups_set, &groups_keyshare](std::list<tls_group_t> members) -> void {
+                            // RFC 8446 4.2.8 permits an empty client_shares vector.
+                            // This preserves TLS 1.2 fallback when only legacy groups are enabled locally.
+                            if (false == groups_set.empty()) {
+                                auto lambda = [&keyshare, &groups_set, &groups_keyshare](std::list<tls_group_t> members) -> return_t {
                                     for (const auto& group : members) {
                                         if (groups_set.count(group)) {
-                                            keyshare->add(group);
+                                            return_t ret = keyshare->add(group);
+                                            if (errorcode_t::success != ret) {
+                                                return ret;
+                                            }
                                             groups_keyshare.insert(group);
                                             break;
                                         }
                                     }
+                                    return errorcode_t::success;
                                 };
 
-                                // try to add
-                                lambda({tls_group_t::x25519mlkem768, tls_group_t::secp256r1mlkem768, tls_group_t::secp384r1mlkem1024, tls_group_t::mlkem768,
-                                        tls_group_t::mlkem512, tls_group_t::mlkem1024});
-                                lambda({tls_group_t::secp256r1, tls_group_t::secp384r1, tls_group_t::secp521r1, tls_group_t::x25519, tls_group_t::x448});
+                                // Try the preferred PQC/hybrid share first, then a classical share.
+                                return_t ret = errorcode_t::success;
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+                                ret = lambda({tls_group_t::x25519mlkem768, tls_group_t::secp256r1mlkem768, tls_group_t::secp384r1mlkem1024, tls_group_t::mlkem768,
+                                              tls_group_t::mlkem512, tls_group_t::mlkem1024});
+                                if (errorcode_t::success != ret) {
+                                    return ret;
+                                }
+#endif
+                                ret = lambda({tls_group_t::secp256r1, tls_group_t::secp384r1, tls_group_t::secp521r1, tls_group_t::x25519, tls_group_t::x448});
+                                if (errorcode_t::success != ret) {
+                                    return ret;
+                                }
 
                                 // if not added
                                 if (groups_keyshare.empty()) {
-                                    lambda(groups_list);
+                                    ret = lambda(groups_list);
+                                    if (errorcode_t::success != ret) {
+                                        return ret;
+                                    }
                                 }
                             }
                         }
@@ -231,7 +287,12 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
                 .add(tls_extension_type_t::renegotiation_info, dir, hs, nullptr)
                 .add(tls_extension_type_t::extended_master_secret, dir, hs, nullptr);
 
-            if (hook) {
+            // Extension add() records callback failures in the collection's sticky return code.
+            // Propagate that failure before invoking the caller hook or accepting this ClientHello.
+            if (errorcode_t::success == ret) {
+                ret = hs->get_extensions().get_returncode();
+            }
+            if ((errorcode_t::success == ret) && hook) {
                 ret = hook(hs, from_client);
             }
             if ((errorcode_t::success == ret) && (tls1_3 == maxspec) && (false == session->get_resumption_tickets().empty()) &&
@@ -245,6 +306,9 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
 
             return ret;
         });
+        if ((nullptr == *handshake) && (errorcode_t::success == ret)) {
+            ret = builder.get_returncode();
+        }
     }
     __finally2 {}
     return ret;
@@ -327,7 +391,7 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                     bool after_hrr = (session_status_hello_retry_request & session->get_session_status()) != 0;
                     bool psk_selection_pending =
                         (tls_flow_t::zero_rtt == protection.get_flow()) || ((tls_flow_t::hello_retry_request == protection.get_flow()) && after_hrr);
-                    t_narrow_cast_t<uint16> selected_identity(keyvalue.get(session_server_psk_selected_identity));
+                    uint16 selected_identity = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_selected_identity));
                     uint16 identity_count = t_narrow_cast(keyvalue.get(session_client_psk_identity_count));
                     bool psk_ke_selected = false;
                     if (psk_selection_pending && (0xffff != selected_identity)) {
@@ -346,7 +410,7 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                             decline_psk();
                         }
 
-                        t_narrow_cast_t<uint16> current_selected_identity(keyvalue.get(session_server_psk_selected_identity));
+                        uint16 current_selected_identity = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_selected_identity));
                         if (0xffff != current_selected_identity) {
                             uint8 offered_modes = t_narrow_cast(keyvalue.get(session_client_psk_modes));
                             bool offered_psk_ke = (0 != (offered_modes & (1u << 0)));
@@ -364,7 +428,7 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                                 decline_psk();
                             }
 
-                            current_selected_identity = t_narrow_cast_t<uint16>(keyvalue.get(session_server_psk_selected_identity));
+                            current_selected_identity = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_selected_identity));
                             if (0xffff != current_selected_identity) {
                                 hs->get_extensions().add(tls_extension_type_t::pre_shared_key, dir, hs, [selected_identity](tls_extension* extension) -> return_t {
                                     static_cast<tls_extension_server_psk*>(extension)->set_selected_identity(selected_identity);
@@ -380,12 +444,18 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                         hs->get_extensions().add(tls_extension_type_t::key_share, dir, hs, [&](tls_extension* extension) -> return_t {
                             auto keyshare = (tls_extension_server_key_share*)extension;
                             keyshare->clear();
-                            ret = keyshare->add_keyshare();
-                            return ret;
+                            auto keyshare_ret = keyshare->add_keyshare();
+                            if (errorcode_t::not_supported == keyshare_ret) {
+                                // A full TLS 1.3 handshake cannot continue without a mutually
+                                // supported key-exchange group. Report a protocol failure,
+                                // not an unsupported local capability.
+                                session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+                                session->reset_session_status();
+                                return errorcode_t::handshake_failure;
+                            }
+                            return keyshare_ret;
                         });
-                        // tls_extensions::add() owns and discards a failed extension
-                        // callback, but does not return that callback's status.
-                        // Propagate it from the composer builder explicitly.
+                        ret = hs->get_extensions().get_returncode();
                         if (errorcode_t::success != ret) {
                             return ret;
                         }
@@ -427,11 +497,14 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
 
                 return ret;
             });
+            if ((nullptr == *handshake) && (errorcode_t::success == ret)) {
+                ret = builder.get_returncode();
+            }
         } else {
             // No usable cipher suite remains. The handshake will fail, but
             // do not leave a verified ticket's PSK/early-data state attached
             // to a session that may be inspected or reused by its owner.
-            t_narrow_cast_t<uint16> selected_identity(session->get_keyvalue().get(session_server_psk_selected_identity));
+            uint16 selected_identity = t_narrow_cast<uint16>(session->get_keyvalue().get(session_server_psk_selected_identity));
             if (0xffff != selected_identity) {
                 decline_psk();
             }

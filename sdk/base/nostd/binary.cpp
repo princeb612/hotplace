@@ -89,6 +89,10 @@ return_t binary_append(binary_t& target, const byte_t* buf, size_t from, size_t 
     return ret;
 }
 
+return_t binary_append24(binary_t& target, uint32 value, uint32 (*func)(uint32)) { return binary_append_n(target, 3, value, func); }
+
+return_t binary_append48(binary_t& target, uint64 value, uint64 (*func)(uint64)) { return binary_append_n(target, 6, value, func); }
+
 return_t binary_load(binary_t& target, size_t bnlen, const byte_t* data, size_t len) {
     return_t ret = errorcode_t::success;
     if (nullptr == data) {

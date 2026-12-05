@@ -29,8 +29,9 @@ static void test_tls13_psk_binder_hrr_transcript() {
     binary_t synthetic_message_hash;
     synthetic_message_hash << uint8(tls_handshake_type_t::message_hash) << uint24_t(32) << client_hello1_hash;
     const binary_t hello_retry_request = {0x02, 0x00, 0x00, 0x04, 0x03, 0x03, 0xaa, 0xbb};
-    binary_t transcript_prefix = synthetic_message_hash;
-    transcript_prefix.insert(transcript_prefix.end(), hello_retry_request.begin(), hello_retry_request.end());
+    binary_stream transcript_prefix_builder(synthetic_message_hash);
+    transcript_prefix_builder.append(hello_retry_request);
+    binary_t transcript_prefix = transcript_prefix_builder.get();
 
     return_t ret = protection.reset_transcript_hash(&session);
     _test_case.test(ret, __FUNCTION__, "reset the transcript before the HRR prefix");
@@ -52,8 +53,9 @@ static void test_tls13_psk_binder_hrr_transcript() {
     ret = protection.calc_context_hash(&session, suite->mac, truncated_client_hello2.data(), truncated_client_hello2.size(), actual_binder_hash);
     _test_case.test(ret, __FUNCTION__, "calculate ClientHello2 binder hash using the existing HRR transcript");
 
-    binary_t expected_transcript = transcript_prefix;
-    expected_transcript.insert(expected_transcript.end(), truncated_client_hello2.begin(), truncated_client_hello2.end());
+    binary_stream expected_transcript_builder(transcript_prefix);
+    expected_transcript_builder.append(truncated_client_hello2);
+    binary_t expected_transcript = expected_transcript_builder.get();
     binary_t expected_binder_hash;
     ret = digest.digest("sha256", expected_transcript, expected_binder_hash);
     _test_case.test(ret, __FUNCTION__, "calculate the expected message_hash, HRR, and truncated ClientHello2 digest");

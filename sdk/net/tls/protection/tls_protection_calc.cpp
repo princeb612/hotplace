@@ -573,7 +573,8 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                         const EVP_PKEY* pkey_priv = nullptr;
                         const EVP_PKEY* pkey_pub = nullptr;
 
-                        auto group = get_protection_context().get0_keyshare_group();
+                        uint16 selected_group = t_narrow_cast(session->get_session_info(from_server).get_keyvalue().get(session_key_share_group));
+                        auto group = (0 != selected_group) ? static_cast<tls_group_t>(selected_group) : get_protection_context().get0_keyshare_group();
                         auto hint_group = advisor->hintof_tls_group(group);
                         if (hint_group) {
                             if (tls_flag_pqc & hint_group->flags) {

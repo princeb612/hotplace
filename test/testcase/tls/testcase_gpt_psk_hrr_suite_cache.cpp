@@ -355,9 +355,12 @@ void test_tls13_hrr_filters_mixed_ticket_cache_by_selected_hash() {
         // the ClientHello2 binder with each retained ticket's hash.
         const binary_t mixed_client_hello1_hash(48, 0x66);
         const binary_t mixed_hello_retry_request = {0x02, 0x00, 0x00, 0x04, 0x03, 0x03, 0xaa, 0xbb};
-        binary_t mixed_transcript_prefix;
-        mixed_transcript_prefix << uint8(tls_handshake_type_t::message_hash) << uint24_t(mixed_client_hello1_hash.size()) << mixed_client_hello1_hash;
-        mixed_transcript_prefix.insert(mixed_transcript_prefix.end(), mixed_hello_retry_request.begin(), mixed_hello_retry_request.end());
+        binary_stream mixed_transcript_stream;
+        mixed_transcript_stream.append(static_cast<uint8>(tls_handshake_type_t::message_hash))
+            .append24(static_cast<uint32>(mixed_client_hello1_hash.size()))
+            .append(mixed_client_hello1_hash)
+            .append(mixed_hello_retry_request);
+        binary_t mixed_transcript_prefix = mixed_transcript_stream.get();
         ret = mixed_protection.reset_transcript_hash(&mixed_client);
         _test_case.test(ret, __FUNCTION__, "reset the mixed-cache transcript for HRR");
         ret = mixed_protection.update_transcript_hash(&mixed_client, mixed_transcript_prefix.data(), mixed_transcript_prefix.size());

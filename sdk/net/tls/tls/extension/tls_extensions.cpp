@@ -23,13 +23,17 @@
 namespace hotplace {
 namespace net {
 
-tls_extensions::tls_extensions() {}
+tls_extensions::tls_extensions() : _extensions(true) {}
 
 return_t tls_extensions::read(tls_handshake* handshake, tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos) {
     return_t ret = errorcode_t::success;
     __try2 {
         if (nullptr == handshake || nullptr == stream) {
             ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        ret = get_returncode();
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 
@@ -88,7 +92,10 @@ return_t tls_extensions::read(tls_handshake* handshake, tls_direction_t dir, con
                 }
                 ret = extension->read(dir, stream, size, pos);
                 if (errorcode_t::success == ret) {
-                    add(extension);
+                    ret = add(extension);
+                    if (errorcode_t::success != ret) {
+                        break;
+                    }
                 } else {
 #if defined DEBUG
                     if (istraceable(trace_category_t::trace_category_net)) {
@@ -117,7 +124,10 @@ return_t tls_extensions::read(tls_handshake* handshake, tls_direction_t dir, con
 }
 
 return_t tls_extensions::write(tls_direction_t dir, binary_t& bin) {
-    return_t ret = errorcode_t::success;
+    return_t ret = get_returncode();
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
 
     // RFC 8446 4.2.11
     // The "pre_shared_key" extension MUST be the last extension in the
@@ -249,6 +259,9 @@ return_t tls_extensions::add(tls_extension* extension, bool upref) { return _ext
 
 tls_extensions& tls_extensions::add(tls_extension_type_t type, tls_direction_t dir, tls_handshake* handshake, std::function<return_t(tls_extension*)> func, bool upref) {
     __try2 {
+        if (errorcode_t::success != get_returncode()) {
+            __leave2;
+        }
         tls_extension_builder builder;
         auto extension = builder.set(type).set(dir).set(handshake).build();
         if (extension) {
@@ -262,11 +275,15 @@ tls_extensions& tls_extensions::add(tls_extension_type_t type, tls_direction_t d
                                           [&](basic_stream& dbs) -> void { dbs.println("check %s", tlsadvisor->nameof_tls_extension(type).c_str()); });
                     }
 #endif
+                    _extensions.set_returncode(test);
                     extension->release();
                     __leave2;
                 }
             }
             _extensions.add(extension, upref);
+            if (upref) {
+                extension->release();
+            }
         }
     }
     __finally2 {}
@@ -279,10 +296,19 @@ tls_extensions& tls_extensions::operator<<(tls_extension* extension) {
 }
 
 tls_extensions& tls_extensions::operator<<(tls_extensions* extensions) {
+    if (errorcode_t::success != get_returncode()) {
+        return *this;
+    }
     if (extensions) {
-        auto lambda = [this, &extensions](tls_extension* ext) -> return_t { return add(ext, true); };
-
-        extensions->for_each(lambda);
+        if (errorcode_t::success != extensions->get_returncode()) {
+            _extensions.set_returncode(extensions->get_returncode());
+            return *this;
+        }
+        auto lambda = [this](tls_extension* ext) -> return_t { return add(ext, true); };
+        auto ret = extensions->for_each(lambda);
+        if (errorcode_t::success != ret) {
+            _extensions.set_returncode(ret);
+        }
     }
     return *this;
 }
@@ -302,6 +328,8 @@ bool tls_extensions::empty() const { return _extensions.empty(); }
 size_t tls_extensions::size() const { return _extensions.size(); }
 
 void tls_extensions::clear() { _extensions.clear(); }
+
+return_t tls_extensions::get_returncode() const { return _extensions.get_returncode(); }
 
 }  // namespace net
 }  // namespace hotplace

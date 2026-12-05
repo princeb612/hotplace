@@ -143,6 +143,8 @@ class HOTPLACE_NET_API tls_record_builder {
     bool is_construct() const;
     /** Return the explicit protection override used during record selection. */
     bool is_protected() const;
+    return_t get_returncode() const;
+    tls_record_builder& clear_returncode();
 
    private:
     tls_session* _session;
@@ -150,6 +152,7 @@ class HOTPLACE_NET_API tls_record_builder {
     tls_direction_t _dir;
     bool _construct;
     bool _protected;
+    return_t _returncode;
 };
 
 }  // namespace net

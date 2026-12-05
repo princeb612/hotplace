@@ -45,7 +45,21 @@ return_t tls_handshake_new_session_ticket::do_preprocess(tls_direction_t dir, tl
             __leave2;
         }
         auto session = get_session();
-        if (session->get_tls_protection().is_kindof_tls1_2() && (0 != (session->get_session_status() & session_status_server_finished))) {
+        auto& protection = session->get_tls_protection();
+        uint32 status = session->get_session_status();
+        bool tls12_ticket_after_server_finished = protection.is_kindof_tls1_2() && (0 != (status & session_status_server_finished));
+        bool tls13_ticket_before_server_finished =
+            protection.is_kindof_tls1_3() && (tls_io_operation_t::read == opdir) && (from_server == dir) && (0 == (status & session_status_server_finished));
+        bool tls13_ticket_before_client_finished_after_certificate_request =
+            protection.is_kindof_tls1_3() && (tls_io_operation_t::read == opdir) && (from_server == dir) &&
+            (0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request)) && (0 == (status & session_status_client_finished));
+        // The early-ticket exception is implemented only for TLS over TCP.
+        // QUIC requires handshake completion before NewSessionTicket and
+        // removes EndOfEarlyData from the handshake transcript (RFC 9001).
+        bool tls13_ticket_before_client_finished_on_other_transport = protection.is_kindof_tls1_3() && (tls_io_operation_t::read == opdir) && (from_server == dir) &&
+                                                                      (session_type_t::tls != session->get_type()) && (0 == (status & session_status_client_finished));
+        if (tls12_ticket_after_server_finished || tls13_ticket_before_server_finished || tls13_ticket_before_client_finished_after_certificate_request ||
+            tls13_ticket_before_client_finished_on_other_transport) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
             session->reset_session_status();
             ret = errorcode_t::handshake_failure;
@@ -64,7 +78,15 @@ return_t tls_handshake_new_session_ticket::do_postprocess(tls_direction_t dir, t
         auto& protection = session->get_tls_protection();
         auto& secrets = protection.get_secrets();
 
-        protection.update_transcript_hash(session, stream + hspos, get_size());
+        // TLS 1.3 NewSessionTicket is post-handshake and is not part of the
+        // main-handshake transcript. TLS 1.2 RFC 5077 tickets remain in the
+        // handshake transcript at their defined position.
+        if (false == protection.is_kindof_tls1_3()) {
+            ret = protection.update_transcript_hash(session, stream + hspos, get_size());
+            if (errorcode_t::success != ret) {
+                __leave2_trace(ret);
+            }
+        }
 
         // Retain the TLS 1.2 state associated with a ticket only after its
         // complete NewSessionTicket handshake message has been serialized.
@@ -278,16 +300,10 @@ return_t tls_handshake_new_session_ticket::do_read_body(tls_direction_t dir, con
                 ticket_kv.set(session_ticket_max_early_data_size, 0);
             }
         } else {
-            binary_t resumption_psk;
-            ret = protection.calc_resumption_ticket_psk(ticket_nonce, resumption_psk);
-            if (errorcode_t::success != ret) {
-                __leave2;
-            }
             tls_resumption_ticket ticket;
             ticket.identity = session_ticket;
             ticket.server_name = session->get_client_server_name();
             ticket.nonce = ticket_nonce;
-            ticket.psk = resumption_psk;
             ticket.lifetime = bounded_ticket_lifetime;
             ticket.age_add = ticket_age_add;
             ticket.timestamp = ticket_timestamp_ms;
@@ -295,6 +311,21 @@ return_t tls_handshake_new_session_ticket::do_read_body(tls_direction_t dir, con
             ticket.cipher_suite = protection.get_cipher_suite();
             ticket.alpn = secrets.get(tls_secret_t::alpn);
             ticket.max_early_data_size = max_early_data_size;
+
+            // An eligible post-Server-Finished ticket can arrive before the
+            // client has sent Finished. Keep it private to this connection
+            // until Finished derives the resumption master secret.
+            if (0 == (session->get_session_status() & session_status_client_finished)) {
+                session->stage_tls13_resumption_ticket(ticket);
+                __leave2;
+            }
+
+            binary_t resumption_psk;
+            ret = protection.calc_resumption_ticket_psk(ticket_nonce, resumption_psk);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ticket.psk = resumption_psk;
             session->store_resumption_ticket(ticket);
 
             // Do not publish partially processed ticket metadata if PSK
@@ -355,14 +386,50 @@ return_t tls_handshake_new_session_ticket::do_write_body(tls_direction_t dir, bi
             __leave2;
         }
 
-        // RFC 8446 4.2.9: do not issue a ticket when the client explicitly
-        // advertised no PSK key-exchange mode supported by this implementation.
-        const auto& session_values = session->get_keyvalue();
-        constexpr uint16 supported_psk_modes = 0x03;  // psk_ke | psk_dhe_ke
-        if ((0 != session_values.get(session_client_psk_modes_present)) && (0 == (session_values.get(session_client_psk_modes) & supported_psk_modes))) {
-            ret = errorcode_t::not_supported;
+        // RFC 8446 4.6.1: a TLS 1.3 ticket is sent only after Server Finished.
+        // If the main handshake requested client authentication, wait for the
+        // authenticated Client Finished as well.
+        uint32 status = session->get_session_status();
+        if (0 == (status & session_status_server_finished)) {
+            ret = errorcode_t::bad_request;
             __leave2;
         }
+        if ((0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request)) && (0 == (status & session_status_client_finished))) {
+            ret = errorcode_t::bad_request;
+            __leave2;
+        }
+
+        // RFC 8446 4.2.9: the client MUST offer psk_key_exchange_modes before
+        // the server can issue a TLS 1.3 NewSessionTicket. The extension must
+        // contain at least one mode supported by this implementation.
+        const auto& session_values = session->get_keyvalue();
+        constexpr uint16 supported_psk_modes = 0x03;  // psk_ke | psk_dhe_ke
+        if ((0 == session_values.get(session_client_psk_modes_present)) || (0 == (session_values.get(session_client_psk_modes) & supported_psk_modes))) {
+            ret = errorcode_t::bad_request;
+            __leave2;
+        }
+
+        // With no main-handshake client authentication, RFC 9846 §4.7.1
+        // permits the server to issue a ticket immediately after its Finished.
+        // The resumption master secret uses the transcript through the
+        // predictable client Finished, which can be calculated without
+        // changing the live transcript.
+        if (0 == (status & session_status_client_finished)) {
+            // The synthetic Client-Finished transcript path is specific to TLS
+            // over TCP. Other transports wait for their completed-handshake
+            // key schedule before issuing a NewSessionTicket.
+            if (session_type_t::tls != session->get_type()) {
+                ret = errorcode_t::bad_request;
+                __leave2;
+            }
+            if (secrets.get(tls_secret_t::res_master).empty()) {
+                ret = protection.calc_resumption_master_secret_after_server_finished(session);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
+            }
+        }
+
         uint32 ticket_lifetime = 0;
         uint32 ticket_age_add = 0;
         binary_t ticket_nonce;

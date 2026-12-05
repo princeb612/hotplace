@@ -35,10 +35,10 @@ void test_tls12_client_key_exchange_postprocess_failure() {
     no_suite_session.get_tls_protection().set_tls_version(tls1_2);
     const byte_t transcript_probe[] = {static_cast<byte_t>(tls_handshake_type_t::client_hello)};
     return_t transcript_ret = no_suite_session.get_tls_protection().update_transcript_hash(&no_suite_session, transcript_probe, sizeof(transcript_probe));
-    _test_case.assert(errorcode_t::not_supported == transcript_ret, __FUNCTION__, "report unavailable transcript hash when no cipher suite is selected");
+    _test_case.assert(errorcode_t::not_ready == transcript_ret, __FUNCTION__, "report unavailable transcript hash when no cipher suite is selected");
     binary_t transcript_digest;
     transcript_ret = no_suite_session.get_tls_protection().calc_transcript_hash(&no_suite_session, transcript_probe, sizeof(transcript_probe), transcript_digest);
-    _test_case.assert(errorcode_t::not_supported == transcript_ret, __FUNCTION__, "propagate transcript update failure from calc_transcript_hash");
+    _test_case.assert(errorcode_t::not_ready == transcript_ret, __FUNCTION__, "propagate transcript update failure from calc_transcript_hash");
 
     tls_session session;
     session.set_type(session_type_t::tls);

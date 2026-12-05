@@ -32,6 +32,29 @@ constexpr char constexpr_group[] = "group";
 constexpr char constexpr_pubkey_len[] = "public key len";
 constexpr char constexpr_pubkey[] = "public key";
 
+// Passive capture cannot perform the private-key-dependent hybrid decapsulation,
+// but it can still validate the classical public component carried in the share.
+static return_t validate_passive_hybrid_share(const hint_group_t* hint, const binary_t& share) {
+    if ((nullptr == hint) || (0 == (tls_flag_hybrid & hint->flags))) {
+        return errorcode_t::success;
+    }
+
+    crypto_key peer;
+    crypto_keychain keychain;
+    const auto& first = hint->first;
+    const auto& second = hint->second;
+    if (kty_ec == first.kty) {
+        return keychain.add_ec_uncompressed(&peer, first.nid, share.data(), first.keysize, nullptr, 0, keydesc("passive-peer"));
+    }
+    if ((kty_mlkem == first.kty) && (kty_okp == second.kty)) {
+        if (share.size() != first.capsulesize + second.keysize) {
+            return errorcode_t::bad_data;
+        }
+        return keychain.add_okp(&peer, second.nid, share.data() + first.capsulesize, second.keysize, nullptr, 0, keydesc("passive-peer"));
+    }
+    return errorcode_t::not_supported;
+}
+
 tls_extension_key_share::tls_extension_key_share(tls_handshake* handshake) : tls_extension(tls_extension_type_t::key_share, handshake) {}
 
 tls_extension_key_share::~tls_extension_key_share() {}
@@ -281,7 +304,16 @@ return_t tls_extension_client_key_share::do_read_body(tls_direction_t dir, const
             t_enum_type<tls_group_t> etgroup(group);
             protection.get_protection_context().add_keyshare_group(etgroup);
 
-            add_pubkey(etgroup, pubkey, keydesc(get_kid()), dir);
+            ret = add_pubkey(etgroup, pubkey, keydesc(get_kid()), dir);
+            if (errorcode_t::not_supported == ret) {
+                // An unknown or locally unsupported peer group is retained in the
+                // offer list but cannot be imported as local key material.
+                ret = errorcode_t::success;
+            } else if (errorcode_t::success != ret) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                __leave2_trace(ret);
+            }
 
 #if defined DEBUG
             if (istraceable(trace_category_t::trace_category_net)) {
@@ -343,7 +375,14 @@ return_t tls_extension_client_key_share::do_write_body(tls_direction_t dir, bina
             binary_t pubkey;
 
             crypto_keyexchange keyexchange;
-            keyexchange.keyshare(group, &tlskey, KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE, pubkey);
+            ret = keyexchange.keyshare(group, &tlskey, KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE, pubkey);
+            if (errorcode_t::success != ret) {
+                return;
+            }
+            if (pubkey.empty()) {
+                ret = errorcode_t::invalid_context;
+                return;
+            }
 
 #if defined DEBUG
             if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
@@ -411,6 +450,7 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
                 __leave2_trace(ret);
             }
             pubkeylen = t_narrow_cast(pubkey.size());
+            session->get_session_info(from_server).get_keyvalue().set(session_hrr_key_share_group_only, group_only ? 1 : 0);
 
             // RFC 8448 5.  HelloRetryRequest
 
@@ -447,12 +487,72 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
                 auto& tlskey = protection.get_key();
                 binary_t shared_secret;
                 if (tls_flag_pqc & hint->flags) {
-                    keyexchange.decaps((tls_group_t)group, &tlskey, KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE, pubkey, shared_secret);
-                    // move
-                    protection.get_secrets().assign(tls_secret_t::shared_secret, std::move(shared_secret));
+                    // Keep the fixed key-share length check even when parsing a passive capture
+                    // without the ClientHello private key needed for decapsulation.
+                    size_t expected_share_size =
+                        (kty_mlkem == hint->first.kty) ? hint->first.capsulesize + hint->second.keysize : hint->first.keysize + hint->second.capsulesize;
+                    if (expected_share_size != pubkey.size()) {
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                        session->reset_session_status();
+                        ret = errorcode_t::bad_data;
+                        __leave2_trace(ret);
+                    }
+
+                    auto first_private_key = tlskey.find_nid(KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE, hint->first.nid);
+                    bool has_private_key = (nullptr != first_private_key);
+                    if (tls_flag_hybrid & hint->flags) {
+                        auto second_private_key = tlskey.find_nid(KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE, hint->second.nid);
+                        bool has_second_private_key = (nullptr != second_private_key);
+                        if (has_private_key != has_second_private_key) {
+                            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                            session->reset_session_status();
+                            ret = errorcode_t::invalid_context;
+                            __leave2_trace(ret);
+                        }
+                        has_private_key = has_private_key && has_second_private_key;
+                    }
+
+                    // Only an explicitly configured passive capture may omit the local
+                    // ClientHello private key and defer secret recovery to an external key log.
+                    if (false == has_private_key && (0 == session->get_keyvalue().get(session_conf_replay_pcap))) {
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                        session->reset_session_status();
+                        ret = errorcode_t::invalid_context;
+                        __leave2_trace(ret);
+                    }
+
+                    if (has_private_key) {
+                        ret = keyexchange.decaps((tls_group_t)group, &tlskey, KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE, pubkey, shared_secret);
+                        if (errorcode_t::success != ret) {
+                            auto alert = (errorcode_t::bad_data == ret) ? tls_alertdesc_t::illegal_parameter : tls_alertdesc_t::internal_error;
+                            session->push_alert(dir, tls_alertlevel_t::fatal, alert);
+                            session->reset_session_status();
+                            __leave2_trace(ret);
+                        }
+                        if (shared_secret.empty()) {
+                            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                            session->reset_session_status();
+                            ret = errorcode_t::invalid_context;
+                            __leave2_trace(ret);
+                        }
+                        // move
+                        protection.get_secrets().assign(tls_secret_t::shared_secret, std::move(shared_secret));
+                    } else {
+                        ret = validate_passive_hybrid_share(hint, pubkey);
+                        if (errorcode_t::success != ret) {
+                            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                            session->reset_session_status();
+                            __leave2_trace(ret);
+                        }
+                    }
                 } else {
                     // RFC 8446 the server's share MUST be in the same group as one of the client's shares.
-                    add_pubkey(etgroup, pubkey, keydesc(get_kid()), dir);
+                    ret = add_pubkey(etgroup, pubkey, keydesc(get_kid()), dir);
+                    if (errorcode_t::success != ret) {
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                        session->reset_session_status();
+                        __leave2_trace(ret);
+                    }
                     // and then ECDHE, HRR (see calc)
                 }
             } else {
@@ -502,7 +602,7 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
         auto& tlskey = protection.get_key();
         uint16 group_enforced = session->get_keyvalue().get(session_conf_enforce_key_share_group);
         t_enum_type<tls_group_t> etgroup_enforced(group_enforced);
-        auto group = (etgroup_enforced != tls_group_t::unknown) ? etgroup_enforced : protection.get_protection_context().get0_keyshare_group();
+        auto group = (etgroup_enforced != tls_group_t::unknown) ? etgroup_enforced : protection.get_protection_context().get0_supported_group();
         auto hint_group = advisor->hintof_tls_group(group);
         bool correct_group = true;
         bool iskindof_mlkem = false;
@@ -513,7 +613,10 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
         }
 
         if (iskindof_mlkem) {
-            // encapsulate
+            auto pkey_cli = tlskey.find_group(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC, group);
+            if (nullptr == pkey_cli) {
+                correct_group = false;
+            }
         } else {
             auto pkey_svr = tlskey.find_group(get_kid().c_str(), group);
             auto pkey_cli = protection.get_key().find_group(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC, group);
@@ -545,10 +648,16 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
             binary_t keycapsule;
 
             if (iskindof_mlkem) {
-                keyexchange.keyshare((tls_group_t)group, &tlskey, KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC, share);
+                ret = keyexchange.keyshare((tls_group_t)group, &tlskey, KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC, share);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
 
                 binary_t sharedsecret;
-                keyexchange.encaps((tls_group_t)group, share, keycapsule, sharedsecret);
+                ret = keyexchange.encaps((tls_group_t)group, share, keycapsule, sharedsecret);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_net)) {
                     trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_extension,
@@ -559,17 +668,29 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
                 pubkey = std::move(keycapsule);
                 protection.get_secrets().assign(tls_secret_t::shared_secret, std::move(sharedsecret));
             } else {
-                keyexchange.keyshare((tls_group_t)group, &tlskey, KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC, share);
+                ret = keyexchange.keyshare((tls_group_t)group, &tlskey, KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC, share);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
                 // move
                 pubkey = std::move(share);
             }
             // pubkeylen = t_narrow_cast(pubkey.size());
         }
 
-        // Persist the selected_group on the server when this extension is
-        // serialized in its two-byte HelloRetryRequest form.
-        if ((false == correct_group) && (tls_group_t::unknown != group)) {
-            session->get_session_info(from_server).get_keyvalue().set(session_key_share_group, static_cast<unsigned long long>(group));
+        // Keep key-schedule group selection aligned with the group serialized
+        // in ServerHello, independently of the peer's key_share vector order.
+        if (tls_group_t::unknown != group) {
+            auto& server_state = session->get_session_info(from_server).get_keyvalue();
+            server_state.set(session_key_share_group, static_cast<unsigned long long>(group));
+            if (false == correct_group) {
+                if (iskindof_mlkem) {
+                    protection.get_secrets().erase(tls_secret_t::shared_secret);
+                }
+                server_state.set(session_hrr, static_cast<unsigned long long>(group));
+            } else {
+                server_state.remove(session_hrr);
+            }
         }
 
         ret = write_keyshare_entry(static_cast<uint16>(group), pubkey, correct_group, bin);
@@ -609,7 +730,7 @@ return_t tls_extension_server_key_share::add_keyshare() {
                 __leave2_trace(ret);
             }
         } else {
-            auto group = protection.get_protection_context().get0_keyshare_group();
+            auto group = protection.get_protection_context().get0_supported_group();
             auto hint = advisor->hintof_tls_group(group);
             if (nullptr == hint) {
                 ret = errorcode_t::not_supported;

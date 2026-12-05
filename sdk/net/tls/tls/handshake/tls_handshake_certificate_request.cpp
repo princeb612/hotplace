@@ -59,6 +59,12 @@ return_t tls_handshake_certificate_request::do_postprocess(tls_direction_t dir, 
         uint32 session_status = session->get_session_status();
         bool server_finished = (0 != (session_status_server_finished & session_status));
         bool client_finished = (0 != (session_status_client_finished & session_status));
+        // Record only a main-handshake request after the complete message has
+        // been serialized or parsed. Post-handshake requests arrive after both
+        // Finished messages and must not delay NewSessionTicket issuance.
+        if ((false == server_finished) && (false == client_finished)) {
+            session->get_keyvalue().set(session_tls13_main_handshake_certificate_request, 1);
+        }
         if (server_finished && client_finished) {
             auto extension = get_extensions().get(tls_extension_type_t::signature_algorithms);
             if (nullptr == extension) {

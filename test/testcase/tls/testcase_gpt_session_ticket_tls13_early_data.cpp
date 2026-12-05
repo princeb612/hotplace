@@ -23,6 +23,9 @@ static void test_tls13_new_session_ticket_early_data_issue_and_cache(const char*
     server_protection.get_secrets().assign(tls_secret_t::res_master, binary_t(32, 0x11));
     expected_alpn = binary_t{0x02, 'h', '2'};
     server_protection.get_secrets().assign(tls_secret_t::alpn, expected_alpn);
+    server.get_keyvalue().set(session_client_psk_modes_present, 1);
+    server.get_keyvalue().set(session_client_psk_modes, 0x02);
+    server.update_session_status(session_status_server_finished);
 
     client.set_type(session_type_t::tls);
     auto& client_protection = client.get_tls_protection();
@@ -30,6 +33,12 @@ static void test_tls13_new_session_ticket_early_data_issue_and_cache(const char*
     client_protection.set_cipher_suite(0x1301);
     client_protection.get_secrets().assign(tls_secret_t::res_master, binary_t(32, 0x11));
     client_protection.get_secrets().assign(tls_secret_t::alpn, expected_alpn);
+    return_t finished_ret = client.update_session_status(session_status_server_finished);
+    _test_case.test(finished_ret, function_name, "model authenticated server Finished before receiving NewSessionTicket");
+    if (errorcode_t::success == finished_ret) {
+        finished_ret = client.update_session_status(session_status_client_finished);
+        _test_case.test(finished_ret, function_name, "model client Finished before caching post-handshake NewSessionTicket");
+    }
 
     const uint32 expected_limits[] = {0, 4096, 8192};
     for (size_t i = 0; i < (sizeof(expected_limits) / sizeof(expected_limits[0])); ++i) {

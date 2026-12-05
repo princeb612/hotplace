@@ -7,6 +7,23 @@
 
 #include "testcase_gpt_common.hpp"
 
+static bool test_replace_wire_field(binary_t& wire, size_t offset, size_t width, uint32 value) {
+    if ((offset > wire.size()) || (width > wire.size() - offset) || ((2 != width) && (3 != width))) {
+        return false;
+    }
+
+    binary_stream rewritten;
+    rewritten.set_endian(true).append(wire.data(), offset);
+    if (2 == width) {
+        rewritten.append(static_cast<uint16>(value));
+    } else {
+        rewritten.append24(value);
+    }
+    rewritten.append(wire.data() + offset + width, wire.size() - offset - width);
+    wire = rewritten.get();
+    return true;
+}
+
 static bool test_rewrite_client_hello_cipher_suites(binary_t& message, const binary_t& suites, uint16 declared_length) {
     if ((message.size() < 9) || (0x16 != message[0]) || (0x01 != message[5])) {
         return false;
@@ -41,9 +58,9 @@ static bool test_rewrite_client_hello_cipher_suites(binary_t& message, const bin
 
     message.erase(message.begin() + suites_offset, message.begin() + old_end);
     message.insert(message.begin() + suites_offset, suites.begin(), suites.end());
-    test_write_u16(message, length_offset, declared_length);
-    test_write_u24(message, 6, static_cast<uint32>(new_handshake_length));
-    test_write_u16(message, 3, static_cast<uint16>(new_record_length));
+    test_replace_wire_field(message, length_offset, sizeof(uint16), declared_length);
+    test_replace_wire_field(message, 6, 3, static_cast<uint32>(new_handshake_length));
+    test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(new_record_length));
     return true;
 }
 
@@ -73,65 +90,9 @@ static bool test_truncate_client_hello_cipher_suites(binary_t& message, uint16 d
     }
     size_t suites_end = suites_offset + old_length;
     message.resize(suites_end);
-    test_write_u16(message, length_offset, declared_length);
-    test_write_u24(message, 6, static_cast<uint32>(message.size() - 9));
-    test_write_u16(message, 3, static_cast<uint16>(message.size() - 5));
-    return true;
-}
-
-static bool test_get_hello_extensions_offset(const binary_t& message, uint8 handshake_type, size_t& extension_offset, bool& field_present) {
-    field_present = false;
-    if ((message.size() < 9) || (0x16 != message[0]) || (handshake_type != message[5]) || (test_read_u16(message, 3) != message.size() - 5) ||
-        (test_read_u24(message, 6) != message.size() - 9)) {
-        return false;
-    }
-
-    const size_t handshake_end = message.size();
-    size_t pos = 9 + 2 + 32;
-    if (pos >= handshake_end) {
-        return false;
-    }
-    size_t session_id_length = message[pos++];
-    if (session_id_length > handshake_end - pos) {
-        return false;
-    }
-    pos += session_id_length;
-
-    if (0x01 == handshake_type) {
-        if (handshake_end - pos < sizeof(uint16)) {
-            return false;
-        }
-        size_t cipher_suites_length = test_read_u16(message, pos);
-        pos += sizeof(uint16);
-        if (cipher_suites_length > handshake_end - pos) {
-            return false;
-        }
-        pos += cipher_suites_length;
-        if (pos >= handshake_end) {
-            return false;
-        }
-        size_t compression_methods_length = message[pos++];
-        if (compression_methods_length > handshake_end - pos) {
-            return false;
-        }
-        pos += compression_methods_length;
-    } else if (0x02 == handshake_type) {
-        if (handshake_end - pos < 3) {
-            return false;
-        }
-        pos += 3;  // cipher_suite and compression_method
-    } else {
-        return false;
-    }
-
-    extension_offset = pos;
-    if (pos == handshake_end) {
-        return true;  // optional field is absent
-    }
-    if (handshake_end - pos < sizeof(uint16)) {
-        return false;
-    }
-    field_present = true;
+    test_replace_wire_field(message, length_offset, sizeof(uint16), declared_length);
+    test_replace_wire_field(message, 6, 3, static_cast<uint32>(message.size() - 9));
+    test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(message.size() - 5));
     return true;
 }
 
@@ -154,13 +115,13 @@ static bool test_replace_hello_extensions_with_empty_vector(binary_t& message, u
         message.erase(message.begin() + extension_offset, message.end());
         message.push_back(0);
         message.push_back(0);
-        test_write_u16(message, 3, static_cast<uint16>(record_length - old_tail_size + sizeof(uint16)));
-        test_write_u24(message, 6, static_cast<uint32>(handshake_length - old_tail_size + sizeof(uint16)));
+        test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(record_length - old_tail_size + sizeof(uint16)));
+        test_replace_wire_field(message, 6, 3, static_cast<uint32>(handshake_length - old_tail_size + sizeof(uint16)));
     } else {
         message.push_back(0);
         message.push_back(0);
-        test_write_u16(message, 3, static_cast<uint16>(test_read_u16(message, 3) + sizeof(uint16)));
-        test_write_u24(message, 6, test_read_u24(message, 6) + sizeof(uint16));
+        test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(test_read_u16(message, 3) + sizeof(uint16)));
+        test_replace_wire_field(message, 6, 3, test_read_u24(message, 6) + sizeof(uint16));
     }
     return true;
 }
@@ -175,8 +136,8 @@ static bool test_remove_hello_extensions_field(binary_t& message, uint8 handshak
     size_t record_length = test_read_u16(message, 3);
     size_t handshake_length = test_read_u24(message, 6);
     message.erase(message.begin() + extension_offset, message.end());
-    test_write_u16(message, 3, static_cast<uint16>(record_length - removed_size));
-    test_write_u24(message, 6, static_cast<uint32>(handshake_length - removed_size));
+    test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(record_length - removed_size));
+    test_replace_wire_field(message, 6, 3, static_cast<uint32>(handshake_length - removed_size));
     return true;
 }
 
@@ -187,8 +148,8 @@ static bool test_truncate_hello_extensions_length(binary_t& message, uint8 hands
     size_t record_length = test_read_u16(message, 3);
     size_t handshake_length = test_read_u24(message, 6);
     message.pop_back();
-    test_write_u16(message, 3, static_cast<uint16>(record_length - 1));
-    test_write_u24(message, 6, static_cast<uint32>(handshake_length - 1));
+    test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(record_length - 1));
+    test_replace_wire_field(message, 6, 3, static_cast<uint32>(handshake_length - 1));
     return true;
 }
 
@@ -200,7 +161,7 @@ static bool test_set_hello_extensions_length(binary_t& message, uint8 handshake_
     if (false == test_find_hello_extensions_field(message, handshake_type, extension_offset)) {
         return false;
     }
-    test_write_u16(message, extension_offset, length);
+    test_replace_wire_field(message, extension_offset, sizeof(uint16), length);
     return true;
 }
 
@@ -232,7 +193,7 @@ static return_t test_build_tls12_server_hello_with_empty_extensions(tls_session&
     hello->set_version(tls1_2);
     ret = hello->set_cipher_suite(0xc02f);
     if (errorcode_t::success != ret) {
-        delete hello;
+        hello->release();
         return ret;
     }
     hello->set_random(binary_t(32, 0x5a));

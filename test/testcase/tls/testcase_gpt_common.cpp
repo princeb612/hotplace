@@ -9,6 +9,100 @@
 
 #include <utility>
 
+bool test_get_hello_extensions_offset(const binary_t& message, uint8 handshake_type, size_t& extension_offset, bool& field_present) {
+    field_present = false;
+    if ((message.size() < 9) || (0x16 != message[0]) || (handshake_type != message[5]) || (test_read_u16(message, 3) != message.size() - 5) ||
+        (test_read_u24(message, 6) != message.size() - 9)) {
+        return false;
+    }
+
+    const size_t handshake_end = message.size();
+    size_t pos = 9 + 2 + 32;
+    if (pos >= handshake_end) {
+        return false;
+    }
+    size_t session_id_length = message[pos++];
+    if (session_id_length > handshake_end - pos) {
+        return false;
+    }
+    pos += session_id_length;
+
+    if (0x01 == handshake_type) {
+        if (handshake_end - pos < sizeof(uint16)) {
+            return false;
+        }
+        size_t cipher_suites_length = test_read_u16(message, pos);
+        pos += sizeof(uint16);
+        if (cipher_suites_length > handshake_end - pos) {
+            return false;
+        }
+        pos += cipher_suites_length;
+        if (pos >= handshake_end) {
+            return false;
+        }
+        size_t compression_methods_length = message[pos++];
+        if (compression_methods_length > handshake_end - pos) {
+            return false;
+        }
+        pos += compression_methods_length;
+    } else if (0x02 == handshake_type) {
+        if (handshake_end - pos < 3) {
+            return false;
+        }
+        pos += 3;  // cipher_suite and compression_method
+    } else {
+        return false;
+    }
+
+    extension_offset = pos;
+    if (pos == handshake_end) {
+        return true;  // optional field is absent
+    }
+    if (handshake_end - pos < sizeof(uint16)) {
+        return false;
+    }
+    field_present = true;
+    return true;
+}
+
+test_tls_group_policy_guard::test_tls_group_policy_guard() {
+    auto tlsadvisor = tls_advisor::get_instance();
+    auto advisor = crypto_advisor::get_instance();
+    advisor->enum_tls_group([&](const hint_group_t* hint) {
+        if ((nullptr != hint) && (nullptr != hint->name) && (0 != (tls_flag_support & hint->flags)) && tlsadvisor->test_tls_group(hint->group)) {
+            if (false == _groups.empty()) {
+                _groups += ":";
+            }
+            _groups += hint->name;
+        }
+    });
+}
+
+test_tls_group_policy_guard::~test_tls_group_policy_guard() {
+    auto tlsadvisor = tls_advisor::get_instance();
+    const return_t ignored = tlsadvisor->set_tls_groups(_groups.c_str());
+    (void)ignored;
+}
+
+return_t test_tls_group_policy_guard::reset() { return tls_advisor::get_instance()->set_default_tls_groups(); }
+
+test_tls_certificate_key_scope::test_tls_certificate_key_scope(crypto_key& keys, const std::string& kid) : _keys(keys), _kid(kid) {
+    _keys.for_each([&](const crypto_key_object* item, void*) -> void {
+        if ((nullptr != item) && (item->get_desc().get_kid_str() == _kid)) {
+            _saved.emplace_back(*item);
+        }
+    });
+    _keys.erase(_kid);
+}
+
+test_tls_certificate_key_scope::~test_tls_certificate_key_scope() {
+    _keys.erase(_kid);
+    for (const auto& item : _saved) {
+        const return_t ignored = _keys.add(item, true);
+        (void)ignored;
+    }
+}
+
 bool test_install_tls13_client_identity(tls_session& session) {
     EVP_PKEY_CTX_ptr keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
     EVP_PKEY* generated_pkey = nullptr;
@@ -34,8 +128,8 @@ bool test_install_tls13_client_identity(tls_session& session) {
     }
 
     auto& keys = session.get_tls_protection().get_key();
-    hotplace::crypto::crypto_key_object private_key(pkey.get(), hotplace::crypto::keydesc(KID_TLS_CLIENT_CERTIFICATE_PRIVATE));
-    hotplace::crypto::crypto_key_object public_certificate(pkey.get(), certificate.get(), hotplace::crypto::keydesc(KID_TLS_CLIENT_CERTIFICATE_PUBLIC));
+    crypto_key_object private_key(pkey.get(), keydesc(KID_TLS_CLIENT_CERTIFICATE_PRIVATE));
+    crypto_key_object public_certificate(pkey.get(), certificate.get(), keydesc(KID_TLS_CLIENT_CERTIFICATE_PUBLIC));
     pkey.reset();
     certificate.reset();
 
@@ -183,13 +277,18 @@ return_t test_tls_record_size_probe::write_inner_plaintext(tls_direction_t dir, 
 return_t test_tls_record_size_probe::validate_plaintext_size(tls_direction_t dir, size_t size) { return validate_record_size_limit(dir, size); }
 
 return_t test_client_supportedversion_clienthello(tls_session* session, tls_version_t minspec, tls_version_t maxspec, binary_t& bin) {
-    return_t ret = errorcode_t::success;
-    tls_record_handshake record(session);
     tls_handshake* handshake = nullptr;
-    ret = tls_composer::construct_client_hello(&handshake, session, nullptr, minspec, maxspec);
+    return_t ret = tls_composer::construct_client_hello(&handshake, session, nullptr, minspec, maxspec);
+    if (errorcode_t::success != ret) {
+        if (handshake) {
+            handshake->release();
+        }
+        return ret;
+    }
+
+    tls_record_handshake record(session);
     record << handshake;
-    ret = record.write(from_client, bin);
-    return ret;
+    return record.write(from_client, bin);
 }
 
 return_t test_client_supportedversion_serverhello(tls_session* session, tls_version_t minspec, tls_version_t maxspec, tls_version_t& server_version) {
@@ -213,26 +312,6 @@ uint32 test_read_u24(const binary_t& bin, size_t pos) {
         return 0;
     }
     return (static_cast<uint32>(bin[pos]) << 16) | (static_cast<uint32>(bin[pos + 1]) << 8) | static_cast<uint32>(bin[pos + 2]);
-}
-
-void test_write_u16(binary_t& bin, size_t pos, uint16 value) {
-    if ((pos > bin.size()) || (bin.size() - pos < sizeof(uint16))) {
-        return;
-    }
-
-    binary_t encoded;
-    binary_append(encoded, value, hton16);
-    std::copy(encoded.begin(), encoded.end(), bin.begin() + pos);
-}
-
-void test_write_u24(binary_t& bin, size_t pos, uint32 value) {
-    if ((pos > bin.size()) || (bin.size() - pos < 3)) {
-        return;
-    }
-
-    bin[pos] = static_cast<byte_t>(value >> 16);
-    bin[pos + 1] = static_cast<byte_t>(value >> 8);
-    bin[pos + 2] = static_cast<byte_t>(value);
 }
 
 bool test_parse_client_hello_view(const binary_t& message, test_tls_client_hello_view& view) {
@@ -404,20 +483,6 @@ bool test_find_client_hello_extension(const binary_t& message, uint16 extension_
     return true;
 }
 
-void test_append_u16(binary_t& bin, uint16 value) { binary_append(bin, value, hton16); }
-
-void test_append_u32(binary_t& bin, uint32 value) { binary_append(bin, value, hton32); }
-
-void test_write_u32(binary_t& bin, size_t pos, uint32 value) {
-    if ((pos > bin.size()) || (bin.size() - pos < sizeof(uint32))) {
-        return;
-    }
-
-    binary_t encoded;
-    binary_append(encoded, value, hton32);
-    std::copy(encoded.begin(), encoded.end(), bin.begin() + pos);
-}
-
 bool test_rewrite_client_hello_supported_versions(binary_t& bin, uint8 vector_len, const binary_t& versions) {
     test_tls_client_hello_view hello;
     if (false == test_parse_client_hello_view(bin, hello) || (hello.extensions_end != hello.handshake_end)) {
@@ -429,9 +494,9 @@ bool test_rewrite_client_hello_supported_versions(binary_t& bin, uint8 vector_le
         return false;
     }
 
-    binary_t replacement;
-    replacement.push_back(vector_len);
-    replacement.insert(replacement.end(), versions.begin(), versions.end());
+    binary_stream replacement_builder;
+    replacement_builder.append(vector_len).append(versions);
+    const binary_t& replacement = replacement_builder.get();
     if (replacement.size() > 0xffff) {
         return false;
     }
@@ -445,13 +510,26 @@ bool test_rewrite_client_hello_supported_versions(binary_t& bin, uint8 vector_le
         return false;
     }
 
-    bin.erase(bin.begin() + extension.body_offset, bin.begin() + extension.end_offset);
-    bin.insert(bin.begin() + extension.body_offset, replacement.begin(), replacement.end());
+    // Rebuild the complete wire image so every enclosing length is emitted
+    // together with the changed extension body, rather than patching bytes in place.
+    binary_stream rewritten;
+    rewritten.set_endian(true);
+    auto append_range = [&bin, &rewritten](size_t begin, size_t end) {
+        if (begin < end) {
+            rewritten.append(bin.data() + begin, end - begin);
+        }
+    };
 
-    test_write_u16(bin, extension.extension_length_offset, static_cast<uint16>(replacement.size()));
-    test_write_u16(bin, hello.extensions_length_offset, static_cast<uint16>(new_extensions_length));
-    test_write_u24(bin, 6, static_cast<uint32>(new_handshake_length));
-    test_write_u16(bin, 3, static_cast<uint16>(new_record_length));
+    uint32 handshake_length = static_cast<uint32>(new_handshake_length);
+    rewritten.set_endian(true).append(bin.data(), 3).append(static_cast<uint16>(new_record_length)).append(bin[5]).append24(handshake_length);
+    append_range(9, hello.extensions_length_offset);
+    rewritten.append(static_cast<uint16>(new_extensions_length));
+    append_range(hello.extensions_begin, extension.extension_length_offset);
+    rewritten.append(static_cast<uint16>(replacement.size())).append(replacement);
+    append_range(extension.end_offset, hello.handshake_end);
+    append_range(hello.handshake_end, bin.size());
+
+    bin = rewritten.get();
     return true;
 }
 
@@ -472,10 +550,28 @@ bool test_remove_client_hello_supported_versions(binary_t& bin) {
     }
 
     size_t extension_begin = extension.extension_length_offset - 2;
-    bin.erase(bin.begin() + extension_begin, bin.begin() + extension.end_offset);
-    test_write_u16(bin, hello.extensions_length_offset, static_cast<uint16>(hello.extensions_length - removed));
-    test_write_u24(bin, 6, static_cast<uint32>(hello.handshake_length - removed));
-    test_write_u16(bin, 3, static_cast<uint16>(hello.record_length - removed));
+    int new_extensions_length = static_cast<int>(hello.extensions_length - removed);
+    int new_handshake_length = static_cast<int>(hello.handshake_length - removed);
+    int new_record_length = static_cast<int>(hello.record_length - removed);
+
+    // Omit the selected extension while rebuilding all enclosing length fields.
+    binary_stream rewritten;
+    rewritten.set_endian(true);
+    auto append_range = [&bin, &rewritten](size_t begin, size_t end) {
+        if (begin < end) {
+            rewritten.append(bin.data() + begin, end - begin);
+        }
+    };
+
+    uint32 handshake_length = static_cast<uint32>(new_handshake_length);
+    rewritten.set_endian(true).append(bin.data(), 3).append(static_cast<uint16>(new_record_length)).append(bin[5]).append24(handshake_length);
+    append_range(9, hello.extensions_length_offset);
+    rewritten.append(static_cast<uint16>(new_extensions_length));
+    append_range(hello.extensions_begin, extension_begin);
+    append_range(extension.end_offset, hello.handshake_end);
+    append_range(hello.handshake_end, bin.size());
+
+    bin = rewritten.get();
     return true;
 }
 
@@ -541,7 +637,7 @@ return_t test_build_tls12_serverhello(tls_session& client, tls_session& server, 
     hello->set_version(tls1_2);
     ret = hello->set_cipher_suite(cipher_suite);
     if (errorcode_t::success != ret) {
-        delete hello;
+        hello->release();
         return ret;
     }
     hello->set_random(binary_t(32, 0x5a));

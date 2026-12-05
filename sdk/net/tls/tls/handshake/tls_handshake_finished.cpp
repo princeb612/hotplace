@@ -154,7 +154,7 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
                 session->reset_session_status();
                 // An unusable locally configured cipher suite can prevent
                 // transcript-hash initialization before key-schedule processing.
-                if (errorcode_t::not_supported == ret) {
+                if ((errorcode_t::not_supported == ret) || (errorcode_t::not_ready == ret)) {
                     ret = errorcode_t::internal_error;
                 }
                 __leave2_trace(ret);
@@ -184,7 +184,7 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
                 session->reset_session_status();
                 // The TLS alert for an unusable negotiated cipher suite is
                 // internal_error; do not expose not_supported as the handshake result.
-                if (errorcode_t::not_supported == ret) {
+                if ((errorcode_t::not_supported == ret) || (errorcode_t::not_ready == ret)) {
                     ret = errorcode_t::internal_error;
                 }
                 __leave2_trace(ret);
@@ -264,6 +264,32 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
                     for (const auto& pending_ticket : pending_tickets) {
                         session->confirm_tls1_2_resumption_ticket(pending_ticket.identity);
                     }
+                } else if (protection.is_kindof_tls1_3()) {
+                    // An eligible early NewSessionTicket is staged without a PSK.
+                    // Client Finished has now derived res_master, so derive each
+                    // ticket PSK and publish only fully usable ticket entries.
+                    const auto pending_tickets = session->get_pending_tls13_resumption_tickets();
+                    auto& ticket_kv = session->get_session_info(from_server).get_keyvalue();
+                    for (const auto& pending_ticket : pending_tickets) {
+                        binary_t resumption_psk;
+                        return_t ticket_ret = protection.calc_resumption_ticket_psk(pending_ticket.nonce, resumption_psk);
+                        if (errorcode_t::success != ticket_ret) {
+                            continue;
+                        }
+
+                        tls_resumption_ticket ticket = pending_ticket;
+                        ticket.psk = std::move(resumption_psk);
+                        session->store_resumption_ticket(ticket);
+
+                        // Keep the legacy singleton metadata aligned with the
+                        // most recently promoted ticket, matching normal receipt.
+                        ticket_kv.set(session_ticket_lifetime, ticket.lifetime);
+                        ticket_kv.set(session_ticket_age_add, ticket.age_add);
+                        ticket_kv.set(session_ticket_timestamp, ticket.timestamp);
+                        ticket_kv.set(session_ticket_max_early_data_size, ticket.max_early_data_size);
+                        secrets.assign(tls_secret_t::new_session_ticket, ticket.identity);
+                    }
+                    session->discard_all_pending_tls13_resumption_tickets();
                 }
 
                 // A client that was rejected for 0-RTT does not send

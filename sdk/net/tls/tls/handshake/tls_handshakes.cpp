@@ -16,7 +16,7 @@
 namespace hotplace {
 namespace net {
 
-tls_handshakes::tls_handshakes() : _dtls_seq(0) {}
+tls_handshakes::tls_handshakes() : _dtls_seq(0), _handshakes(true) {}
 
 tls_handshakes::~tls_handshakes() {}
 
@@ -25,6 +25,10 @@ return_t tls_handshakes::read(tls_session* session, tls_direction_t dir, const b
     __try2 {
         if (nullptr == session || nullptr == stream) {
             ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        ret = get_returncode();
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 
@@ -51,7 +55,10 @@ return_t tls_handshakes::read(tls_session* session, tls_direction_t dir, const b
             if (handshake) {
                 auto test = handshake->read(dir, stream, size, pos);
                 if (errorcode_t::success == test) {
-                    add(handshake);
+                    ret = add(handshake);
+                    if (errorcode_t::success != ret) {
+                        break;
+                    }
                 } else if (errorcode_t::fragmented == test) {
                     handshake->release();
                     continue;
@@ -89,10 +96,13 @@ return_t tls_handshakes::read(tls_session* session, tls_direction_t dir, const b
 }
 
 return_t tls_handshakes::write(tls_session* session, tls_direction_t dir, binary_t& bin) {
-    return_t ret = errorcode_t::success;
+    return_t ret = get_returncode();
     __try2 {
         if (nullptr == session) {
             ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 
@@ -107,17 +117,24 @@ return_t tls_handshakes::add(tls_handshake* handshake, bool upref) { return _han
 
 tls_handshakes& tls_handshakes::add(tls_handshake_type_t type, tls_session* session, std::function<return_t(tls_handshake*)> func, bool upref) {
     __try2 {
+        if (errorcode_t::success != get_returncode()) {
+            __leave2;
+        }
         tls_handshake_builder builder;
         auto handshake = builder.set(type).set(session).build();
         if (handshake) {
             if (func) {
                 auto test = func(handshake);
                 if (errorcode_t::success != test) {
+                    _handshakes.set_returncode(test);
                     handshake->release();
                     __leave2;
                 }
             }
             _handshakes.add(handshake, upref);
+            if (upref) {
+                handshake->release();
+            }
         }
     }
     __finally2 {}
@@ -142,6 +159,8 @@ bool tls_handshakes::empty() const { return _handshakes.empty(); }
 size_t tls_handshakes::size() const { return _handshakes.size(); }
 
 void tls_handshakes::clear() { _handshakes.clear(); }
+
+return_t tls_handshakes::get_returncode() const { return _handshakes.get_returncode(); }
 
 void tls_handshakes::set_dtls_seq(uint16 seq) { _dtls_seq = seq; }
 

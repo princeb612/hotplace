@@ -72,15 +72,16 @@ static void test_tls13_hrr_rejects_incompatible_server_ticket_hash(const char* f
     // A structurally valid OfferedPsks with one SHA-384-sized binder. The
     // binder need not be verified: HRR's SHA-256 suite must reject the ticket
     // before it can become the selected identity.
-    binary_t wire = {
-        0x00, 0x29,                                            // pre_shared_key extension
-        0x00, 0x3e,                                            // extension body length: 62
-        0x00, 0x09,                                            // identities vector length
-        0x00, 0x03, 0xa1, 0xb2, 0xc3, 0x00, 0x00, 0x00, 0x19,  // obfuscated_ticket_age
-        0x00, 0x31,                                            // binders vector length: 49
-        0x30                                                   // binder length: 48
-    };
-    wire.insert(wire.end(), 48, 0x00);
+    binary_stream wire_stream;
+    wire_stream
+        .append(binary_t{0x00, 0x29,                                            // pre_shared_key extension
+                         0x00, 0x3e,                                            // extension body length: 62
+                         0x00, 0x09,                                            // identities vector length
+                         0x00, 0x03, 0xa1, 0xb2, 0xc3, 0x00, 0x00, 0x00, 0x19,  // obfuscated_ticket_age
+                         0x00, 0x31,                                            // binders vector length: 49
+                         0x30})                                                 // binder length: 48
+        .append_n(48, 0x00);
+    binary_t wire = wire_stream.get();
 
     size_t pos = 0;
     return_t ret = psk.read(from_client, wire.data(), wire.size(), pos);

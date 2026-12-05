@@ -79,10 +79,13 @@ void test_tls13_hrr_preserves_selected_cipher_suite_with_same_hash_ticket() {
     // the complete ClientHello prefix (after the TLS record header), so a bare
     // extension buffer cannot exercise binder verification correctly.
     binary_t client_hello1_hash(32, 0x66);
-    binary_t transcript_prefix;
-    transcript_prefix << uint8(tls_handshake_type_t::message_hash) << uint24_t(client_hello1_hash.size()) << client_hello1_hash;
     const binary_t hrr_message = {0x02, 0x00, 0x00, 0x04, 0x03, 0x03, 0xaa, 0xbb};
-    transcript_prefix.insert(transcript_prefix.end(), hrr_message.begin(), hrr_message.end());
+    binary_stream transcript_stream;
+    transcript_stream.append(static_cast<uint8>(tls_handshake_type_t::message_hash))
+        .append24(static_cast<uint32>(client_hello1_hash.size()))
+        .append(client_hello1_hash)
+        .append(hrr_message);
+    binary_t transcript_prefix = transcript_stream.get();
     ret = server_protection.reset_transcript_hash(&server);
     _test_case.test(ret, __FUNCTION__, "reset the server transcript for the synthetic HRR");
     ret = server_protection.update_transcript_hash(&server, transcript_prefix.data(), transcript_prefix.size());
@@ -94,15 +97,18 @@ void test_tls13_hrr_preserves_selected_cipher_suite_with_same_hash_ticket() {
     // binder transcript ends immediately before the binders vector length;
     // this lets the parser reach calc_psk() and reject the zero placeholder
     // with decrypt_error rather than failing while reconstructing the hash.
-    binary_t client_hello_record = {0x16, 0x03, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,  // ClientHello handshake header
-                                    0x03, 0x03};                                           // legacy_version
-    client_hello_record.insert(client_hello_record.end(), 32, 0x42);                       // random
-    client_hello_record.insert(client_hello_record.end(), {0x00,                           // legacy_session_id length
-                                                           0x00, 0x02, 0x13, 0x01,         // cipher_suites
-                                                           0x01, 0x00,                     // compression methods
-                                                           0x00, 0x00});                   // extensions length
-    const size_t extension_offset = client_hello_record.size();
-    client_hello_record.insert(client_hello_record.end(), psk_extension_wire.begin(), psk_extension_wire.end());
+    binary_stream client_hello_record_stream;
+    client_hello_record_stream
+        .append(binary_t{0x16, 0x03, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,  // ClientHello handshake header
+                         0x03, 0x03})                                           // legacy_version
+        .append_n(32, 0x42)                                                     // random
+        .append(binary_t{0x00,                                                  // legacy_session_id length
+                         0x00, 0x02, 0x13, 0x01,                                // cipher_suites
+                         0x01, 0x00,                                            // compression methods
+                         0x00, 0x00});                                          // extensions length
+    const size_t extension_offset = client_hello_record_stream.size();
+    client_hello_record_stream.append(psk_extension_wire);
+    binary_t client_hello_record = client_hello_record_stream.get();
     const size_t handshake_length = client_hello_record.size() - 9;
     client_hello_record[6] = static_cast<byte_t>((handshake_length >> 16) & 0xff);
     client_hello_record[7] = static_cast<byte_t>((handshake_length >> 8) & 0xff);
@@ -168,9 +174,11 @@ void test_tls13_hrr_final_server_hello_reuses_selected_cipher_suite() {
 
     // TLS record + ServerHello with a normal random, suite 0x1303, and an
     // empty extension vector. The suite mismatch must be diagnosed first.
-    binary_t server_hello_wire = {0x16, 0x03, 0x03, 0x00, 0x2c, 0x02, 0x00, 0x00, 0x28, 0x03, 0x03};
-    server_hello_wire.insert(server_hello_wire.end(), 32, 0x42);
-    server_hello_wire.insert(server_hello_wire.end(), {0x00, 0x13, 0x03, 0x00, 0x00, 0x00});
+    binary_stream server_hello_stream;
+    server_hello_stream.append(binary_t{0x16, 0x03, 0x03, 0x00, 0x2c, 0x02, 0x00, 0x00, 0x28, 0x03, 0x03})
+        .append_n(32, 0x42)
+        .append(binary_t{0x00, 0x13, 0x03, 0x00, 0x00, 0x00});
+    binary_t server_hello_wire = server_hello_stream.get();
 
     tls_records records;
     ret = records.read(&client, from_server, server_hello_wire);

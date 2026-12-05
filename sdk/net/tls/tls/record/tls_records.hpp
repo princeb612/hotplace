@@ -25,7 +25,8 @@ namespace net {
  * @details Records retain their own session references. Stream TLS writes serialize
  *          records in collection order before invoking the transport callback; DTLS
  *          writes are delegated to the session's datagram record publisher. The collection
- *          uses the generic TLS container's reference-management policy.
+ *          uses the generic TLS container's reference-management policy and retains the first
+ *          insertion/initializer failure until clear() resets the collection.
  */
 class HOTPLACE_NET_API tls_records {
    public:
@@ -63,6 +64,8 @@ class HOTPLACE_NET_API tls_records {
     size_t size() const;
     /** Remove all records and release the references held by the collection. */
     void clear();
+    return_t get_returncode() const;
+    return_t set_returncode(return_t ret);
 
    protected:
    private:

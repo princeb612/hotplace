@@ -2,8 +2,10 @@
 /**
  * @file   testcase_gpt_negotiation_selection.cpp
  * @author GPT
- * @desc   TLS ClientHello extension offers, TLS 1.2 cipher-suite, and compression-method selection tests.
+ * @desc   TLS 1.2 cipher-suite and compression-method selection tests.
  */
+
+#include <list>
 
 #include "testcase_gpt_common.hpp"
 
@@ -39,11 +41,17 @@ static bool test_rewrite_client_hello_cipher_suites(binary_t& message, const bin
         return false;
     }
 
-    message.erase(message.begin() + suites_offset, message.begin() + old_end);
-    message.insert(message.begin() + suites_offset, suites.begin(), suites.end());
-    test_write_u16(message, length_offset, declared_length);
-    test_write_u24(message, 6, static_cast<uint32>(new_handshake_length));
-    test_write_u16(message, 3, static_cast<uint16>(new_record_length));
+    binary_stream rewritten;
+    rewritten.set_endian(true)
+        .append(message.data(), 3)
+        .append(static_cast<uint16>(new_record_length))
+        .append(message.data() + 5, 1)
+        .append24(static_cast<uint32>(new_handshake_length))
+        .append(message.data() + 9, length_offset - 9)
+        .append(declared_length)
+        .append(suites)
+        .append(message.data() + old_end, message.size() - old_end);
+    message = rewritten.get();
     return true;
 }
 
@@ -89,67 +97,17 @@ static bool test_rewrite_client_hello_compression_methods(binary_t& message, con
         return false;
     }
 
-    message.erase(message.begin() + pos, message.begin() + old_end);
-    message.insert(message.begin() + pos, methods.begin(), methods.end());
-    message[compression_methods_length_offset] = static_cast<byte_t>(methods.size());
-    test_write_u24(message, 6, static_cast<uint32>(new_handshake_length));
-    test_write_u16(message, 3, static_cast<uint16>(new_record_length));
-    return true;
-}
-
-static bool test_get_hello_extensions_offset(const binary_t& message, uint8 handshake_type, size_t& extension_offset, bool& field_present) {
-    field_present = false;
-    if ((message.size() < 9) || (0x16 != message[0]) || (handshake_type != message[5]) || (test_read_u16(message, 3) != message.size() - 5) ||
-        (test_read_u24(message, 6) != message.size() - 9)) {
-        return false;
-    }
-
-    const size_t handshake_end = message.size();
-    size_t pos = 9 + 2 + 32;
-    if (pos >= handshake_end) {
-        return false;
-    }
-    size_t session_id_length = message[pos++];
-    if (session_id_length > handshake_end - pos) {
-        return false;
-    }
-    pos += session_id_length;
-
-    if (0x01 == handshake_type) {
-        if (handshake_end - pos < sizeof(uint16)) {
-            return false;
-        }
-        size_t cipher_suites_length = test_read_u16(message, pos);
-        pos += sizeof(uint16);
-        if (cipher_suites_length > handshake_end - pos) {
-            return false;
-        }
-        pos += cipher_suites_length;
-        if (pos >= handshake_end) {
-            return false;
-        }
-        size_t compression_methods_length = message[pos++];
-        if (compression_methods_length > handshake_end - pos) {
-            return false;
-        }
-        pos += compression_methods_length;
-    } else if (0x02 == handshake_type) {
-        if (handshake_end - pos < 3) {
-            return false;
-        }
-        pos += 3;  // cipher_suite and compression_method
-    } else {
-        return false;
-    }
-
-    extension_offset = pos;
-    if (pos == handshake_end) {
-        return true;  // optional field is absent
-    }
-    if (handshake_end - pos < sizeof(uint16)) {
-        return false;
-    }
-    field_present = true;
+    binary_stream rewritten;
+    rewritten.set_endian(true)
+        .append(message.data(), 3)
+        .append(static_cast<uint16>(new_record_length))
+        .append(message.data() + 5, 1)
+        .append24(static_cast<uint32>(new_handshake_length))
+        .append(message.data() + 9, compression_methods_length_offset - 9)
+        .append(static_cast<uint8>(methods.size()))
+        .append(methods)
+        .append(message.data() + old_end, message.size() - old_end);
+    message = rewritten.get();
     return true;
 }
 
@@ -160,21 +118,25 @@ static bool test_replace_hello_extensions_with_empty_vector(binary_t& message, u
         return false;
     }
 
+    size_t record_length = test_read_u16(message, 3);
+    size_t handshake_length = test_read_u24(message, 6);
+    binary_stream rewritten;
+    rewritten.set_endian(true).append(message.data(), 3);
     if (field_present) {
         size_t old_tail_size = message.size() - extension_offset;
-        size_t record_length = test_read_u16(message, 3);
-        size_t handshake_length = test_read_u24(message, 6);
-        message.erase(message.begin() + extension_offset, message.end());
-        message.push_back(0);
-        message.push_back(0);
-        test_write_u16(message, 3, static_cast<uint16>(record_length - old_tail_size + sizeof(uint16)));
-        test_write_u24(message, 6, static_cast<uint32>(handshake_length - old_tail_size + sizeof(uint16)));
+        rewritten.append(static_cast<uint16>(record_length - old_tail_size + sizeof(uint16)))
+            .append(message.data() + 5, 1)
+            .append24(static_cast<uint32>(handshake_length - old_tail_size + sizeof(uint16)))
+            .append(message.data() + 9, extension_offset - 9)
+            .append(static_cast<uint16>(0));
     } else {
-        message.push_back(0);
-        message.push_back(0);
-        test_write_u16(message, 3, static_cast<uint16>(test_read_u16(message, 3) + sizeof(uint16)));
-        test_write_u24(message, 6, test_read_u24(message, 6) + sizeof(uint16));
+        rewritten.append(static_cast<uint16>(record_length + sizeof(uint16)))
+            .append(message.data() + 5, 1)
+            .append24(static_cast<uint32>(handshake_length + sizeof(uint16)))
+            .append(message.data() + 9, message.size() - 9)
+            .append(static_cast<uint16>(0));
     }
+    message = rewritten.get();
     return true;
 }
 
@@ -206,7 +168,7 @@ static return_t test_build_tls12_server_hello_with_empty_extensions(tls_session&
     hello->set_version(tls1_2);
     ret = hello->set_cipher_suite(0xc02f);
     if (errorcode_t::success != ret) {
-        delete hello;
+        hello->release();
         return ret;
     }
     hello->set_random(binary_t(32, 0x5a));
@@ -264,7 +226,7 @@ static return_t test_build_tls12_server_hello_for_cipher_suite(tls_session& clie
         ret = server_hello->set_cipher_suite(selected_cipher_suite);
     }
     if (errorcode_t::success != ret) {
-        delete server_hello;
+        server_hello->release();
         return ret;
     }
     server_hello->set_random(binary_t(32, 0x5a));
@@ -363,7 +325,12 @@ static void test_tls12_serverhello_cipher_suite_selection() {
         if (false == parsed_offset || (extension_offset < 3)) {
             return;
         }
-        test_write_u16(wire, extension_offset - 3, 0xc030);
+        binary_stream rewritten;
+        rewritten.set_endian(true)
+            .append(wire.data(), extension_offset - 3)
+            .append(static_cast<uint16>(0xc030))
+            .append(wire.data() + extension_offset - 1, wire.size() - (extension_offset - 1));
+        wire = rewritten.get();
 
         tls_record_handshake incoming(&client);
         size_t pos = 0;
@@ -527,30 +494,30 @@ static void test_tls_serverhello_scsv_only_offer_cannot_select_suite() {
     uint8 session_id_len = client_hello[client_hello_pos++];
     binary_t session_id(client_hello.begin() + client_hello_pos, client_hello.begin() + client_hello_pos + session_id_len);
 
-    binary_t body;
-    body.push_back(0x03);
-    body.push_back(0x03);              // TLS 1.2 ServerHello version
-    body.resize(body.size() + 32, 0);  // random
-    body.push_back(session_id_len);
-    body.insert(body.end(), session_id.begin(), session_id.end());
-    body.push_back(0xc0);
-    body.push_back(0x2f);  // supported TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, but not offered
-    body.push_back(0);     // null compression; extensions omitted
+    binary_stream body_builder;
+    body_builder.set_endian(true)
+        .append(uint16(0x0303))  // TLS 1.2 ServerHello version
+        .append_n(32, 0x00)      // random
+        .append(session_id_len)
+        .append(session_id)
+        .append(uint16(0xc02f))  // supported TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, but not offered
+        .append(uint8(0));       // null compression; extensions omitted
+    const binary_t& body = body_builder.get();
 
-    binary_t handshake;
-    handshake.push_back(0x02);  // server_hello
-    handshake.push_back(static_cast<byte_t>(body.size() >> 16));
-    handshake.push_back(static_cast<byte_t>(body.size() >> 8));
-    handshake.push_back(static_cast<byte_t>(body.size()));
-    handshake.insert(handshake.end(), body.begin(), body.end());
+    binary_stream handshake_builder;
+    handshake_builder.set_endian(true)
+        .append(uint8(0x02))  // server_hello
+        .append24(t_narrow_cast<uint32>(body.size()))
+        .append(body);
+    const binary_t& handshake = handshake_builder.get();
 
-    binary_t server_hello;
-    server_hello.push_back(0x16);
-    server_hello.push_back(0x03);
-    server_hello.push_back(0x03);
-    server_hello.push_back(static_cast<byte_t>(handshake.size() >> 8));
-    server_hello.push_back(static_cast<byte_t>(handshake.size()));
-    server_hello.insert(server_hello.end(), handshake.begin(), handshake.end());
+    binary_stream server_hello_builder;
+    server_hello_builder.set_endian(true)
+        .append(uint8(0x16))  // handshake record
+        .append(uint16(0x0303))
+        .append(t_narrow_cast<uint16>(handshake.size()))
+        .append(handshake);
+    binary_t server_hello = server_hello_builder.get();
 
     tls_records records;
     ret = records.read(&client_session, from_server, server_hello);
@@ -699,8 +666,8 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
     // Expected: retain only suites for which a compatible signing identity and offered signature scheme exist.
     _test_case.begin("TLS 1.2 cipher-suite selection checks the ClientHello signature_algorithms offer");
 
-    hotplace::crypto::EVP_PKEY_CTX_ptr keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
-    hotplace::crypto::EVP_PKEY_ptr pkey;
+    EVP_PKEY_CTX_ptr keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+    EVP_PKEY_ptr pkey;
     EVP_PKEY* generated_key = nullptr;
     bool key_generated = (nullptr != keygen) && (1 == EVP_PKEY_keygen_init(keygen.get())) && (1 == EVP_PKEY_CTX_set_rsa_keygen_bits(keygen.get(), 2048)) &&
                          (1 == EVP_PKEY_keygen(keygen.get(), &generated_key));
@@ -710,8 +677,8 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
         return;
     }
 
-    hotplace::crypto::EVP_PKEY_CTX_ptr ec_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
-    hotplace::crypto::EVP_PKEY_ptr ec_pkey;
+    EVP_PKEY_CTX_ptr ec_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
+    EVP_PKEY_ptr ec_pkey;
     EVP_PKEY* generated_ec_key = nullptr;
     bool ec_key_generated = (nullptr != ec_keygen) && (1 == EVP_PKEY_keygen_init(ec_keygen.get())) &&
                             (1 == EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ec_keygen.get(), NID_X9_62_prime256v1)) &&
@@ -725,9 +692,9 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
     auto tlsadvisor = tls_advisor::get_instance();
     auto& certs = tlsadvisor->get_certs();
     struct cert_store_scope_t {
-        hotplace::crypto::crypto_key& keys;
-        hotplace::crypto::crypto_key saved;
-        explicit cert_store_scope_t(hotplace::crypto::crypto_key& store) : keys(store), saved(store) { keys.clear(); }
+        crypto_key& keys;
+        crypto_key saved;
+        explicit cert_store_scope_t(crypto_key& store) : keys(store), saved(store) { keys.clear(); }
         ~cert_store_scope_t() {
             keys.clear();
             keys = saved;
@@ -833,7 +800,7 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
                                   "do not send renegotiation_info when the ClientHello omitted both the extension and SCSV");
             }
         } else if (nullptr != hello) {
-            delete hello;
+            hello->release();
         }
     }
 
@@ -861,8 +828,8 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
     // A compatible global key must remain selectable when a same-type local
     // key shadows it by lookup order but cannot satisfy the offered curve.
     _test_case.begin("TLS 1.2 identity selection falls back to a compatible global key");
-    hotplace::crypto::EVP_PKEY_CTX_ptr ec384_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
-    hotplace::crypto::EVP_PKEY_ptr ec384_pkey;
+    EVP_PKEY_CTX_ptr ec384_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
+    EVP_PKEY_ptr ec384_pkey;
     EVP_PKEY* generated_ec384_key = nullptr;
     bool ec384_key_generated = (nullptr != ec384_keygen) && (1 == EVP_PKEY_keygen_init(ec384_keygen.get())) &&
                                (1 == EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ec384_keygen.get(), NID_secp384r1)) &&
@@ -905,8 +872,8 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
     // When both stores contain compatible identities, preserve the established
     // session-local-before-global preference.
     _test_case.begin("TLS 1.2 identity selection prefers a compatible session-local key");
-    hotplace::crypto::EVP_PKEY_CTX_ptr local_ec_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
-    hotplace::crypto::EVP_PKEY_ptr local_ec_pkey;
+    EVP_PKEY_CTX_ptr local_ec_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
+    EVP_PKEY_ptr local_ec_pkey;
     EVP_PKEY* generated_local_ec_key = nullptr;
     bool local_ec_key_generated = (nullptr != local_ec_keygen) && (1 == EVP_PKEY_keygen_init(local_ec_keygen.get())) &&
                                   (1 == EVP_PKEY_CTX_set_ec_paramgen_curve_nid(local_ec_keygen.get(), NID_X9_62_prime256v1)) &&
@@ -972,308 +939,19 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
     }
 }
 
-static return_t test_build_tls12_server_hello_with_extension_response(tls_session& client, tls_session& server, tls_extension_type_t extension_type, bool offer_extension,
-                                                                      binary_t& wire) {
-    client.set_type(session_type_t::tls);
-    client.get_tls_protection().set_tls_version(tls1_2);
-
-    auto client_hello = new tls_handshake_client_hello(&client);
-    client_hello->add_ciphersuite(0xc02f);
-    if (offer_extension) {
-        client_hello->get_extensions().add(extension_type, from_client, client_hello, nullptr);
-    }
-
-    tls_record_handshake client_record(&client);
-    client_record << client_hello;
-    binary_t client_hello_wire;
-    return_t ret = client_record.write(from_client, client_hello_wire);
-    if (errorcode_t::success != ret) {
-        return ret;
-    }
-
-    server.set_type(session_type_t::tls);
-    server.get_tls_protection().set_tls_version(tls1_2);
-    tls_records incoming_client_hello;
-    ret = incoming_client_hello.read(&server, from_client, client_hello_wire);
-    if (errorcode_t::success != ret) {
-        return ret;
-    }
-
-    // Keep the synthetic server writer independent from the client's parsed
-    // ClientHello offer so the client can exercise receive-side rejection.
-    if (false == offer_extension) {
-        server.get_tls_protection().get_protection_context().add_client_hello_extension_type(static_cast<uint16>(extension_type));
-    }
-    server.get_tls_protection().set_tls_version(tls1_2);
-
-    auto server_hello = new tls_handshake_server_hello(&server);
-    server_hello->set_version(tls1_2);
-    ret = server_hello->set_cipher_suite(0xc02f);
-    if (errorcode_t::success != ret) {
-        delete server_hello;
-        return ret;
-    }
-    server_hello->set_random(binary_t(32, 0x5a));
-    server_hello->get_extensions().add(extension_type, from_server, server_hello, nullptr);
-
-    tls_record_handshake server_record(&server);
-    server_record << server_hello;
-    return server_record.write(from_server, wire);
-}
-
-static return_t test_write_tls12_serverhello_extension_response(bool offer_extension, tls_extension_type_t offered_type, tls_extension_type_t response_type,
-                                                                bool add_response_extension, bool force_ems, binary_t& wire) {
-    tls_session server;
-    server.set_type(session_type_t::tls);
-
-    auto client_hello = new tls_handshake_client_hello(&server);
-    client_hello->add_ciphersuite(0xc02f);
-    if (offer_extension) {
-        client_hello->get_extensions().add(offered_type, from_client, client_hello, nullptr);
-    }
-    tls_record_handshake client_record(&server);
-    client_record << client_hello;
-    binary_t client_hello_wire;
-    return_t ret = client_record.write(from_client, client_hello_wire);
-    if (errorcode_t::success != ret) {
-        return ret;
-    }
-
-    tls_records incoming_client_hello;
-    ret = incoming_client_hello.read(&server, from_client, client_hello_wire);
-    if (errorcode_t::success != ret) {
-        return ret;
-    }
-    server.get_tls_protection().set_tls_version(tls1_2);
-
-    auto server_hello = new tls_handshake_server_hello(&server);
-    server_hello->set_version(tls1_2);
-    ret = server_hello->set_cipher_suite(0xc02f);
-    if (errorcode_t::success != ret) {
-        delete server_hello;
-        return ret;
-    }
-    server_hello->set_random(binary_t(32, 0x5a));
-    if (add_response_extension) {
-        server_hello->get_extensions().add(response_type, from_server, server_hello, nullptr);
-    }
-    if (force_ems) {
-        server.get_keyvalue().set(session_extended_master_secret, 1);
-    }
-
-    tls_record_handshake server_record(&server);
-    server_record << server_hello;
-    return server_record.write(from_server, wire);
-}
-
-static void test_tls12_serverhello_writer_extension_offer_validation() {
-    const auto run_case = [](bool offer_extension, tls_extension_type_t offered_type, tls_extension_type_t response_type, bool add_response_extension, bool force_ems,
-                             bool expected_success, const char* label) -> void {
-        _test_case.begin(label);
-        binary_t wire;
-        return_t ret = test_write_tls12_serverhello_extension_response(offer_extension, offered_type, response_type, add_response_extension, force_ems, wire);
-        if (expected_success) {
-            _test_case.test(ret, __FUNCTION__, "serialize a TLS 1.2 ServerHello whose response extensions were offered");
-            _test_case.assert(false == wire.empty(), __FUNCTION__, "emit the accepted ServerHello bytes");
-        } else {
-            _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "refuse an unoffered TLS 1.2 ServerHello extension");
-            _test_case.assert(wire.empty(), __FUNCTION__, "emit no partial ServerHello bytes after writer refusal");
-        }
-    };
-
-    run_case(false, tls_extension_type_t::extended_master_secret, tls_extension_type_t::extended_master_secret, true, false, false,
-             "TLS 1.2 ServerHello writer refuses an unoffered explicit known extension");
-    run_case(false, static_cast<tls_extension_type_t>(0xfafa), static_cast<tls_extension_type_t>(0xfafa), true, false, false,
-             "TLS 1.2 ServerHello writer refuses an unoffered explicit unknown extension");
-    run_case(false, tls_extension_type_t::extended_master_secret, tls_extension_type_t::extended_master_secret, false, true, false,
-             "TLS 1.2 ServerHello writer refuses an unoffered automatically added EMS extension");
-    run_case(true, tls_extension_type_t::extended_master_secret, tls_extension_type_t::extended_master_secret, false, false, true,
-             "TLS 1.2 ServerHello writer accepts automatically added offered EMS");
-    run_case(true, static_cast<tls_extension_type_t>(0xfafa), static_cast<tls_extension_type_t>(0xfafa), true, false, true,
-             "TLS 1.2 ServerHello writer accepts an offered unknown extension");
-}
-
-static void test_tls12_serverhello_extension_offer_validation() {
-    // Scenario under test: a TLS 1.2 ServerHello extension response must match the current ClientHello offer.
-    // Action: exercise known and unknown extension types on both offered and unoffered paths.
-    // Expected: accept offered response types and reject every unoffered response with one fatal unsupported_extension.
-    const auto run_case = [](tls_extension_type_t extension_type, bool offer_extension, bool expected_success, const char* label) -> void {
-        _test_case.begin(label);
-        tls_session client;
-        tls_session server;
-        binary_t wire;
-        return_t ret = test_build_tls12_server_hello_with_extension_response(client, server, extension_type, offer_extension, wire);
-        _test_case.test(ret, __FUNCTION__, "construct a TLS 1.2 ServerHello carrying the selected response extension");
-        if (errorcode_t::success != ret) {
-            return;
-        }
-
-        tls_records incoming;
-        ret = incoming.read(&client, from_server, wire);
-        if (expected_success) {
-            _test_case.test(ret, __FUNCTION__, "accept a ServerHello extension that was present in the ClientHello offer");
-            _test_case.assert(0 != (client.get_session_status() & session_status_server_hello), __FUNCTION__,
-                              "advance the handshake after accepting an offered ServerHello extension");
-        } else {
-            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject a ServerHello extension absent from the ClientHello offer");
-            std::set<tls_alertdesc_t> alerts;
-            size_t count = test_collect_fatal_alerts(client, from_server, alerts);
-            _test_case.assert((1 == count) && (alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unsupported_extension}), __FUNCTION__,
-                              "queue exactly one fatal unsupported_extension for an unoffered ServerHello extension");
-            _test_case.assert(0 == client.get_session_status(), __FUNCTION__, "terminate the handshake after an unoffered extension response");
-        }
-    };
-
-    run_case(tls_extension_type_t::extended_master_secret, true, true, "TLS 1.2 accepts an offered known ServerHello extension");
-    run_case(tls_extension_type_t::extended_master_secret, false, false, "TLS 1.2 rejects an unoffered known ServerHello extension");
-    run_case(static_cast<tls_extension_type_t>(0xfafa), true, true, "TLS 1.2 accepts an offered unknown ServerHello extension");
-    run_case(static_cast<tls_extension_type_t>(0xfafb), false, false, "TLS 1.2 rejects an unoffered unknown ServerHello extension");
-}
-
-static void test_tls_clienthello_extension_offer_capture() {
-    // Scenario under test: retain the exact extension types from the current ClientHello.
-    // Action: serialize and parse a ClientHello containing known, unknown, and suppressed extensions.
-    // Expected: only wire-present extensions are recorded, SCSV permits renegotiation_info, and selection preserves the offer.
-    _test_case.begin("ClientHello extension offer capture preserves only wire-present extension types");
-
-    tls_session client;
-    client.set_type(session_type_t::tls);
-    client.get_tls_protection().set_tls_version(tls1_2);
-    auto client_hello = new tls_handshake_client_hello(&client);
-    client_hello->add_ciphersuite(0xc02f);
-    client_hello->get_extensions().add(tls_extension_type_t::extended_master_secret, from_client, client_hello, nullptr);
-    client_hello->get_extensions().add(static_cast<tls_extension_type_t>(0xfafa), from_client, client_hello, nullptr);
-    // The configured PSK extension is suppressed by the TLS 1.2 one-RTT writer.
-    client_hello->get_extensions().add(tls_extension_type_t::pre_shared_key, from_client, client_hello, nullptr);
-    _test_case.assert(nullptr != client_hello->get_extensions().get(tls_extension_type_t::pre_shared_key), __FUNCTION__,
-                      "attach the configured PSK extension before testing the writer's suppression behavior");
-
-    tls_record_handshake client_record(&client);
-    client_record << client_hello;
-    binary_t wire;
-    return_t ret = client_record.write(from_client, wire);
-    _test_case.test(ret, __FUNCTION__, "serialize the ClientHello with a suppressed PSK extension");
-    if (errorcode_t::success != ret) {
-        return;
-    }
-
-    auto& client_offer = client.get_tls_protection().get_protection_context();
-    _test_case.assert(client_offer.has_client_hello_extension_offer(), __FUNCTION__, "mark the serialized ClientHello offer as observed");
-    _test_case.assert(client_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::extended_master_secret)), __FUNCTION__,
-                      "record the emitted known EMS extension");
-    _test_case.assert(client_offer.is_client_hello_extension_type_offered(0xfafa), __FUNCTION__, "record the emitted unknown extension type");
-    _test_case.assert(false == client_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::pre_shared_key)), __FUNCTION__,
-                      "do not record a configured extension omitted from the serialized ClientHello");
-    _test_case.assert(client_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::renegotiation_info)), __FUNCTION__,
-                      "allow the RFC 5746 renegotiation_info response authorized by the automatically added SCSV");
-
-    tls_session server;
-    server.set_type(session_type_t::tls);
-    tls_records incoming;
-    ret = incoming.read(&server, from_client, wire);
-    _test_case.test(ret, __FUNCTION__, "parse the serialized ClientHello at the server");
-    if (errorcode_t::success != ret) {
-        return;
-    }
-    auto& server_offer = server.get_tls_protection().get_protection_context();
-    _test_case.assert(server_offer.has_client_hello_extension_offer(), __FUNCTION__, "mark the received ClientHello offer as observed");
-    _test_case.assert(server_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::extended_master_secret)), __FUNCTION__,
-                      "record the received known EMS extension");
-    _test_case.assert(server_offer.is_client_hello_extension_type_offered(0xfafa), __FUNCTION__, "record the received unknown extension type");
-    _test_case.assert(false == server_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::pre_shared_key)), __FUNCTION__,
-                      "do not record the suppressed PSK extension at the server");
-    _test_case.assert(server_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::renegotiation_info)), __FUNCTION__,
-                      "record the SCSV-authorized renegotiation_info response exception at the server");
-    _test_case.assert(1 == server.get_keyvalue().get(session_tls12_secure_renegotiation_offered), __FUNCTION__,
-                      "retain the initial ClientHello SCSV secure-renegotiation signal on the server");
-
-    server.get_tls_protection().set_tls_version(tls1_2);
-    auto server_hello = new tls_handshake_server_hello(&server);
-    server_hello->set_version(tls1_2);
-    server_hello->set_random(binary_t(32, 0x5a));
-    ret = server_hello->set_cipher_suite(0xc02f);
-    _test_case.test(ret, __FUNCTION__, "select the cipher suite offered by the SCSV-bearing ClientHello");
-    if (errorcode_t::success == ret) {
-        tls_record_handshake server_record(&server);
-        server_record << server_hello;
-        binary_t server_hello_wire;
-        ret = server_record.write(from_server, server_hello_wire);
-        _test_case.test(ret, __FUNCTION__, "serialize the TLS 1.2 ServerHello response to the initial SCSV");
-        if (errorcode_t::success == ret) {
-            size_t extension_offset = 0;
-            bool extension_field_present = false;
-            bool parsed = test_get_hello_extensions_offset(server_hello_wire, 0x02, extension_offset, extension_field_present);
-            _test_case.assert(parsed && extension_field_present, __FUNCTION__, "locate the serialized ServerHello extension vector");
-            bool renegotiation_info_present = false;
-            if (parsed && extension_field_present) {
-                size_t extension_length = test_read_u16(server_hello_wire, extension_offset);
-                size_t pos = extension_offset + sizeof(uint16);
-                size_t end = pos + extension_length;
-                while (pos + 2 * sizeof(uint16) <= end) {
-                    uint16 extension_type = test_read_u16(server_hello_wire, pos);
-                    uint16 length = test_read_u16(server_hello_wire, pos + sizeof(uint16));
-                    pos += 2 * sizeof(uint16);
-                    if (length > end - pos) {
-                        break;
-                    }
-                    if (static_cast<uint16>(tls_extension_type_t::renegotiation_info) == extension_type) {
-                        renegotiation_info_present = true;
-                    }
-                    pos += length;
-                }
-            }
-            _test_case.assert(renegotiation_info_present, __FUNCTION__, "emit renegotiation_info in ServerHello when the initial ClientHello used SCSV");
-        }
-    } else {
-        delete server_hello;
-    }
-
-    tls_session selection_session;
-    selection_session.set_type(session_type_t::tls);
-    auto& selection_context = selection_session.get_tls_protection().get_protection_context();
-    selection_context.begin_client_hello_extension_offer();
-    selection_context.add_client_hello_extension_type(0xfafa);
-    selection_context.begin_client_hello_extension_offer();
-    selection_context.add_client_hello_extension_type(0xfafb);
-    _test_case.assert(false == selection_context.is_client_hello_extension_type_offered(0xfafa), __FUNCTION__,
-                      "replace the previous ClientHello offer on a new handshake");
-    selection_context.add_cipher_suite(0x1301).add_supported_version(tls1_3);
-    auto peer_offer = selection_context;
-    ret = selection_context.select_from(peer_offer, &selection_session, tls1_3, tls1_3);
-    _test_case.test(ret, __FUNCTION__, "select negotiated capabilities from the ClientHello offer");
-    _test_case.assert(selection_context.get0_cipher_suite() == 0x1301, __FUNCTION__, "select the offered TLS 1.3 cipher suite");
-    _test_case.assert(selection_context.get0_supported_version() == tls1_3, __FUNCTION__, "select the offered TLS 1.3 version");
-    _test_case.assert(selection_context.has_client_hello_extension_offer() && selection_context.is_client_hello_extension_type_offered(0xfafb), __FUNCTION__,
-                      "preserve the current ClientHello extension offer while select_from clears derived negotiation state");
-
-    selection_context.begin_client_hello_extension_offer();
-    selection_context.add_client_hello_extension_type(0xfafc);
-    selection_session.reset_session_status();
-    _test_case.assert(false == selection_context.has_client_hello_extension_offer(), __FUNCTION__,
-                      "clear the previous ClientHello extension offer after a fatal handshake reset");
-    _test_case.assert(false == selection_context.is_client_hello_extension_type_offered(0xfafc), __FUNCTION__,
-                      "do not expose stale extension types after a fatal handshake reset");
-
-    selection_context.begin_client_hello_extension_offer();
-    _test_case.assert(selection_context.has_client_hello_extension_offer(), __FUNCTION__, "retain the observed marker for a present empty ClientHello extension vector");
-    _test_case.assert(false == selection_context.is_client_hello_extension_type_offered(0xfafb), __FUNCTION__,
-                      "distinguish an observed empty extension offer from an unobserved offer");
-
-    tls_session refusal_session;
-    auto& refusal_context = refusal_session.get_tls_protection().get_protection_context();
-    refusal_context.begin_client_hello_extension_offer();
-    refusal_context.add_client_hello_extension_type(0xfafd);
-    refusal_session.restore_session_after_renegotiation_refusal();
-    _test_case.assert(refusal_context.has_client_hello_extension_offer() && refusal_context.is_client_hello_extension_type_offered(0xfafd), __FUNCTION__,
-                      "preserve the established connection's ClientHello offer when renegotiation is refused");
-}
+void testcase_gpt_negotiation_groups();
+void testcase_gpt_negotiation_extensions();
 
 void testcase_gpt_negotiation_selection() {
-    test_tls12_serverhello_writer_extension_offer_validation();
-    test_tls12_serverhello_extension_offer_validation();
-    test_tls_clienthello_extension_offer_capture();
-    test_tls12_cipher_suite_selection_checks_signature_algorithms();
+    // Validate extension-offer invariants before TLS 1.2 selection policy.
+    testcase_gpt_negotiation_extensions();
+
+    // Continue with TLS 1.2 compression and cipher-suite selection policy.
+    test_tls12_compression_method_selection();
     test_tls12_serverhello_cipher_suite_selection();
     test_tls_serverhello_scsv_only_offer_cannot_select_suite();
-    test_tls12_compression_method_selection();
+    test_tls12_cipher_suite_selection_checks_signature_algorithms();
+
+    // Finish with TLS 1.2/1.3 supported-group eligibility and PQC negotiation.
+    testcase_gpt_negotiation_groups();
 }

@@ -231,8 +231,9 @@ static void test_tls12_record_sequence_no_wrap() {
         _test_case.assert(1 == test_count_fatal_alert(writer, from_client, tls_alertdesc_t::internal_error), function_name,
                           "queue fatal internal_error for TLS 1.2 write-sequence exhaustion");
 
-        binary_t terminal_wire{0x17, 0x03, 0x03, static_cast<byte_t>(ciphertext_size >> 8), static_cast<byte_t>(ciphertext_size)};
-        terminal_wire.insert(terminal_wire.end(), ciphertext_size, 0);
+        binary_stream terminal_wire_builder;
+        terminal_wire_builder.set_endian(true).append(uint8(0x17)).append(uint8(0x03)).append(uint8(0x03)).append(ciphertext_size).append_n(ciphertext_size, 0x00);
+        const binary_t& terminal_wire = terminal_wire_builder.get();
         tls12_no_reserve_test_record blocked_inbound(&reader);
         pos = 0;
         ret = blocked_inbound.read(from_client, terminal_wire.data(), terminal_wire.size(), pos);
