@@ -592,8 +592,14 @@ static void test_tls13_pha_finished_failure_sends_protected_alert_loopback_tcp()
 }
 
 void testcase_gpt_loopback_tcp_pha_failure() {
+    auto measure = [](const char* testcase, const char* scope_name, void (*action)()) {
+        _test_case.begin(testcase);
+        timescope elapsed(_test_case, scope_name);
+        action();
+    };
+
     // Fail CertificateVerify authentication before reaching Finished.
-    test_tls13_pha_certificate_verify_failure_sends_protected_alert_loopback_tcp();
+    measure("gpt.loopback_tcp.pha_failure.certificate_verify", "dispatch", test_tls13_pha_certificate_verify_failure_sends_protected_alert_loopback_tcp);
     // Then fail Finished authentication after a valid CertificateVerify.
-    test_tls13_pha_finished_failure_sends_protected_alert_loopback_tcp();
+    measure("gpt.loopback_tcp.pha_failure.finished", "dispatch", test_tls13_pha_finished_failure_sends_protected_alert_loopback_tcp);
 }

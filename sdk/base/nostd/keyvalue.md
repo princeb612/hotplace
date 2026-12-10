@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -19,6 +19,8 @@
 ## 2. Data Model
 
 The main type is `t_stringkey_value<TYPE>`. It stores values by string key, protects access with a `critical_section`, and maintains separate ordering maps alongside the value map. The default value type is `std::string`; `operator[]` uses string-specific conversion, so callers should not assume every `TYPE` behaves as a fully generic mapped value.
+
+The same header also defines the separate generic `t_key_value<KEY, TYPE>` map. Unlike the string-key wrapper, it does not maintain insertion-order indexes; it provides typed-key storage, atomic access/increment operations, copy/assignment operations, and an optional instance-local observation hook.
 
 ## 3. Behavior Model
 
@@ -41,6 +43,14 @@ Duplicate-key behavior depends on the selected mode; see the operation rules bel
 - remove() removes a key, and clear() resets values and ordering state.
 - copy(), copyfrom(), and copyto() transfer entries between maps. kv_move clears the destination before copying, kv_update overwrites duplicate keys, and kv_keep preserves existing destination values.
 - key_value_case_sensitive controls whether lookup keys are normalized to lowercase. The default constructor enables case-sensitive keys.
+
+### Generic typed map and observation hook
+
+`t_key_value<KEY, TYPE>` is a separate typed-key map. Its `set()`, `get()`, `access()`, `inc()`, and `remove()` methods serialize map access with a critical section. `access(key, false)` reads the current value while creating a default-valued entry if absent; `access(key, true)` returns the current value and increments the stored value. `inc()` increments and returns the updated value. `copyfrom()` rejects a null source and treats self-copy as success; copy assignment and `copyfrom()` replace the destination map.
+
+The optional `set_hook(handler, parameter)` / `clear_hook()` pair installs an observer on one `t_key_value` instance. `get()` returns a default-constructed value for a missing key; the corresponding hook event distinguishes that case through `after_exists == false`. Events identify the operation (`set`, `get`, `access`, `increment`, `remove`, `assign`, or `copyfrom`), owner/source, key, and before/after existence and values. The callback runs after the key-value critical section has been released, so it can filter keys or use a debugger breakpoint without running under the map lock. The before/after value pointers are valid only during the callback. The hook is opt-in and instance-local; when disabled, an atomic enabled flag avoids taking the hook mutex on the normal path. Copy/assignment replacement notifications are reported per key, with the before/after state supplied in each event.
+
+This hook is an observation/debugging facility, not a transaction callback or a mechanism for vetoing mutations. Keep callback state thread-safe when the same map is used by multiple threads.
 
 ### Concrete caller path: HTTP query parameters in OAuth 2.0
 

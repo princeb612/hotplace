@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1132
-- Source base : Revision 1132
+- Source revision: 1146
+- Source base : Revision 1146
 - Review question: how does the wire representation change as the study moves from TLS records to DTLS datagrams and then to QUIC packets?
 
 ## 1. Perspective
@@ -640,7 +640,7 @@ Related material can be grouped along the following axes.
 
 ## 22. Current Status
 
-The current TLS → DTLS → QUIC path in hotplace is better understood as the result of repeatedly studying and implementing the protocols and using each stage to strengthen understanding of the others, rather than as one finished "protocol stack product". The QUIC subsystem has packet, frame, stream, `quic_session`, and packet-publisher components, but the server-side `network_session_manager::get_quic_session()` integration is only declared and the generic `network_server` datagram path does not yet use it. QUIC protocol-session state (`quic_session`) must therefore be distinguished from the server I/O session (`network_session`).
+The current TLS → DTLS → QUIC path in hotplace is better understood as the result of repeatedly studying and implementing the protocols and using each stage to strengthen understanding of the others, rather than as one finished "protocol stack product". The QUIC subsystem has packet, frame, stream, `quic_session`, and packet-publisher components, but the server-side `network_session_manager::get_quic_session()` integration is only declared and the generic `network_server` datagram path does not yet use it. QUIC protocol-session state (`quic_session`) must therefore be distinguished from the server I/O session (`network_session`). At the packet layer, `quic_packet_builder` derives packet-type interpretation from the session's QUIC v1/v2 type and header bits; the versions share TLS 1.3 handshake semantics but use different long-header type mappings, Initial salts, and HKDF labels. RFC 9001's four encryption levels map to three packet-number spaces: 0-RTT and 1-RTT share Application Data packet-number space while retaining distinct protection keys.
 
 The core path is:
 
@@ -660,19 +660,65 @@ QUIC
 transport + TLS integration
 ```
 
-At the public Revision 1132 checkpoint, the TLS study also has a verified TLS 1.3 resumption/0-RTT conformance layer. The implementation keeps the PSK identity and binder vectors aligned, computes each binder with its ticket's associated hash, checks the selected identity and offered key-exchange mode, and validates early-data acceptance against identity zero and the selected ticket's version, cipher suite, and ALPN. The record-processing boundary separately limits ciphertext retained while the early-data decision is pending and ciphertext skipped after rejection; these are not the ticket's plaintext `max_early_data_size` allowance.
+At the public Revision 1132 checkpoint, the TLS study had a verified
+TLS 1.3 resumption/0-RTT conformance layer. The implementation keeps the PSK
+identity and binder vectors aligned, computes each binder with its ticket's
+associated hash, checks the selected identity and offered key-exchange mode,
+and validates early-data acceptance against identity zero and the selected
+ticket's version, cipher suite, and ALPN. The record-processing boundary
+separately limits ciphertext retained while the early-data decision is pending
+and ciphertext skipped after rejection; these are not the ticket's plaintext
+`max_early_data_size` allowance.
 
-The relevant public source paths include `tls_extension_pre_shared_key`,
-`tls_extension_psk_key_exchange_modes`, `tls_extension_early_data`,
-`tls_extensions`, `tls_handshake_client_hello`,
-`tls_handshake_server_hello`, and `tls_record_application_data`. Focused
-regressions are maintained in `testcase_gpt_psk.cpp`,
-`testcase_gpt_psk_offer.cpp`, and `testcase_gpt_early_data.cpp`.
-The user reports the public Release CTest run passed all 12 tests (0 failures),
-including `test-tls`.
+A source comparison across Revisions 1133–1145 shows several additional
+lifecycle and negotiation developments:
 
-This checkpoint updates the protocol-state and record-boundary evidence; it
-does not change the historical TLS → DTLS → QUIC development sequence.
+- **TLS 1.2 renegotiation:** peer-initiated HelloRequest handling, secure
+  renegotiation state, CCS activation, sequence-reserve behavior, and
+  loopback regression coverage.
+- **TLS 1.3 KeyUpdate:** message validation, current-key record protection,
+  per-direction traffic-secret/key/IV generation, request/response handling,
+  and generation-limit enforcement.
+- **TLS 1.3 post-handshake authentication:** server-side request composition,
+  request-context correlation, and client Certificate/CertificateVerify/
+  Finished or empty-Certificate response handling.
+- **PQC and hybrid key-share negotiation:** the peer's `supported_groups`
+  list is distinct from its actual ClientHello `key_share` values. The
+  implementation filters groups by version, local policy, and provider
+  capability, prefers eligible PQC groups while preserving peer order within
+  the PQC/classical groups, and validates key shares against the filtered
+  supported-group set. HelloRetryRequest then requests the selected group's
+  share when it was not sent in ClientHello1.
+- **Session and record lifecycle:** resumption-ticket stores, Finished/CCS
+  transitions, traffic-key usage/generation state, record sequence limits,
+  and alert/transport retirement handling gained more explicit boundaries.
+- **DTLS 1.3 ACK boundary:** ACK content type 26 identifies acknowledged DTLS records by epoch and record sequence number; it does not acknowledge handshake `message_seq`. The current `tls_record_ack` parser reads the length-prefixed vector but does not expose the parsed numbers as application state, and its writer emits an empty vector. This is not evidence of a complete ACK/loss-recovery manager.
+
+These post-handshake mechanisms are not interchangeable:
+
+```text
+completed handshake
+   ├─ TLS 1.3 KeyUpdate
+   │    rotate one direction's application traffic keys
+   ├─ TLS 1.3 post-handshake authentication
+   │    authenticate or decline a correlated client-identity request
+   └─ TLS 1.2 renegotiation
+        run another TLS 1.2 handshake on the connection
+```
+
+The focused source-level regression groups are organized under
+`test/testcase/tls/gpt/negotiation/` (group/key-share/PQC and PSK selection),
+`test/testcase/tls/gpt/post_handshake/` (KeyUpdate, PHA, and ticket lifecycle),
+`test/testcase/tls/gpt/renegotiation/`, and
+`test/testcase/tls/gpt/record/`. These directories establish the presence of
+registered regression scenarios; this review does not treat source presence
+as proof that each test was executed.
+
+The project handoff records a user-reported public Release CTest run at
+Revision 1146 passing all 12 targets, including `test-tls`. This documentation
+audit did not rerun that test suite. Revision 1146 itself fixes a callback
+session lifetime in the external-PSK loopback regression and does not introduce
+another protocol feature.
 
 Throughout this process, test vectors, packet captures, debug logs, and OpenSSL comparisons have served as important validation methods.
 

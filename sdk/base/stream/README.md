@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -64,7 +64,7 @@ caller
 - `bufferio` may reallocate or consolidate storage during mutation or retrieval, so callers should not assume a returned data pointer remains stable across subsequent operations.
 - `splitter` normally owns copied or moved input data. The `splitter_noalloc` path can retain a caller-owned pointer, which must remain valid through `run()`.
 - The directory contains both byte-oriented and text-oriented APIs. The selected type matters: text formatting does not automatically provide protocol framing or wire-format semantics.
-- `binary_stream` assembles primitive binary values; it does not by itself define a complete protocol message layout. The caller supplies field order, widths, and validation.
+- `binary_stream` assembles and reads primitive binary values with an endian policy, including 24-bit and 48-bit fields; it does not by itself define a complete protocol message layout. The caller supplies field order, widths, and protocol validation.
 - Stream buffer lifetime and input ownership are API-specific. Inspect the exact operation's return type and ownership contract before retaining a pointer or view.
 
 ## 4. Relationships

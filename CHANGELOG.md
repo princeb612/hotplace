@@ -40,7 +40,30 @@
     * CBOR
 
 * details
-  * Revision 1146
+  * Revision 1147
+    * Reduce unnecessary delays during TLS connection shutdown
+  * Revision 1145
+    * TLS 1.3 external PSK (credential store, PSK-hash-specific binders, OpenSSL interoperability)
+  * Revision 1143
+    * TLS 1.2 ServerHello extension-offer validation and fatal-alert flushing
+  * Revision 1141
+    * TLS 1.2 signature_algorithms-aware certificate/key selection and PHA signature-policy handling
+  * Revision 1140
+    * TLS 1.3 KeyUpdate and application traffic-secret/key rotation
+  * Revision 1139
+    * HRR / ClientHello2 negotiation validation, including cipher-suite and key-share consistency
+  * Revision 1138
+    * Trial TLS server handshake callback lifetime fix
+  * Revision 1137
+    * TLS 1.3 Post-Handshake Authentication and ticket-backed PSK handshake integration
+  * Revision 1136
+    * TLS 1.2 client/server renegotiation flow and record-sequence exhaustion protection
+  * Revision 1135
+    * TLS 1.2 secure renegotiation policy (RFC 5746) and resumption-session reuse
+  * Revision 1134
+    * TLS 1.2 SessionTicket resumption (RFC 5077)
+  * Revision 1133
+    * TLS 1.3 PSK ticket-expiry handling and 0-RTT buffering lifecycle
   * Revision 1132
     * TLS 1.3 PSK resumption and early-data hardening
       * generate and verify each PSK binder with the hash associated with its offered ticket

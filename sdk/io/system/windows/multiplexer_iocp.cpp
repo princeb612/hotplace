@@ -175,7 +175,7 @@ return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, handle_
             DWORD size_transfered = 0;
             ULONG_PTR completion_key = 0;
             LPOVERLAPPED overlapped = nullptr;
-            bRet = GetQueuedCompletionStatus(context->handle_iocp, &size_transfered, &completion_key, &overlapped, 100);
+            bRet = GetQueuedCompletionStatus(context->handle_iocp, &size_transfered, &completion_key, &overlapped, 10);
 
             if ((FALSE == bRet) && (nullptr == overlapped)) {
                 ret = GetLastError();

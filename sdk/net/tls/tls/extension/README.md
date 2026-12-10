@@ -5,7 +5,7 @@
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
@@ -107,9 +107,51 @@ The `pre_shared_key` extension is not only a typed identity/binder payload. Its 
 
 These are handshake-context rules, not properties established by successful extension-body parsing alone. See the PSK and early-data testcase sources for selected examples; they are not a claim of complete RFC 8446/RFC 9257 conformance.
 
+### Extension ordering and pre-binder validation
+
+The extension list parser performs some checks before it invokes a type-specific parser. This is important for PSK because parsing `pre_shared_key` can verify a binder and terminate the ClientHello parse with an alert.
+
+- Duplicate extension types are rejected before the duplicate payload can overwrite state from the first occurrence.
+- For ClientHello, `pre_shared_key` must be the final extension. The parser checks this from the declared extension length before parsing its body.
+- A ClientHello PSK offer must include `psk_key_exchange_modes`; the parser checks for it before entering the PSK binder parser.
+- The RFC 9973 type-33 profile has order-independent forbidden-combination handling: the bounded extension-header pre-scan rejects a ClientHello containing both `cert_with_extern_psk` and `early_data`, regardless of their order.
+- When type 33 is present, the parser records the offer state before the PSK binder parser runs. It also requires `key_share`, `supported_groups`, and `psk_key_exchange_modes`, with `psk_dhe_ke` enabled. After the full extension list is parsed, it verifies the complete ClientHello companion set; the ServerHello acknowledgement must be accompanied by `key_share` and `pre_shared_key`.
+
+```text
+ClientHello extension block
+          |
+          v
+bounded header pre-scan
+  └─ type 33 + early_data? ---- yes ---> fatal illegal_parameter
+          |
+          v
+parse extension envelopes in wire order
+  ├─ duplicate type? ---------- yes ---> reject
+  ├─ PSK is final? ------------ no ----> reject
+  ├─ PSK modes present? ------- no ----> reject
+  ├─ type 33 companions valid? no ----> reject
+  └─ parse PSK identities + binders
+          |
+          v
+complete-list profile validation
+          |
+          v
+handshake/session negotiation
+```
+
+The type-33 offer flag is deliberately recorded before PSK binder validation: a malformed or invalid binder can stop extension parsing before the ClientHello body is processed. Recording the profile offer only in the later ClientHello body pass would lose the information needed to classify the failure and enforce the profile's rules.
+
+### Cached-ticket lifetime and selected identity
+
+The server does not use the peer's obfuscated ticket age as the authoritative cache-expiration clock. It checks each cached ticket against the server-side issuance timestamp and bounded lifetime, including entries not present in the current ClientHello. This identity-independent sweep matters after HRR because hash-incompatible identities can be filtered from ClientHello2. Expired entries are retired after the ClientHello identity-order checks have had access to the original metadata; parser-failure cleanup also retires entries discovered during a failed PSK parse.
+
+For selection, the server walks the wire identities in client preference order. A ticket identity collision retains the ticket path's precedence over an external PSK with the same identity. A ticket candidate must have a TLS 1.3 suite/hash, a PSK length and binder length matching that hash, and—after HRR—a hash matching the fixed retry suite. External PSKs are checked against their configured hash, SNI/ALPN scope, and an actually negotiable offered suite. The selected index remains the position in the ClientHello identity vector, not an index into either server-side store.
+
+The implementation also checks the binder against the truncated ClientHello transcript using the selected PSK's hash. Only after the binder, mode, suite/hash, and key-share constraints pass does the server publish the selected identity for the later key schedule. Client-side ServerHello processing independently validates that the returned index is in range and corresponds to the identity it actually offered.
+
 ### Real-code example: extension parsing is not negotiation by itself
 
-Use `test/applet/tlsserver/run_server.cpp` to see where extension handling fits: command-line options select the allowed TLS versions, backend, certificate family, and related parameters, then the handshake/session path processes peer extensions. The extension reader creates typed representations; later handshake logic decides whether an extension is valid for that message and whether its value is acceptable in context.
+Use `sdk/net/tls/tls/extension/tls_extensions.cpp` and `tls_extension_pre_shared_key.cpp` to trace extension-order checks, type-33 preconditions, ticket selection, and binder verification. Use `test/applet/tlsserver/run_server.cpp` to see where extension handling fits: command-line options select the allowed TLS versions, backend, certificate family, and related parameters, then the handshake/session path processes peer extensions. The extension reader creates typed representations; later handshake logic decides whether an extension is valid for that message and whether its value is acceptable in context.
 
 ```text
 wire extension envelope -> typed extension object

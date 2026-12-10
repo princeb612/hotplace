@@ -17,15 +17,43 @@ void testcase_gpt_negotiation_status();
 
 void testcase_gpt_negotiation() {
     // Validate the standalone ClientHello vectors and supported_versions offer.
-    testcase_gpt_negotiation_vectors();
-    testcase_gpt_negotiation_versions_before_selection();
+    _test_case.begin("gpt.negotiation.vectors");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_negotiation_vectors();
+    }
+    _test_case.begin("gpt.negotiation.versions_pre");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_negotiation_versions_before_selection();
+    }
     // Exercise the selected values and their post-selection constraints.
-    testcase_gpt_negotiation_selection();
+    _test_case.begin("gpt.negotiation.selection");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_negotiation_selection();
+    }
     // Validate key-share generation/import before exercising PQC preference and fallback.
-    testcase_gpt_negotiation_key_share();
+    _test_case.begin("gpt.negotiation.key_share");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_negotiation_key_share();
+    }
     // Verify PQC-preferred negotiation falls back when PQC is unavailable.
-    testcase_gpt_negotiation_pqc();
-    testcase_gpt_negotiation_versions_after_selection();
+    _test_case.begin("gpt.negotiation.pqc");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_negotiation_pqc();
+    }
+    _test_case.begin("gpt.negotiation.versions_post");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_negotiation_versions_after_selection();
+    }
     // Finish with handshake callback and status-wait integration.
-    testcase_gpt_negotiation_status();
+    _test_case.begin("gpt.negotiation.status");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_negotiation_status();
+    }
 }

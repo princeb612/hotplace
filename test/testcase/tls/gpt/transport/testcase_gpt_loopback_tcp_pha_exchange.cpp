@@ -15,6 +15,44 @@
 
 #include "testcase_gpt_common.hpp"
 
+
+static return_t test_tls13_send_server_request_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_context, tls_session* session, tls_session* client_session, unsigned timeout) {
+    if ((nullptr == server_context) || (nullptr == session) || (nullptr == client_session)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    const uint32 established = session_status_client_finished | session_status_server_finished;
+    if ((established != (session->get_session_status() & established)) || session->is_terminal()) {
+        return errorcode_t::success;
+    }
+
+    tls_record_builder builder;
+    auto record = builder.set(session).set(tls_content_type_t::alert).set(from_server).construct().build();
+    if (nullptr == record) {
+        return errorcode_t::internal_error;
+    }
+
+    *record << new tls_record_alert(session, tls_alertlevel_t::warning, tls_alertdesc_t::close_notify);
+    binary_t wire;
+    return_t ret = record->write(from_server, wire);
+    record->release();
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    size_t sent = 0;
+    ret = server_socket.naive_tcp_server_socket::send(server_context, reinterpret_cast<const char*>(wire.data()), wire.size(), &sent);
+    if ((errorcode_t::success == ret) && (sent != wire.size())) {
+        ret = errorcode_t::send_failure;
+    }
+    if (errorcode_t::success == ret) {
+        timescope elapsed(_test_case, "scope.pwait");
+        ret = client_session->wait_change_session_status(session_status_server_close_notified, timeout, true);
+    }
+    return ret;
+}
+
+
 class test_tls13_pha_client_socket : public trial_tls_client_socket {
    public:
     test_tls13_pha_client_socket() : trial_tls_client_socket(tls1_3) {}
@@ -78,7 +116,11 @@ void test_tls13_pha_server_request_over_socket_loopback_tcp() {
     bool client_connected = false;
     bool server_context_open = false;
 
-    return_t ret = listener.open(&listen_context, AF_INET, 0);
+    return_t ret;
+    {
+        timescope elapsed(_test_case, "scope.open");
+        ret = listener.open(&listen_context, AF_INET, 0);
+    }
     _test_case.test(ret, function_name, "open the raw loopback TCP listener");
     if ((errorcode_t::success == ret) && (nullptr != listen_context)) {
         listener_open = true;
@@ -97,7 +139,10 @@ void test_tls13_pha_server_request_over_socket_loopback_tcp() {
             break;
         }
 
-        ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+        {
+            timescope elapsed(_test_case, "scope.conn");
+            ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+        }
         _test_case.test(ret, function_name, "connect the TLS client with an established TLS 1.3 test session");
         if (errorcode_t::success != ret) {
             break;
@@ -107,13 +152,19 @@ void test_tls13_pha_server_request_over_socket_loopback_tcp() {
         socket_t accepted_socket = INVALID_SOCKET;
         sockaddr_storage_t accepted_address = {};
         socklen_t accepted_address_size = sizeof(accepted_address);
-        ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+        {
+            timescope elapsed(_test_case, "scope.accpt");
+            ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+        }
         _test_case.test(ret, function_name, "accept the raw loopback TCP peer");
         if (errorcode_t::success != ret) {
             break;
         }
 
-        ret = server_socket.tls_accept(&server_context, accepted_socket);
+        {
+            timescope elapsed(_test_case, "scope.tlsac");
+            ret = server_socket.tls_accept(&server_context, accepted_socket);
+        }
         _test_case.test(ret, function_name, "create the production TLS server socket context for the accepted peer");
         if ((errorcode_t::success != ret) || (nullptr == server_context)) {
             close_socket(accepted_socket, true, 0);
@@ -127,22 +178,29 @@ void test_tls13_pha_server_request_over_socket_loopback_tcp() {
         // publishing fixture status bits; otherwise ClientHello status would
         // incorrectly start a second ServerHello flight.
         server_session->set_hook_change_session_status({});
-        ret = test_configure_tls13_pha_socket_session(*server_session);
+        {
+            timescope elapsed(_test_case, "scope.conf");
+            ret = test_configure_tls13_pha_socket_session(*server_session);
+        }
         _test_case.test(ret, function_name, "configure the accepted server session with established TLS 1.3 state");
         if (errorcode_t::success != ret) {
             break;
         }
 
         const binary_t request_context{0x70, 0x68, 0x61, 0x53};
-        ret = server_socket.request_post_handshake_auth(server_context, request_context, [](tls_handshake_certificate_request* request) -> return_t {
+        {
+            timescope elapsed(_test_case, "scope.req");
+            ret = server_socket.request_post_handshake_auth(server_context, request_context, [](tls_handshake_certificate_request* request) -> return_t {
             auto algorithms = new tls_extension_signature_algorithms(request);
             algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
             request->get_extensions().add(algorithms);
             return errorcode_t::success;
-        });
+            });
+        }
         _test_case.test(ret, function_name, "send the protected PHA CertificateRequest through the production server socket API");
 
         if (errorcode_t::success == ret) {
+            timescope elapsed(_test_case, "scope.wait");
             ret = client.wait_for_pha_request(3000);
             _test_case.test(ret, function_name, "wait for the client socket consumer to process CertificateRequest");
         }
@@ -162,13 +220,18 @@ void test_tls13_pha_server_request_over_socket_loopback_tcp() {
     } while (false);
 
     if (client_connected) {
+        return_t close_notify_ret = test_tls13_send_server_request_loopback_close_notify(server_socket, server_context, server_context ? server_context->handle.session : nullptr, client.get_session(), 3000);
+        _test_case.test(close_notify_ret, function_name, "send the peer close_notify before client shutdown");
+        timescope elapsed(_test_case, "scope.ccls");
         client.close();
     }
     if (server_context_open) {
+        timescope elapsed(_test_case, "scope.scls");
         server_socket.close(server_context);
         server_context = nullptr;
     }
     if (listener_open) {
+        timescope elapsed(_test_case, "scope.lcls");
         listener.close(listen_context);
         listen_context = nullptr;
     }

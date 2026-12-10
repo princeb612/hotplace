@@ -3,7 +3,7 @@
 ```text
 hotplace source tree
 Edition 1 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1146
 Documented with GPT-6
 Scope: runnable network client applet
 ```
@@ -24,7 +24,7 @@ The source maps the `-P` option to TCP, UDP, TLS, TLS 1.2-only, TLS 1.3-only, DT
 - `-P tls` — select TLS with allowed versions controlled by flags.
 - `-P tls12` / `-P tls13` — select TLS and set the corresponding version allowance.
 - `-P dtls` — select the DTLS path.
-- `-T` — select the trial socket implementation for TCP/UDP and the trial TLS/DTLS path where applicable.
+- `-T` — select the Trial socket implementation for TCP/UDP and the Trial TLS/DTLS path where applicable. For TLS, omitting `-T` selects `openssl_tls_client_socket`; adding it selects `trial_tls_client_socket`.
 - `-a` / `-p` — target address and port; defaults in command-line setup are `127.0.0.1:9000`.
 - `-m` — override the message sent by the client; `-h` selects a basic HTTP/1.1 GET request.
 - `-c`, `-b`, `-wto` — configure request count, receive buffer size, and wait timeout.
@@ -81,7 +81,38 @@ The exact executable suffix and command shell depend on the build environment. T
 
 ## 3. Interoperability
 
-The applet expects a compatible peer. Local server applets include `tcpserver1`, `tcpserver2`, `udpserver1`, `udpserver2`, `tlsserver`, and `dtlsserver`; HTTP scenarios use `httpserver1` or `httpserver2` with a client configuration appropriate to the protocol. TLS/DTLS results also depend on certificate material, protocol version, and crypto backend.
+### External-peer direction and adapter selection
+
+The external-server direction is Hotplace `netclient` with OpenSSL `s_server`. For TLS, the client applet selects the OpenSSL adapter by default; adding `-T` selects the Trial adapter.
+
+| Hotplace client command | Client adapter | External peer |
+|---|---|---|
+| `./test-netclient -a 127.0.0.1 -p 9444 -P tls13` | OpenSSL (default; omit `-T`) | OpenSSL `s_server` |
+| `./test-netclient -a 127.0.0.1 -p 9444 -P tls13 -T` | Trial | OpenSSL `s_server` |
+
+For a certificate-authenticated OpenSSL server, start the peer with a certificate:
+
+```sh
+openssl s_server -accept 9444 -cert server.crt -key server.key -tls1_3 -www -naccept 1
+```
+
+Then run either client command from the matrix. These commands describe the two adapter paths; the retained user-confirmed run record below is specifically for the Trial external-PSK path, not a claim that both matrix cells were rerun.
+
+### Confirmed Trial external-PSK exchange
+
+The user confirmed a TLS 1.3 application-data exchange from Trial `netclient` to OpenSSL `s_server` using a 16-byte PSK and the explicit identity `loopback`. The exchanged application data included `hello`. The peer configuration used the same PSK and identity on both sides.
+
+This runtime record is distinct from the default-identity procedure in [OpenSSL raw external-PSK interoperability](../../testcase/tls/openssl-external-psk.md): do not rewrite the confirmed `loopback` identity as `Client_identity`, and do not treat a documented default-identity command as proof that the default-identity variant was run.
+
+The Trial applet's external-PSK options are intentionally restricted by source validation: use `-P tls13`, `-T`, and a decoded PSK of at least 16 bytes. The PSK identity defaults to `Client_identity` when omitted; the confirmed runtime case used the explicit `loopback` identity. See the linked manual testcase for the shared 16-byte example key, full command procedure, short-key rejection, and OpenSSL identity semantics.
+
+### Remaining matrix evidence
+
+A matching retained runtime record for the default/OpenSSL `netclient` → OpenSSL `s_server` cell was not found during this review. The source path exists and is selected by omitting `-T`, but source availability and a runnable command are not evidence of a completed interoperability run. Keep this cell **not yet confirmed** until its exact command, OpenSSL version, peer result, and application-data exchange are recorded.
+
+The reverse direction is documented by [`tlsserver` against OpenSSL `s_client`](../tlsserver/README.md#3-interoperability). The in-process `tlsserver ↔ netclient` pair is a separate Hotplace-to-Hotplace integration test and must not be presented as an external interoperability result.
+
+The applet also expects compatible local peers for TCP/UDP/TLS/DTLS: `tcpserver1`, `tcpserver2`, `udpserver1`, `udpserver2`, `tlsserver`, and `dtlsserver`; HTTP scenarios use `httpserver1` or `httpserver2` with a client configuration appropriate to the protocol. TLS/DTLS results also depend on certificate material, protocol version, and crypto backend.
 
 The original maintainer notes contain a historical integration matrix. It is retained below as context, not as a current verification result for Revision 1105; the source revision, compiler, backend version, and peer configuration were not recorded with the table.
 
@@ -96,18 +127,7 @@ The original maintainer notes contain a historical integration matrix. It is ret
 | `trial_tls_client_socket` | PASS | PASS | PASS | PASS |
 | `trial_dtls_client_socket` | PASS | PASS | — | PASS |
 
-The prior scenario matrix lists the intended peer for each path:
-
-| Scenario | Peer |
-|---|---|
-| TCP | `tcpserver1` or `tcpserver2` |
-| UDP | `udpserver1` or `udpserver2` |
-| TLS | `tlsserver` |
-| DTLS | `dtlsserver` |
-| HTTP/1.1 | `httpserver1` |
-| HTTP/2 | `httpserver2` / browser |
-
-A listed peer or historical PASS label is not proof that the current working tree was rerun. Re-run the relevant applet/client pair before relying on a status for a new source revision.
+A listed peer or historical PASS label is not proof that the current working tree was rerun. Manual interoperability evidence must remain separate from CTest results.
 
 ## 4. Relationships
 

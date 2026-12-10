@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -56,6 +56,22 @@ The variadic APIs have v* counterparts (assert/vassert, test/vtest, nassert/vnas
 Timing controls include reset_time(), pause_time(), and resume_time(). The implementation keeps stopwatch state per thread and protects shared state with a critical section. test_case_notimecheck provides an RAII pause/resume scope for setup or waits that should not dominate a measured test.
 
 During result recording, the advisor's hint selects the category-specific counters and console style. report() presents the accumulated group and individual outcomes; report(top_count) can additionally list the slowest tests. result() converts the accumulated state to EXIT_SUCCESS when no unexpected failure was recorded and EXIT_FAILURE otherwise.
+
+The RAII timescope report is rendered as a tree rather than a flat table. Dotted `gpt.*` testcase group names form testcase hierarchy (for example, `gpt.negotiation.selection` appears below `gpt.negotiation`); descriptive testcase names remain intact, while nested timescope objects form child scope nodes using their actual construction/destruction nesting. Each scope node shows its count and accumulated elapsed time. A child scope's elapsed time is included in its parent's elapsed time, so parent and child values overlap and must not be added together.
+
+The report also has a failure-focused section. When the total severe-failure count is nonzero, report_failed() scans all recorded groups, collects only results classified as error_category_severe, prints the group summaries for groups that contain failures, and then dumps the failed case records with error details. Expected failures, unsupported results, and trivial/warning categories are not included in this failed-case list. This supplements the full report and optional slowest-test list; it does not change result classification or process exit status.
+
+### Failure-focused reporting path
+
+```text
+report()
+  ├─ full group and case report
+  ├─ optional slowest-test list
+  └─ if severe failures exist
+       ├─ collect severe result records across groups
+       ├─ list summaries for groups containing failures
+       └─ dump failed case details
+```
 
 ### Result-recording path
 

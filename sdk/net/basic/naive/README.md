@@ -75,7 +75,7 @@ Compare with `test/applet/tlsserver/run_server.cpp`: the higher-level server flo
 - [Common socket model](../socket-model.md) — common client/server contract.
 - [Basic socket overview](../README.md) — backend families and scheme distinctions.
 - [Network server](../../server/README.md) — accept/event/session orchestration above the socket implementation.
-- [Trial socket composer](../trial-socket-composer.md) — contrast with the experimental prosumer/handshake path.
+- [Trial socket composer](../trial/trial-socket-composer.md) — contrast with the experimental prosumer/handshake path.
 - `../../../../test/testcase/net/basic/` — basic network socket testcase sources.
 
 ## 5. References

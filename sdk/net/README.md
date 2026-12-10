@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ Documentation scope: directory identity and  │
 │ implementation navigation                    │
@@ -112,6 +112,36 @@ HTTP processing follows the protocol selected by the application and available i
 ### Lifecycle boundary
 
 Creation, event delivery, protocol processing, and shutdown are coordinated across separate objects. When following a concrete call path, distinguish (1) opening/accepting the native socket, (2) registering and scheduling a session, (3) transforming transport bytes into protocol units, and (4) closing the transport resource versus releasing session/protocol state. The exact order and cleanup owner are backend- and path-dependent; use the component documents rather than assuming one universal lifecycle.
+
+For secure server paths, backend selection is a separate boundary from the shared Net server lifecycle. The application may supply an adapter through `http_server_builder.set()`; the HTTP server delegates secure-scheme startup to that adapter, which validates the scheme before the socket builder creates the concrete endpoint. The same backend can also be selected directly by a scheme marker and `server_socket_builder`, as the TLS server applet demonstrates.
+
+| Adapter | Supported secure schemes | Protocol engine |
+|---|---|---|
+| `openssl_server_socket_adapter` | TLS, DTLS | OpenSSL `SSL_CTX` / `SSL` |
+| `trial_server_socket_adapter` | TLS, DTLS, QUIC, QUIC2 | in-tree `tls_session` / `tls_protection` / `tls_composer` |
+
+```text
+HTTP builder route                         Direct applet route
+http_server_builder.set(adapter)           scheme + backend marker
+          |                                           |
+          v                                           v
+http_server::startup(scheme)               server_socket_builder
+          |                                           |
+          v                                           |
+server_socket_adapter::startup()                      |
+          |                                           |
+          +-------------------+-----------------------+
+                              v
+                    server_socket_builder::build()
+                              |
+                              v
+                  OpenSSL socket OR Trial socket
+                              |
+                              v
+                  network_server lifecycle
+```
+
+The adapters are sibling choices behind a common contract, not separate Net stacks. The shared socket interfaces and `network_server` orchestration remain above the selected backend; choosing Trial does not make Trial synonymous with the whole `sdk/net` implementation. The shared adapter API also does not imply feature parity: OpenSSL handles TLS/DTLS, while Trial additionally maps QUIC/QUIC2.
 
 ### TLS, DTLS, and QUIC need a shared view without erasing their differences
 

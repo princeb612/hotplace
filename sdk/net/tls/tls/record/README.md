@@ -5,7 +5,7 @@
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
@@ -90,6 +90,78 @@ TLS 1.3's encrypted record is represented through the application_data record cl
 
 The handshake-record path has its own TLS 1.3 preprocessing behavior: it resets the direction's protection state before handling handshake records, and its read path decrypts when that direction is protected. This allows the record/session path to coordinate handshake-phase protection rather than assuming that every handshake record has the same protection status.
 
+### ChangeCipherSpec is a directional state transition
+
+CCS does not mean the same thing in TLS 1.2 and TLS 1.3.
+
+- **TLS 1.2 initial handshake:** each endpoint activates its pending record-protection state at its own CCS. The record sequence for that direction starts at zero at this boundary.
+- **TLS 1.2 secure renegotiation:** the old keys remain active independently in both directions. A received CCS is itself read using the old directional state; only after that CCS has been accepted does the implementation move the pending MAC/key/IV into the active slots for that direction. The opposite direction continues using its old state until its own CCS arrives. A duplicate CCS in one direction is rejected.
+- **TLS 1.3 / DTLS 1.3 compatibility CCS:** it is a compatibility record only. It does not install keys or reset the record sequence. It must arrive after the ClientHello/HRR/ServerHello stage and before that sender's Finished, and it cannot interrupt a fragmented handshake message.
+
+```text
+TLS 1.2 renegotiation
+      |
+      +-- client -> CCS (old client read/write state)
+      |                 |
+      |                 v
+      |        activate client pending keys
+      |        reset client record sequence
+      |
+      +-- server -> CCS (old server read/write state)
+                        |
+                        v
+               activate server pending keys
+               reset server record sequence
+
+TLS 1.3 compatibility CCS
+      |
+      v
+validate stage and sender direction
+      |
+      v
+no key activation / no sequence reset
+```
+
+A TLS 1.2 renegotiation refusal using warning-level no_renegotiation can restore the completed handshake state when neither direction has activated new keys. It preserves the old active protection and sequence numbers; it is not equivalent to a fatal alert.
+
+### Negotiated record_size_limit and record overflow
+
+After decryption, the record path checks the plaintext length against the peer's advertised receive limit stored for the opposite direction. If the protected record exceeds that limit, the session queues fatal record_overflow and returns an overflow result. This is separate from the implementation's absolute record/ciphertext bound checked while parsing the record header. The extension value is a peer receive limit, not a local transmit limit copied into both directions.
+
+```text
+record from peer direction
+          |
+          v
+parse + decrypt with this direction's keys
+          |
+          v
+plaintext length <= peer's record_size_limit?
+          |
+       +--+--+
+       |     |
+      yes    no
+       |     |
+       v     v
+dispatch    fatal record_overflow
+content
+```
+
+### Rejected TLS 1.3 early-data records at the record boundary
+
+The record reader distinguishes accepted 0-RTT from ciphertext that belongs to an early-data offer which the server rejected:
+
+- HRR rejects 0-RTT; in-flight early-data records are discarded rather than interpreted as the second ClientHello flight.
+- If the server did not select PSK identity zero, or the selected ticket has no early-data allowance, the offered early-data ciphertext is not authenticated with the selected PSK's early traffic secret and is discarded.
+- Discard accounting uses ciphertext body bytes and a separate record-count ceiling; it is not the ticket's plaintext max_early_data_size. The current path caps rejected records at 64 and applies a bounded aggregate ciphertext limit.
+- After early data is rejected but before the client's Finished, the Trial path may attempt decryption with handshake traffic keys to distinguish late 0-RTT ciphertext from the client's second handshake flight. Only an authentication failure is treated as a discard; malformed input and local cryptographic failures remain errors.
+- Once inner plaintext is available, the final non-zero byte identifies the TLSInnerPlaintext content type. Alert/handshake/application dispatch then applies its own session-state checks.
+
+This is record-layer handling around 0-RTT rejection, not a promise that rejected application data is accepted or delivered.
+
+### Alert state and connection retirement
+
+A fatal alert marks the session terminal before resetting the handshake status, so waiters cannot wake and observe an empty status snapshot before the connection is retired. A warning close_notify updates the closing direction's close-notified status. The alert record parser validates the two-byte alert body and applies the negotiated record-size limit after decryption.
+
 ### Receive path
 
 1. The caller passes available bytes, direction, and a mutable position to the record reader.
@@ -105,10 +177,15 @@ The handshake-record path has its own TLS 1.3 preprocessing behavior: it resets 
 3. The record writer constructs the header from the resulting body and protocol context. The protection decision is applied through the record/protection path where required.
 4. The serialized record is returned to the caller's output container or callback; socket transmission is outside this class's framing operation.
 
+Read and write operations take the record-protection lock for the selected direction and reject further processing once the session is terminal. The writer also distinguishes refusal before body serialization from failure after serialization starts: after that boundary, record numbers, key state, or transcript-related state may already have advanced. A failed TLS 1.2 stream write therefore fails closed and marks the session terminal, rather than allowing a retry against potentially inconsistent protection state.
+
+There is one deliberate pre-serialization exception for TLS 1.2 stream application data. Before the 64-bit record sequence reaches its maximum, the implementation reserves the final 65,535 sequence values for control traffic and renegotiation. Once that reserve begins, ordinary application-data writes return an exhaustion indication without terminalizing the session. The Trial client path attempts TLS 1.2 renegotiation at this boundary after the handshake is established; the Trial server path attempts it only when both `session_conf_enable_tls12_renegotiation` and `session_tls12_secure_renegotiation` are set, otherwise it retires the transport. This is not a TLS 1.2 KeyUpdate mechanism; if renegotiation cannot safely complete, the connection must be retired before sequence-number wrap.
+
 ### Transport-specific boundary
 
 - **TLS over TCP:** parse a stream of records, retaining partial records and allowing multiple records in one input buffer.
 - **DTLS over datagrams:** record headers include DTLS-specific sequencing context; datagram boundaries, epoch and sequence handling are not TCP stream semantics.
+- **DTLS 1.3 ACK records:** ACK content type 26 carries a length-prefixed `RecordNumber` vector identifying acknowledged records by epoch and record sequence. It does not acknowledge the handshake `message_seq` field. In the current implementation, `tls_record_ack` parses the vector but does not expose the parsed record numbers as application state, and its writer emits an empty vector; do not infer a complete ACK/loss-recovery manager from this record class alone.
 - **QUIC:** TLS handshake messages bypass this record framing and enter the QUIC CRYPTO-frame/packet path.
 
 ### Real-code example: separate record protection from handshake negotiation
@@ -121,6 +198,10 @@ live server:      socket/session -> handshake state -> record protection -> appl
 ```
 
 Use the testcase to reason about record inputs and cryptographic outputs; use the applet to reason about where records sit in the connection lifecycle. They answer different questions.
+
+- `testcase_gpt_record_limits.cpp`, `testcase_gpt_record_sequence.cpp`, and `testcase_gpt_record_transport.cpp` cover negotiated/absolute record limits, sequence transitions, and transport-facing record behavior.
+- `testcase_gpt_renegotiation_ccs.cpp` covers the independent TLS 1.2 directional CCS transitions.
+- `testcase_gpt_early_data.cpp` and `testcase_gpt_early_data_buffer.cpp` cover record-level early-data acceptance/rejection and bounded discard behavior.
 
 ## 4. Relationships
 - Parent module: [TLS implementation](../../README.md).

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -54,32 +54,55 @@ The shared hierarchy expresses a common calling contract, not equal capabilities
 
 ### 3.1 Server backend selection and hand-off
 
+The server adapter is a backend-selection seam inside the Net socket layer; it is not the whole Net implementation. The common socket contracts and `network_server` orchestration remain above the selected backend. `server_socket_builder::build_adapter()` chooses an adapter from the backend marker, and the adapter validates/maps a requested transport scheme before the builder creates the concrete socket.
+
 ```text
-application/server configuration
+application / server configuration
         |
+        | transport + security + backend marker
         v
-server_socket_adapter::get_adapter_scheme()
+server_socket_builder::build_adapter()
         |
-        v
-transport + security + backend scheme bits
-        |
-        v
-server_socket_builder
-        |
-        v
-concrete server_socket
-        |
-        v
-network_server
-        |
-        v
-accept / event processing / session hand-off
-        |
-        v
-network_session / network_stream / protocol
+        +-------------------------------+
+        |                               |
+        v                               v
+openssl_server_socket_adapter     trial_server_socket_adapter
+        |                               |
+        | TLS / DTLS                     | TLS / DTLS / QUIC / QUIC2
+        +---------------+---------------+
+                        |
+                        v
+             get_adapter_scheme()
+             validate + add backend marker
+                        |
+                        v
+          server_socket_adapter::startup()
+             / get_server_socket()
+                        |
+                        v
+              server_socket_builder::build()
+                        |
+                        v
+                concrete server_socket
+                        |
+                        v
+                  network_server
+                        |
+                        v
+          listener / accept / event handling
+                        |
+                        v
+          network_session / network_stream / protocol
 ```
 
-The adapter maps the requested scheme to a backend marker; the builder creates and configures the concrete socket; `network_server` owns listener events, accept processing and session hand-off. The adapter and builder do not implement the TLS handshake or application protocol.
+The two adapters implement the same adapter contract but deliberately expose different scheme support:
+
+| Adapter | TLS | DTLS | QUIC | QUIC2 |
+|---|---:|---:|---:|---:|
+| `openssl_server_socket_adapter` | yes | yes | no | no |
+| `trial_server_socket_adapter` | yes | yes | yes | yes |
+
+The adapter maps and manages backend-qualified server sockets. `server_socket_builder::build()` creates the concrete `server_socket`; `network_server` still owns listener events, accept processing and session hand-off. None of these selection steps makes the adapter itself the TLS handshake engine or application protocol.
 
 ### 3.2 Backend-specific transport path
 
@@ -93,6 +116,26 @@ The adapter maps the requested scheme to a backend marker; the builder creates a
 `ipaddr_acl` normalizes and evaluates a peer address, returning an allow/deny result. The server/socket caller chooses where to invoke it and enforces the result; the ACL is not automatically installed as a socket filter.
 
 The applet documentation provides concrete caller paths without duplicating them here: [`tlsserver`](../../../test/applet/tlsserver/README.md) and [`dtlsserver`](../../../test/applet/dtlsserver/README.md) select `socket_scheme_openssl` or `socket_scheme_trial`; [`httpserver1`](../../../test/applet/httpserver1/README.md) and [`httpserver2`](../../../test/applet/httpserver2/README.md) configure an adapter through `http_server_builder`; [`netclient`](../../../test/applet/netclient/README.md) selects TCP, UDP, TLS, or DTLS with `-P` and the trial path with `-T`. These are runnable integration paths, not evidence of universal protocol/certificate compatibility.
+
+### 3.4 TLS group configuration follows the selected backend
+
+`server_socket_builder` accepts a group list and a group policy, but those options do not have identical ownership in the two backends.
+
+- **OpenSSL:** `set_groups()` is applied to the OpenSSL TLS context through its group-list configuration. The Trial-specific `set_group_policy()` does not configure OpenSSL.
+- **Trial:** the group list is staged for the `restricted` policy; `restricted` requires a non-empty allow-list. The builder applies the policy through the shared `tls_advisor` singleton, so the setting is shared by Trial TLS sessions rather than isolated to one server socket.
+
+```text
+server_socket_builder
+  ├─ set_groups(...)
+  └─ set_group_policy(...)
+        |
+        +-- OpenSSL -> SSL_CTX group-list configuration
+        |
+        +-- Trial   -> tls_advisor shared group policy
+                       (restricted requires an allow-list)
+```
+
+Do not infer per-listener policy isolation merely because the options are supplied through a builder instance.
 
 ### Real-code entry point: select a socket backend
 

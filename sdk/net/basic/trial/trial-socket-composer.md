@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -93,6 +93,8 @@ DTLS may first receive HelloVerifyRequest and resend ClientHello with a cookie. 
 
 The QUIC client path is separate. It places ClientHello in CRYPTO data inside an Initial packet, uses `quic_packet_publisher`, and waits for TLS-derived handshake status. It does not serialize an ordinary TLS record around the handshake. Some QUIC client-flight operations remain incomplete/commented in the current trial source, so class existence must not be read as proof of a complete general-purpose QUIC client.
 
+ClientHello customization is exposed through `set_client_hello_configure(...)`, which must be configured before handshake status advances. The callback edits the constructed handshake object; it does not take over record serialization or transport publication. The construction order is significant: standard extensions are added first, the optional RFC 9973 type-33 marker is added when that external-PSK certificate-authentication profile is enabled and eligible, the application callback runs, and `pre_shared_key` is appended last as required by TLS 1.3. The same callback runs for ClientHello2 after HRR; the retry uses the retained emitted-PSK snapshot and recalculates the binder for the HRR transcript rather than treating a mutable PSK store as the source of truth.
+
 ### 3.2 Server handshake flow
 
 `tls_composer::session_status_changed(status, from_server, timeout, callback)` is the server-side entry point when the parser advances session state.
@@ -113,6 +115,8 @@ incoming bytes / packet
 ```
 
 For DTLS, phase 1 may emit HelloVerifyRequest before a cookie-validated ClientHello proceeds. For QUIC, server handshake data is published in QUIC packets containing CRYPTO frames. The public role-specific methods are asymmetric: client `handshake(from_client, ...)` is not a general server entry point, and the client-side status callback path is not implemented symmetrically.
+
+For a TLS 1.3 main-handshake client-authentication request, the server can configure `set_main_handshake_certificate_request(...)` before processing the peer ClientHello. The configure callback must add a non-empty `signature_algorithms` extension. The composer emits the CertificateRequest only when the negotiated authentication path permits certificate authentication: ticket-resumption PSKs remain PSK-only, and an external PSK is certificate-authenticated only after successful RFC 9973 type-33 negotiation. The client responds with an empty Certificate when no complete client certificate/private-key pair is configured, or with Certificate and CertificateVerify when the pair is available, followed by Finished. A half-configured identity is rejected before the client flight is serialized.
 
 ### Direct message construction versus handshake orchestration
 
@@ -159,6 +163,109 @@ These are deliberately direct construction exercises: they isolate message/recor
 ### 3.3 Callback and lifetime boundary
 
 The composer callback is the hand-off for already encoded output. TLS passes record bytes; DTLS delegates record fragmentation/publication; QUIC delegates packet/frame construction. The callback's caller decides how bytes are sent. Keep three independently traceable paths in mind: socket I/O, session-status advancement, and record/packet publication.
+
+### 3.4 TLS 1.3 post-handshake authentication
+
+Post-handshake authentication (PHA) is a TLS 1.3 operation after the main handshake has completed. It is not a second TLS 1.2-style renegotiation.
+
+The server-side composer requires a completed one-RTT session, the client's `post_handshake_auth` offer, and an eligible authentication context. It creates a protected `CertificateRequest` carrying a caller-supplied, unique and unpredictable `request_context` (at most 255 bytes). The client must answer the matching pending request:
+
+```text
+server: request_post_handshake_auth(request_context, configure, send)
+   |
+   v
+protected CertificateRequest
+   |
+   v
+client matches request_context
+   |
+   +-------------------------------+
+   |                               |
+   v                               v
+authenticate_post_handshake_auth  decline_post_handshake_auth
+   |                               |
+   v                               v
+Certificate                        empty Certificate
+CertificateVerify                  Finished
+Finished
+   |                               |
+   +---------------+---------------+
+                   |
+                   v
+           server validates response
+```
+
+The authenticated response requires a configured client certificate and private key, plus a signature scheme permitted by the matching request. The decline path intentionally sends an empty Certificate followed by Finished; a locally configured identity does not force the client to authenticate.
+
+The current eligibility checks distinguish authentication contexts rather than treating every PSK alike:
+
+- A full handshake without PSK authentication can use the PHA path.
+- Ticket resumption is handled under the [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) path.
+- An external PSK can use PHA only when the [RFC 9973](https://www.rfc-editor.org/rfc/rfc9973) certificate-authenticated external-PSK profile (extension type 33) was successfully negotiated. An ordinary external PSK without that profile is not sufficient.
+
+These composer entry points currently require a TLS 1.3 `tls_session`; do not infer DTLS or QUIC PHA support from the shared handshake/message types.
+
+### 3.5 TLS 1.3 KeyUpdate: directional traffic-secret rotation
+
+KeyUpdate is a post-handshake TLS 1.3 control message. It does not restart negotiation or replace both directions at once. Each direction advances its own application traffic-secret generation.
+
+```text
+peer sends KeyUpdate(request_update = 1)
+  protected with the current write traffic key
+                 |
+                 v
+receiver authenticates and parses KeyUpdate
+                 |
+                 v
+advance the peer's read traffic secret / key / IV
+                 |
+                 v
+record a pending response obligation
+                 |
+                 v
+tls_composer::send_key_update_response(direction, send)
+                 |
+                 v
+send protected KeyUpdate(request_update = 0)
+                 |
+                 v
+advance this direction's write traffic secret / key / IV
+                 |
+                 v
+reset this direction's record number and key-usage counter
+```
+
+The one-byte `request_update` value must be 0 or 1. The sender must have completed its Finished message before KeyUpdate; a sender cannot issue another requested update while its previous request remains outstanding. The source enforces a sending-endpoint generation limit and does not apply that cap as a receiver-side limit.
+
+In the current implementation, the KeyUpdate handshake message is accepted only for TLS 1.3 stream sessions. It is rejected for DTLS and QUIC: DTLS 1.3 requires ACK-gated epoch transitions and old-epoch key retention, while QUIC uses its own transport-level key-update procedure and must not carry the TLS KeyUpdate message.
+
+The callback uses the `return_t` form so a transport send failure is propagated. If a KeyUpdate record has already advanced the sending direction's key and the transport callback then fails, the session is marked terminal because delivery is ambiguous; the old session must not be reused as though the update had not happened.
+
+### 3.6 TLS 1.2 renegotiation is a different mechanism
+
+TLS 1.2 renegotiation is a new handshake within an existing TLS 1.2 connection. It is not the TLS 1.3 KeyUpdate operation, which rotates application traffic keys without repeating certificate/key-exchange negotiation.
+
+```text
+TLS 1.2 peer HelloRequest / local renegotiation trigger
+                    |
+                    v
+trial_tls_client_socket::send()
+                    |
+                    v
+tls_composer::handshake(TLS 1.2)
+                    |
+                    v
+renegotiation handshake completes
+                    |
+                    v
+application data is serialized and sent
+```
+
+The Trial client answers a peer-initiated renegotiation before sending the caller's application bytes. It can also attempt renegotiation when the established TLS 1.2 record sequence reaches its reserved boundary. The server send path coordinates with a peer-initiated exchange and avoids sending application data under the old connection state while renegotiation is pending. These are TLS 1.2-specific socket/composer behaviors; they should not be generalized to TLS 1.3.
+
+### Callback result and session lifetime
+
+The `return_t` callback overload is the error-reporting boundary for composed output. The composer can propagate a transport write failure instead of treating callback invocation as successful delivery. Some serialization steps also advance transcript, request-context, or traffic-key state before the callback runs. If a later send fails after such a state change, the affected session is retired rather than retried with partially advanced state.
 
 ### Real-code example: trace from server option to publication path
 

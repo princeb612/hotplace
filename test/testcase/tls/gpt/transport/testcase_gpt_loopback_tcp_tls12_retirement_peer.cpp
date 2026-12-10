@@ -24,6 +24,7 @@ static void test_tls12_server_send_retires_after_peer_fatal_alert_loopback_tcp()
     // The established session is seeded; this is not a full renegotiation.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 peer ClientHello races two concurrent server application sends");
+    timescope elapsed(_test_case, "fatal_peer");
 
     trial_tls_server_socket server_socket(tls1_2, tls1_2);
 
@@ -329,6 +330,7 @@ static void test_tls12_server_send_retires_after_peer_response_timeout_loopback_
     // never retries or reports the original application payload as sent.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 peer response timeout retires a reserve-triggered server send over loopback TCP");
+    timescope elapsed(_test_case, "peer_wait");
 
     trial_tls_server_socket server_socket(tls1_2, tls1_2);
 
@@ -530,6 +532,7 @@ static void test_tls12_server_send_retires_after_malformed_peer_client_hello_loo
     // waiting sender with disconnect, and never retry the application record.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 malformed peer ClientHello retires a reserve-triggered server send over loopback TCP");
+    timescope elapsed(_test_case, "bad_hello");
 
     trial_tls_server_socket server_socket(tls1_2, tls1_2);
 

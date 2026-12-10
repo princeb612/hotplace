@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -39,6 +39,45 @@ TLS handshake bytes
 ```
 
 On input, packet processing authenticates/decrypts the packet and parses frames; CRYPTO data is delivered to TLS handshake processing according to its offset/reassembly rules. STREAM data is delivered to QUIC stream handling. Frame parsing therefore feeds transport/session state, not directly the HTTP router.
+
+### Variable-length integer parsing and input boundaries
+
+The frame reader first decodes the frame type with quic_read_vle_int(), then dispatches to the type-specific body parser. The first byte determines the integer width from its two high bits:
+
+| Prefix bits | Encoded width |
+|---|---:|
+| 00 | 1 byte |
+| 01 | 2 bytes |
+| 10 | 4 bytes |
+| 11 | 8 bytes |
+
+The parser requires pos < size before reading the first byte. If the prefix announces more bytes than remain in the input, it rejects the truncated value. This protects the frame-type boundary before any frame-specific body parser runs.
+
+```text
+frame input [pos, size)
+       |
+       v
+read first byte (pos must be < size)
+       |
+       v
+prefix -> width 1 / 2 / 4 / 8
+       |
+       v
+remaining bytes >= width?
+       |
+    +--+--+
+    |     |
+   yes    no
+    |     |
+    v     v
+decode   reject truncated integer
+frame type
+    |
+    v
+type-specific frame body
+```
+
+The helper validates the available input range; the caller still owns frame-specific semantic checks, length limits, and connection-state validation.
 
 ### Real-code example: frame parsing feeds transport/session state
 

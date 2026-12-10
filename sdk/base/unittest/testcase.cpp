@@ -14,7 +14,9 @@
 
 #include <algorithm>
 #include <fstream>
+#include <functional>
 #include <hotplace/sdk/base/string/string.hpp>
+#include <hotplace/sdk/base/nostd/tree.hpp>
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/datetime.hpp>
 #include <hotplace/sdk/base/system/error.hpp>
@@ -150,6 +152,71 @@ void test_case::check_time(struct timespec& ts) {
     }
 
     time_sum(ts, slices);
+}
+
+void test_case::record_timescope(const std::string& testcase, const std::string& name, const struct timespec& elapsed) {
+    critical_section_guard guard(_lock);
+
+    test_status_t clean_status;
+    auto pib = _test_map.emplace(testcase, clean_status);
+    test_status_t& status = pib.first->second;
+    timescope_stat_t& scope = status._timescope_map[name];
+    ++scope._count;
+    scope._elapsed.tv_sec += elapsed.tv_sec;
+    scope._elapsed.tv_nsec += elapsed.tv_nsec;
+    if (scope._elapsed.tv_nsec >= 1000000000L) {
+        scope._elapsed.tv_sec += scope._elapsed.tv_nsec / 1000000000L;
+        scope._elapsed.tv_nsec %= 1000000000L;
+    }
+
+    if (true == pib.second) {
+        _test_list.push_back(testcase);
+    }
+}
+
+timescope::timescope(test_case& tc, const char* name) : _tc(&tc), _thread_id(get_thread_id()), _name(name ? name : "") {
+    memset(&_started, 0, sizeof(_started));
+
+    critical_section_guard guard(_tc->_lock);
+    auto iter = _tc->_testcase_per_threads.find(_thread_id);
+    if (iter != _tc->_testcase_per_threads.end()) {
+        _testcase = iter->second;
+    }
+
+    auto& stack = _tc->_timescope_stack_per_threads[_thread_id];
+    if ((false == stack.empty()) && (stack.back()._testcase == _testcase)) {
+        _path = stack.back()._path + "/" + _name;
+    } else {
+        _path = _name;
+    }
+
+    test_case::timescope_frame_t frame;
+    frame._testcase = _testcase;
+    frame._path = _path;
+    stack.push_back(frame);
+
+    time_monotonic(_started);
+}
+
+timescope::timescope(test_case& tc, const std::string& name) : timescope(tc, name.c_str()) {}
+
+timescope::~timescope() {
+    if (nullptr != _tc) {
+        struct timespec now = {0};
+        struct timespec elapsed = {0};
+        time_monotonic(now);
+        time_diff(elapsed, _started, now);
+        _tc->record_timescope(_testcase, _path, elapsed);
+
+        critical_section_guard guard(_tc->_lock);
+        auto iter = _tc->_timescope_stack_per_threads.find(_thread_id);
+        if ((iter != _tc->_timescope_stack_per_threads.end()) && (false == iter->second.empty())) {
+            iter->second.pop_back();
+            if (iter->second.empty()) {
+                _tc->_timescope_stack_per_threads.erase(iter);
+            }
+        }
+    }
 }
 
 void test_case::assert(bool expect, const char* test_function, const char* message, ...) {
@@ -392,6 +459,9 @@ void test_case::report(uint32 top_count) {
 
     report_cases(stream);
 
+    // report aggregated RAII scopes independently from individual unittest rows.
+    report_timescope(stream);
+
     // sort by time (top 5)
     // --------------------------------------------------------------------------------
     // result|errorcode |test function       |time       |message
@@ -501,6 +571,10 @@ void test_case::report_unittest(basic_stream& stream) {
     for (const auto& testcase : _test_list) {
         auto map_iter = _test_map.find(testcase);
         const test_status_t& status = map_iter->second;
+        // A timescope-only label has no unittest rows to display.
+        if (status._test_list.empty()) {
+            continue;
+        }
 
         stream << "@ " << constexpr_testcase << " \"" << testcase.c_str() << "\" " << constexpr_success << " " << status._test_stat._count_success;
         if (status._test_stat._count_expect_failure) {
@@ -577,6 +651,10 @@ void test_case::report_cases(basic_stream& stream) {
     for (const auto& testcase : _test_list) {
         auto map_iter = _test_map.find(testcase);
         const test_status_t& status = map_iter->second;
+        // A timescope-only label has no unittest rows to display.
+        if (status._test_list.empty()) {
+            continue;
+        }
 
         console_colored_stream << _concolor.turnon();
         if (status._test_stat._count_fail) {
@@ -601,6 +679,144 @@ void test_case::report_cases(basic_stream& stream) {
     stream << "\n";
 
     console_colored_stream << _concolor.turnoff();
+}
+
+void test_case::report_timescope(basic_stream& stream) {
+    critical_section_guard guard(_lock);
+
+    struct report_node_t {
+        std::string _label;
+        bool _testcase;
+        size_t _count;
+        struct timespec _elapsed;
+
+        report_node_t() : _testcase(true), _count(0) {
+            _elapsed.tv_sec = 0;
+            _elapsed.tv_nsec = 0;
+        }
+    };
+
+    using report_tree_t = t_tree<report_node_t>;
+    using report_node = t_treenode<report_node_t>;
+
+    report_tree_t report_tree;
+    std::map<std::string, report_node*> node_index;
+    bool has_timescope = false;
+
+    auto ensure_node = [&](const std::string& key, const std::string& label, report_node* parent, bool testcase) -> report_node* {
+        auto iter = node_index.find(key);
+        if (iter != node_index.end()) {
+            return iter->second;
+        }
+
+        report_node_t data;
+        data._label = label;
+        constexpr size_t max_label_width = 44;
+        if (data._label.size() > max_label_width) {
+            data._label.resize(max_label_width - 3);
+            data._label += "...";
+        }
+        data._testcase = testcase;
+        report_node* node = report_tree.add_node(data, parent);
+        node_index[key] = node;
+        return node;
+    };
+
+    auto split_path = [](const std::string& path, char delimiter, const std::function<void(const std::string&)>& visit) {
+        size_t offset = 0;
+        while (offset <= path.size()) {
+            size_t end = path.find(delimiter, offset);
+            std::string part = path.substr(offset, (std::string::npos == end) ? std::string::npos : end - offset);
+            if (false == part.empty()) {
+                visit(part);
+            }
+            if (std::string::npos == end) {
+                break;
+            }
+            offset = end + 1;
+        }
+    };
+
+    for (const auto& testcase : _test_list) {
+        auto map_iter = _test_map.find(testcase);
+        if ((map_iter == _test_map.end()) || map_iter->second._timescope_map.empty()) {
+            continue;
+        }
+
+        has_timescope = true;
+        std::string testcase_prefix;
+        report_node* testcase_node = nullptr;
+        auto add_testcase_part = [&](const std::string& part) {
+            if (false == testcase_prefix.empty()) {
+                testcase_prefix += ".";
+            }
+            testcase_prefix += part;
+            testcase_node = ensure_node("T:" + testcase_prefix, part, testcase_node, true);
+        };
+        if (0 == testcase.compare(0, 4, "gpt.")) {
+            split_path(testcase, '.', add_testcase_part);
+        } else {
+            add_testcase_part(testcase);
+        }
+
+        const test_status_t& status = map_iter->second;
+        for (const auto& scope : status._timescope_map) {
+            std::string scope_prefix;
+            report_node* parent = testcase_node;
+            split_path(scope.first, '/', [&](const std::string& part) {
+                if (false == scope_prefix.empty()) {
+                    scope_prefix += "/";
+                }
+                scope_prefix += part;
+                parent = ensure_node("S:" + testcase + "|" + scope_prefix, part, parent, false);
+            });
+
+            if (parent) {
+                parent->get()._count = scope.second._count;
+                parent->get()._elapsed = scope.second._elapsed;
+            }
+        }
+    }
+
+    if (false == has_timescope) {
+        return;
+    }
+
+    stream << "timescope (hierarchical elapsed; child time overlaps parent)\n";
+    stream.fill(80, '-');
+    stream << "\n";
+
+    std::function<void(report_node*, const std::string&, bool)> render_node;
+    render_node = [&](report_node* node, const std::string& prefix, bool last) {
+        const report_node_t& item = node->get();
+        stream << prefix << (last ? "\\-- " : "+-- ");
+        if (true == item._testcase) {
+            stream.printf("%s\n", item._label.c_str());
+        } else {
+            stream.printf("%s [cnt=%zi, elapsed=%lld.%09lds]\n", item._label.c_str(), item._count,
+                          static_cast<long long>(item._elapsed.tv_sec), item._elapsed.tv_nsec);
+        }
+
+        std::string child_prefix = prefix + (last ? "    " : "|   ");
+        auto child = node->_children.begin();
+        while (child != node->_children.end()) {
+            auto next = child;
+            ++next;
+            render_node(*child, child_prefix, next == node->_children.end());
+            child = next;
+        }
+    };
+
+    auto root_child = report_tree.root()->_children.begin();
+    while (root_child != report_tree.root()->_children.end()) {
+        auto next = root_child;
+        ++next;
+        render_node(*root_child, "", next == report_tree.root()->_children.end());
+        root_child = next;
+    }
+
+    stream.fill(80, '-');
+    stream << "\n";
 }
 
 void test_case::report_failed(basic_stream& stream) {

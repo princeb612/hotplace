@@ -267,6 +267,7 @@ static void test_tls13_fatal_reset_wakes_status_waiter() {
     return_t wait_result = errorcode_t::success;
     std::thread waiter([&]() {
         wait_started.store(true);
+        timescope elapsed(_test_case, "waitcall");
         wait_result = session.wait_change_session_status(session_status_server_finished, 1000);
     });
     while (false == wait_started.load()) {
@@ -274,8 +275,14 @@ static void test_tls13_fatal_reset_wakes_status_waiter() {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-    session.reset_session_status();
-    waiter.join();
+    {
+        timescope elapsed(_test_case, "reset");
+        session.reset_session_status();
+    }
+    {
+        timescope elapsed(_test_case, "join");
+        waiter.join();
+    }
 
     _test_case.assert(errorcode_t::mismatch == wait_result, __FUNCTION__, "wake a blocked status waiter and report that its requested status was cleared");
 }

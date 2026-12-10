@@ -238,7 +238,7 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
                 break;
             }
 
-            int ret_epoll_wait = epoll_wait(context->epoll_fd, context->events, context->concurrent, 100);  // 100ms
+            int ret_epoll_wait = epoll_wait(context->epoll_fd, context->events, context->concurrent, 10);  // 10ms
             if (0 == ret_epoll_wait) {
                 continue;
             }

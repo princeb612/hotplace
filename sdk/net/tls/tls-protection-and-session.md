@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -127,6 +127,41 @@ The source has separate boundaries for calculating material, validating Finished
 
 This is why “secret derived,” “peer Finished verified,” and “directional protection active” should be treated as three different claims when tracing a handshake. They occur in related but not interchangeable source paths.
 - **QUIC use:** Initial keys derive from the QUIC version's fixed Initial salt and destination connection ID before TLS handshake traffic secrets exist. Handshake/Application keys, IVs, and header-protection keys derive from TLS 1.3 traffic secrets using QUIC-specific labels, then are selected by direction and packet-number space. These are not TLS record keys in a different framing wrapper.
+
+### TLS 1.3 KeyUpdate and per-direction traffic-secret generations
+
+After the main TLS 1.3 handshake, each direction has an application traffic secret that can advance independently. The KeyUpdate message is protected with the current sending key; its processing creates the next generation for the corresponding direction.
+
+```text
+current c_ap_traffic / s_ap_traffic
+              |
+              | HKDF-Expand-Label(..., "traffic upd", empty)
+              v
+       next application traffic secret
+              |
+              +--> derive next "key"
+              |
+              +--> derive next "iv"
+              |
+              v
+activate_application_traffic_material(direction)
+              |
+              +--> replace that direction's traffic secret
+              +--> replace that direction's key / IV
+              +--> reset that direction's record number
+              +--> reset that direction's key-usage byte counter
+```
+
+The source separates the steps:
+
+- `derive_next_application_traffic_material()` derives the next traffic secret with the TLS 1.3 `traffic upd` label, then derives its key and IV.
+- `activate_application_traffic_material()` installs the values for one direction under the record-protection lock and resets that direction's record number and key-usage counter.
+- `activate_next_application_traffic_material()` coordinates derivation and activation for a TLS 1.3 direction.
+- `tls_handshake_key_update` checks that the sender's Finished state is present, validates `request_update`, rejects a second outstanding requested update, and keeps KeyUpdate out of the handshake transcript. The composer sends the mandatory `request_update = 0` response when a response obligation is pending.
+
+This is directional state. A client-to-server traffic-key update does not itself replace the server-to-client traffic secret. The sending-endpoint generation limit is distinct from the receiver's ability to process a peer generation.
+
+**Transport scope matters:** the current KeyUpdate handshake-message path accepts TLS 1.3 stream sessions only. DTLS 1.3's ACK-gated epoch/key-retention rules are not implemented by this message path, and QUIC uses its own packet-key update procedure. Do not infer protocol support merely because a lower-level traffic-secret derivation helper has a DTLS branch.
 
 ### Transcript input boundary
 

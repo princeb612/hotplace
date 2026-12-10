@@ -72,6 +72,6 @@ void testcase_alert();
 void dump_clienthello();
 
 void testcase_rfc();
-void testcase_gpt();
+void testcase_gpt(test_case& tc);
 
 #endif

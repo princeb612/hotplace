@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1145                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -15,6 +15,8 @@
 ## 1. Role
 
 This directory groups the three core TLS message representations: records, handshake messages, and extensions. They are related but distinct layers. Records provide transport framing, handshake messages represent negotiation units, and extensions carry typed negotiation parameters within applicable handshake messages.
+
+This guide describes the in-tree TLS message/record implementation used by the Trial secure-socket path and by the TLS 1.3 handshake integration for QUIC. It is not the protocol engine used by the OpenSSL socket backend: OpenSSL sockets delegate TLS/DTLS handshake and record processing to OpenSSL's `SSL` / `SSL_CTX` APIs. See [backend selection](../../basic/README.md) for the distinction.
 
 ## 2. Data Model
 

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ Documentation scope: runnable server applet  │
 └──────────────────────────────────────────────┘
@@ -86,9 +86,50 @@ Use the executable name produced by the active build on the target platform. The
 
 ## 3. Interoperability
 
-The applet can be exercised with OpenSSL `s_client` and the project-local [`netclient`](../netclient/README.md). The retained `pcap/` material includes an OpenSSL client transcript for a TLS 1.3 exchange using `X25519MLKEM768`, along with diagnostic key-log material and server-side trace notes. See the [capture index](pcap/README.md) and the client/server trace files.
+### External-peer direction and adapter selection
 
-This evidence is specific to the recorded command, selected adapter, certificate and tool build. It does not establish interoperability for all TLS versions, groups, certificates, adapters, or client versions. Key-log output contains traffic-secret material; use it only for controlled debugging and protect the resulting file.
+The external-client direction is Hotplace `tlsserver` with OpenSSL `s_client`. The server applet selects one of two sibling TLS adapters over the common `network_server` path: OpenSSL by default, or Trial with `-T`.
+
+| Hotplace server command | Server adapter | External peer |
+|---|---|---|
+| `./test-tlsserver.exe -r -p 9443 -tls12` | OpenSSL (default; omit `-T`) | OpenSSL `s_client -tls1_2` |
+| `./test-tlsserver.exe -r -p 9443 -T -tls12` | Trial | OpenSSL `s_client -tls1_2` |
+| `./test-tlsserver.exe -r -p 9443 -tls13` | OpenSSL (default; omit `-T`) | OpenSSL `s_client -tls1_3` |
+| `./test-tlsserver.exe -r -p 9443 -T -tls13` | Trial | OpenSSL `s_client -tls1_3` |
+
+The user has confirmed successful TLS 1.2 and TLS 1.3 `tlsserver` ↔ `openssl s_client` runs with both server adapters. These are manual interoperability results, not CTest results. The retained PCAP/transcript remains narrower: it records a Trial-server TLS 1.3 exchange using `X25519MLKEM768`; it is not a capture of all four matrix cells.
+
+A representative peer command is:
+
+```sh
+openssl s_client -connect 127.0.0.1:9443 -tls1_3 -state -msg
+```
+
+For TLS 1.2, use `-tls1_2` on the peer and `-tls12` on the server. Add `-T` only when selecting the Trial server adapter. The server echoes application data after the secure session is established.
+
+### Raw external-PSK interoperability (Trial server)
+
+Raw OpenSSL `-psk` interoperability is a separate TLS 1.3 scenario and uses the Trial server path. The applet validates that `-T` and `-tls13` are selected and that the decoded PSK is at least 16 bytes. When no identity is specified, the shared default is `Client_identity`; the primary OpenSSL command intentionally omits `-psk_identity`.
+
+The user confirmed normal communication for these three OpenSSL `s_client -psk` configurations against `tlsserver`, with the server's `-cs` and `-cert` options omitted:
+
+| Client offer | Observed path |
+|---|---|
+| Mixed `TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256` | External-PSK interoperability completed |
+| `TLS_AES_256_GCM_SHA384` only | PSK was declined and the server's default ECDSA certificate-authenticated fallback completed |
+| `TLS_AES_128_GCM_SHA256` only | Matching external-PSK path completed |
+
+These results are ordinary external-PSK interoperability. They do not demonstrate TLS 1.3 ticket resumption via `-psk_session`, nor RFC 9973 type-33 certificate-with-external-PSK interoperability. The 16-byte minimum remains a Hotplace applet/store policy; the four-byte OpenSSL documentation example is expected to be rejected locally.
+
+For the full commands, identity behavior, negative length boundary, and evidence-recording guidance, see [OpenSSL raw external-PSK interoperability](../../testcase/tls/openssl-external-psk.md).
+
+### Evidence boundaries
+
+The reverse external-peer direction is documented by [`netclient` against OpenSSL `s_server`](../netclient/README.md#3-interoperability). Do not use the in-process `tlsserver ↔ netclient` pair as a substitute for either external-peer direction: it is a separate Hotplace-to-Hotplace integration scenario.
+
+The user-reported results above are manual runtime confirmations. No interoperability command, build, or test suite was run as part of this documentation edit. Results are specific to the recorded protocol, adapter, peer, and configuration; they do not establish every TLS version, group, certificate, adapter, or OpenSSL build.
+
+The retained `pcap/` material includes an OpenSSL client transcript for a TLS 1.3 exchange using `X25519MLKEM768`, along with diagnostic key-log material and server-side trace notes. See the [capture index](pcap/README.md) and the client/server trace files. Key-log output contains traffic-secret material; use it only for controlled debugging and protect the resulting file.
 
 ## 4. Relationships
 

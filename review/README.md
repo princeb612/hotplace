@@ -6,7 +6,7 @@ The documents here are not replacements for the source-tree `README.md` files an
 
 ## Source Baseline
 
-- Source revision: 1132 (incremental review; each document records its own verified coverage)
+- Source revision: 1146 (incremental review; each document records its own verified coverage)
 - Review scope: source-tree architecture and development relationships
 - Companion study area: `/docs`
 - Source-tree documentation: directory/module `README.md` and topic Markdown files
@@ -70,8 +70,8 @@ It does not use an Edition number. Its baseline is simply the source revision be
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace architecture review                 │
-│ Revision 1132                                │
-│ Source base : Revision 1132                  │
+│ Revision 1146                                │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — architecture, evolution & relationships    │
 └──────────────────────────────────────────────┘
@@ -554,7 +554,7 @@ Explains the comparison boundary between hotplace's trial TLS/DTLS protocol logi
 
 - Reviewer attribution: ChatGPT (GPT-6)
 - Source base : Revision 1132
-- The strongest recorded external comparison is OpenSSL `s_client` against the trial TLS server; other combinations require their own evidence.
+- The interoperability model is bidirectional: `tlsserver` ↔ OpenSSL `s_client` and Hotplace `netclient` ↔ OpenSSL `s_server`, with both the default OpenSSL adapter and `-T` Trial adapter considered at the Hotplace endpoint. Retained artifacts explicitly cover the Trial server/`s_client` case and Trial client/`s_server` raw external-PSK case; OpenSSL-adapter alternatives require their own run transcripts/captures before being called verified.
 
 ---
 
@@ -765,7 +765,7 @@ Each review document should identify the source revision it describes. The curre
 For the current review package:
 
 ```text
-Source Baseline: Revision 1132
+Source Baseline: Revision 1146
 ```
 
 When the implementation changes materially:
@@ -786,7 +786,7 @@ In particular, parser production names, ASN.1 loader capabilities, protocol reso
 
 ## 8. Current Review Status
 
-The review package uses Revision 1132 as its overall source baseline. All thirteen review documents have now been individually rechecked against Revision 1132; historical implementation milestones remain identified in each document's narrative rather than being mistaken for its current source basis. The revision-specific evidence is listed individually:
+The review package now uses Revision 1146 as its workspace source baseline, while individual documents retain the source revision actually re-audited. The earlier review pass checked all thirteen review documents against Revision 1132. This continuation pass re-audits the three TLS-related cross-cutting documents—`tls-dtls-quic-development-path.md`, `crypto-advisor-tls-advisor.md`, and `trial-openssl-comparison.md`—against Revision 1146; the other ten review documents retain their Revision 1132 source bases. Historical implementation milestones remain identified in each document's narrative rather than being mistaken for its current source basis. The revision-specific evidence is listed individually:
 
 - **Revision 1112** — Introduces the SDK API export/import declarations and records the initial MinGW64 shared-build checkpoint.
 - **Revision 1113** — Adds per-module API visibility and related build/Windows portability adjustments.
@@ -797,9 +797,9 @@ The review package uses Revision 1132 as its overall source baseline. All thirte
 - **Revision 1123** — Reconstructs parameterized definitions and formal parameter lists in the loader/publisher path.
 - **Revision 1124** — Adds state-guided actual-argument collection and a tested publisher specialization/representation path.
 - **Revision 1125** — Adds move-aware ASN.1 parameterized specialization and named OID arc/dictionary reconstruction work. This remains the latest ASN.1 implementation milestone identified in the public changelog through BUILD 1132; the ASN.1 study and review documents have been rechecked against the current Revision 1132 source.
-- **Revision 1132** — Publishes and verifies TLS 1.3 PSK binder hash agility, PSK identity/binder and key-exchange-mode validation, and 0-RTT eligibility/acceptance with independent pending/rejected ciphertext bounds. The TLS → DTLS → QUIC development-path review is updated to this source revision.
+- **Revision 1132** — Publishes and verifies TLS 1.3 PSK binder hash agility, PSK identity/binder and key-exchange-mode validation, and 0-RTT eligibility/acceptance with independent pending/rejected ciphertext bounds. The TLS → DTLS → QUIC development-path review retains this as a historical checkpoint and is now re-audited through Revision 1146.
 
-The ASN.1 parser/runtime review records this progression while keeping the demonstrated testcase boundary explicit. The TLS development-path review records the Revision 1132 PSK/0-RTT checkpoint. All other review topics have also been rechecked against Revision 1132; their original implementation milestones remain historical context.
+The ASN.1 parser/runtime review records its progression while keeping the demonstrated testcase boundary explicit. The TLS development-path review now records both the Revision 1132 PSK/0-RTT checkpoint and the source-backed lifecycle/PQC changes through Revision 1146. The advisor review records current group-capability filtering, and the Trial/OpenSSL review records the sibling adapter boundary. Other review topics retain their earlier Revision 1132 source bases until they are individually re-audited.
 
 ```text
 1. Parser evolution
@@ -813,7 +813,7 @@ The ASN.1 parser/runtime review records this progression while keeping the demon
 9. Module linkage and shared-build boundary
 ```
 
-These nine review axes form the current architecture-review map. The module-linkage/shared-build boundary's feature origin remains Revisions 1112–1113; the ASN.1 parser/runtime implementation milestone remains Revision 1125. The four supplementary documents (`capability-gap-assessment.md`, `project-review.md`, `repository-evidence-audit.md`, and `trial-openssl-comparison.md`) connect project-wide review conclusions to public repository evidence and comparison boundaries. All thirteen review documents have been individually rechecked at Source base Revision 1132.
+These nine review axes form the current architecture-review map. The module-linkage/shared-build boundary's feature origin remains Revisions 1112–1113; the ASN.1 parser/runtime implementation milestone remains Revision 1125. The four supplementary documents (`capability-gap-assessment.md`, `project-review.md`, `repository-evidence-audit.md`, and `trial-openssl-comparison.md`) connect project-wide review conclusions to public repository evidence and comparison boundaries. Three TLS-related review documents have been rechecked at Source base Revision 1146; the other ten retain Source base Revision 1132.
 
 The next review pass should therefore focus on **cross-referencing and correction**, rather than automatically creating another document for every subsystem.
 
@@ -822,7 +822,7 @@ The next review pass should therefore focus on **cross-referencing and correctio
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace architecture review                 │
-│ Revision 1132                                │
+│ Revision 1146                                │
 │ Documented with GPT-6                        │
 │ — architecture, evolution & relationships    │
 └──────────────────────────────────────────────┘

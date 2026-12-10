@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -136,7 +136,7 @@ caller bytes
 
 The handshake callback and application `send()` are separate paths: `tls_composer` sends already-constructed handshake bytes through `do_send()`, while the concrete secure socket wraps application bytes into an application-data record. The QUIC client currently selects TLS 1.3 and uses the QUIC packet/session path; it should not be read as TLS records being sent directly over UDP.
 
-#### 3.3.5 Bounded buffering while TLS 1.3 early data is pending
+#### 3.3.4 Bounded buffering while TLS 1.3 early data is pending
 
 The receive-side `secure_prosumer` has a separate bounded-input path for server-side TLS records arriving from the client after ClientHello has been observed but before EncryptedExtensions resolves the early-data offer. The decision window is based on the recorded `session_early_data_offered` state, `session_status_client_hello`, and the absence of `session_status_encrypted_extensions`; it is not inferred solely from the current traffic-key flow. This matters when a failed PSK identity match has already moved protection processing to 1-RTT while the early-data offer is still awaiting the server's EncryptedExtensions decision.
 
@@ -148,13 +148,50 @@ The receive-side `secure_prosumer` has a separate bounded-input path for server-
 
 `testcase_gpt_early_data.cpp` directly exercises this path: it checks the default 1 MiB limit, a configured byte limit, the 64-record hard ceiling, configured-limit and hard-ceiling overflow, session reset, buffering of a partial in-flight record, and release of the buffered plaintext only after EncryptedExtensions accepts early data. The same test group also covers rejected-record discard and HRR handling. These are explicit assertions for the named cases, not proof that every possible input/limit combination has been tested.
 
-#### 3.3.4 How to read the model
+#### 3.3.5 How to read the model
 
 - `_rq` is a **transport-input queue**. It contains bytes received from the socket, before the secure record layer processes them.
 - `_mbs` is a **record-input accumulator**. It allows a stream receive to end in the middle of a record without discarding the incomplete suffix.
 - `_mq` is an **application-output queue** from the secure record parser's perspective: it contains application payloads ready for the caller, not encrypted wire records.
 - `_rsem` wakes plain-socket readers; `_msem` wakes secure application readers. Secure sockets route received input through `do_secure()` rather than using the plain-read semaphore as their application-data notification.
 - The event-loop callback, secure record parsing, and caller's `read()` are separate execution stages. A socket receive does not mean that application data is immediately available: the bytes may be handshake/control records, an incomplete TLS record, or DTLS input not yet ready to be consumed.
+
+#### 3.3.6 Transport termination and reader wake-up
+
+The receive loop distinguishes transient readiness conditions from a terminal transport event. On Linux, `EINTR`, `EAGAIN`, and `EWOULDBLOCK` are retryable; EOF, a hard receive error, or a multiplexer disconnect enters the remote-disconnect path. On Windows, a zero-byte completion or a failed asynchronous-read rearm also marks the transport as closed.
+
+```text
+remote EOF / hard receive error / zero-byte completion
+                         |
+                         v
+client_socket_prosumer::do_remote_transport_disconnect()
+                         |
+                         v
+secure_client_socket::do_transport_disconnect()
+                         |
+                         v
+secure_prosumer::notify_transport_closed()
+                         |
+                         +--> _transport_closed = true
+                         +--> signal _msem
+                                  |
+                                  v
+                         blocked consume() wakes
+                           /             \
+              queued plaintext          queue empty
+                    |                        |
+                    v                        v
+              drain _mq                 disconnect
+```
+
+- `do_remote_transport_disconnect()` records the remote-close state and calls the virtual `do_transport_disconnect()`; the secure client override forwards the notification to `secure_prosumer`.
+- `notify_transport_closed()` publishes the terminal state once under `_mlock` and signals `_msem`, so a caller blocked in secure `read()` is not left waiting for application data that can never arrive.
+- `consume()` drains already queued application plaintext before returning `disconnect`. Once the queue is empty and the transport is closed, it returns the terminal result; new plaintext is not enqueued after closure has been published.
+- A received fatal alert also terminates secure input processing. The parser discards the remaining coalesced input, notifies the consumer, and does not continue interpreting later records as if the session were usable.
+- Local `close()` calls `do_transport_disconnect()` before `do_shutdown()`, waking blocked readers before a graceful `close_notify` exchange is attempted. It then stops the consumer and closes the socket.
+- A failed stream connect/handshake or datagram consumer start-up rolls back the socket/consumer resources acquired by that attempt while preserving the original failure result.
+
+This is a lifecycle guarantee around the secure consumer; it does not make a failed or peer-closed TLS session resumable.
 
 The trial implementation is experimental; this model describes the current source path and should not be interpreted as a claim of complete TLS/DTLS/QUIC protocol conformance.
 

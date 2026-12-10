@@ -1,8 +1,8 @@
 # hotplace study
 
-**Edition 1 · Revision 1132**
+**Edition 1 · Revision 1146**
 
-> Source base : Revision 1132
+> Source base : Revision 1146
 
 > A compact study map of the hotplace project.
 > The documents record concepts, relationships, development traces,
@@ -141,14 +141,35 @@ substrate but own their own protocol/security-object semantics. Parser owns
 generic syntax processing; ASN.1 owns ASN.1 notation, semantic construction,
 and runtime schema/object meaning.
 
-Revision 1132 extends the documented TLS 1.3 resumption path: PSK binders use
-the hash associated with each offered identity, PSK selection is checked
-against the offered identities and key-exchange modes, and 0-RTT acceptance
-is constrained by the selected ticket and negotiated connection parameters.
-The pending and rejected early-data record paths also have independent
-ciphertext byte and record-count bounds. These statements describe the
-published Revision 1132 source and the registered source-level regression cases.
-This documentation audit inspected those sources but did not execute the test suite.
+Revision 1132 established a more precise TLS 1.3 resumption and early-data
+path: PSK binders use the hash associated with each offered identity, PSK
+selection is checked against the offered identities and key-exchange modes,
+and 0-RTT acceptance is constrained by the selected ticket and negotiated
+connection parameters. Pending and rejected early-data ciphertext also have
+independent byte and record-count bounds.
+
+A source comparison across Revisions 1133–1145 shows that the TLS work then
+expanded beyond resumption:
+
+- TLS 1.3 **KeyUpdate** advances application traffic keys independently by
+  direction, with request/response coordination and generation limits.
+- TLS 1.3 **post-handshake authentication** adds a request-context-correlated
+  CertificateRequest and client authentication/decline response path.
+- TLS 1.2 **renegotiation** gains explicit peer-request handling and
+  record-sequence reserve behavior; it is not the TLS 1.3 KeyUpdate mechanism.
+- **PQC and hybrid key-share negotiation** distinguish the peer's
+  supported-groups offer from the key shares actually sent, apply local
+  capability and policy filtering, prefer eligible PQC groups, and preserve
+  retry-group continuity through HelloRetryRequest.
+- Session and record protection work adds clearer lifecycle boundaries for
+  resumption tickets, Finished/CCS transitions, key-usage limits, and
+  directional protection state.
+
+Revision 1146 fixes a callback-session lifetime in an external-PSK loopback
+regression; it does not add a new TLS protocol feature. The companion TLS
+study and architecture reviews describe the implementation paths and
+registered source-level regression groups. This documentation audit inspected
+the relevant sources but did not execute the test suite.
 
 ### Network and Protocol Processing
 
@@ -472,7 +493,7 @@ this map does not imply that it was developed later.
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1132            │
+│ Edition 1 · Revision 1146            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

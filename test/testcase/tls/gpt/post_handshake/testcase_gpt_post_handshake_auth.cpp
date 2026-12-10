@@ -260,10 +260,15 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     // Expected: each CertificateVerify is constrained by the request_context echoed in its Certificate.
     _test_case.begin("TLS 1.3 PHA CertificateRequest signature policy correlation");
 
-    EVP_PKEY_CTX* keygen = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+    EVP_PKEY_CTX* keygen = nullptr;
     EVP_PKEY* pkey = nullptr;
-    bool key_generated =
-        (nullptr != keygen) && (1 == EVP_PKEY_keygen_init(keygen)) && (1 == EVP_PKEY_CTX_set_rsa_keygen_bits(keygen, 2048)) && (1 == EVP_PKEY_keygen(keygen, &pkey));
+    bool key_generated = false;
+    {
+        timescope elapsed(_test_case, "keygen");
+        keygen = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+        key_generated =
+            (nullptr != keygen) && (1 == EVP_PKEY_keygen_init(keygen)) && (1 == EVP_PKEY_CTX_set_rsa_keygen_bits(keygen, 2048)) && (1 == EVP_PKEY_keygen(keygen, &pkey));
+    }
     if (nullptr != keygen) {
         EVP_PKEY_CTX_free(keygen);
     }
@@ -303,13 +308,20 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     configure_pha_session(signer);
     binary_t first_request;
     binary_t second_request;
-    return_t ret = write_request(signer, first_context, first_scheme, first_request);
+    return_t ret;
+    {
+        timescope elapsed(_test_case, "reqwrite");
+        ret = write_request(signer, first_context, first_scheme, first_request);
+    }
     _test_case.test(ret, __FUNCTION__, "write first PHA CertificateRequest with RSA-PSS-SHA256");
     if (errorcode_t::success != ret) {
         EVP_PKEY_free(pkey);
         return;
     }
-    ret = write_request(signer, second_context, second_scheme, second_request);
+    {
+        timescope elapsed(_test_case, "reqwrite");
+        ret = write_request(signer, second_context, second_scheme, second_request);
+    }
     _test_case.test(ret, __FUNCTION__, "write second PHA CertificateRequest with RSA-PSS-SHA384");
     if (errorcode_t::success != ret) {
         EVP_PKEY_free(pkey);
@@ -320,7 +332,10 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     binary_t second_signature;
     signer.set_pha_certificate_response(second_context, true);
     testable_tls_handshake_certificate_verify second_signer(&signer);
-    ret = second_signer.sign_for_test(pkey, from_client, second_selected, second_signature);
+    {
+        timescope elapsed(_test_case, "sign");
+        ret = second_signer.sign_for_test(pkey, from_client, second_selected, second_signature);
+    }
     _test_case.test(ret, __FUNCTION__, "answer the second request before the first request");
     _test_case.assert(second_scheme == second_selected, __FUNCTION__, "select the second request's SHA384 scheme");
 
@@ -328,116 +343,129 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     binary_t first_signature;
     signer.set_pha_certificate_response(first_context, true);
     testable_tls_handshake_certificate_verify first_signer(&signer);
-    ret = first_signer.sign_for_test(pkey, from_client, first_selected, first_signature);
+    {
+        timescope elapsed(_test_case, "sign");
+        ret = first_signer.sign_for_test(pkey, from_client, first_selected, first_signature);
+    }
     _test_case.test(ret, __FUNCTION__, "answer the first request after the second response");
     _test_case.assert(first_scheme == first_selected, __FUNCTION__, "select the first request's SHA256 scheme instead of the latest request's SHA384 scheme");
 
     tls_session verifier;
     configure_pha_session(verifier);
     size_t pos = 0;
-    auto parsed = tls_handshake::read(&verifier, from_server, first_request.data(), first_request.size(), pos);
-    _test_case.assert(nullptr != parsed, __FUNCTION__, "parse the first PHA CertificateRequest");
-    if (nullptr == parsed) {
-        EVP_PKEY_free(pkey);
-        return;
+    tls_handshake* parsed = nullptr;
+    {
+        timescope elapsed(_test_case, "parse");
+            parsed = tls_handshake::read(&verifier, from_server, first_request.data(), first_request.size(), pos);
+            _test_case.assert(nullptr != parsed, __FUNCTION__, "parse the first PHA CertificateRequest");
+            if (nullptr == parsed) {
+                EVP_PKEY_free(pkey);
+                return;
+            }
+            parsed->release();
+
+            pos = 0;
+            parsed = tls_handshake::read(&verifier, from_server, second_request.data(), second_request.size(), pos);
+            _test_case.assert(nullptr != parsed, __FUNCTION__, "parse the second PHA CertificateRequest");
+            if (nullptr == parsed) {
+                EVP_PKEY_free(pkey);
+                return;
+            }
+            parsed->release();
     }
-    parsed->release();
 
-    pos = 0;
-    parsed = tls_handshake::read(&verifier, from_server, second_request.data(), second_request.size(), pos);
-    _test_case.assert(nullptr != parsed, __FUNCTION__, "parse the second PHA CertificateRequest");
-    if (nullptr == parsed) {
-        EVP_PKEY_free(pkey);
-        return;
+    {
+        timescope elapsed(_test_case, "verify");
+            verifier.set_pha_certificate_response(second_context, true);
+            testable_tls_handshake_certificate_verify second_verifier(&verifier);
+            ret = second_verifier.verify_for_test(pkey, from_client, second_selected, second_signature);
+            _test_case.test(ret, __FUNCTION__, "verify the second response before the first response");
+
+            verifier.set_pha_certificate_response(first_context, true);
+            testable_tls_handshake_certificate_verify first_verifier(&verifier);
+            ret = first_verifier.verify_for_test(pkey, from_client, first_selected, first_signature);
+            _test_case.test(ret, __FUNCTION__, "verify the first response after the second response");
     }
-    parsed->release();
 
-    verifier.set_pha_certificate_response(second_context, true);
-    testable_tls_handshake_certificate_verify second_verifier(&verifier);
-    ret = second_verifier.verify_for_test(pkey, from_client, second_selected, second_signature);
-    _test_case.test(ret, __FUNCTION__, "verify the second response before the first response");
+    {
+        timescope elapsed(_test_case, "reject");
+            verifier.set_pha_certificate_response(first_context, true);
+            testable_tls_handshake_certificate_verify mismatched_verifier(&verifier);
+            ret = mismatched_verifier.verify_for_test(pkey, from_client, second_scheme, first_signature);
+            _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject a scheme offered only by the other outstanding request");
+            std::set<tls_alertdesc_t> fatal_alerts;
+            size_t fatal_count = test_collect_fatal_alerts(verifier, from_client, fatal_alerts);
+            _test_case.assert(1 == fatal_count && fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}, __FUNCTION__,
+                              "queue exactly fatal illegal_parameter for a CertificateVerify scheme outside its correlated request");
+            _test_case.assert(verifier.get_pending_certificate_request_contexts() == std::vector<binary_t>{first_context, second_context}, __FUNCTION__,
+                              "retain pending PHA request contexts until the protected fatal alert is flushed");
+            _test_case.assert(verifier.is_pha_certificate_response_active(), __FUNCTION__, "retain active PHA response state until the protected fatal alert is flushed");
+            _test_case.assert(0 != verifier.get_session_status(), __FUNCTION__, "preserve handshake status until the protected fatal alert is flushed");
 
-    verifier.set_pha_certificate_response(first_context, true);
-    testable_tls_handshake_certificate_verify first_verifier(&verifier);
-    ret = first_verifier.verify_for_test(pkey, from_client, first_selected, first_signature);
-    _test_case.test(ret, __FUNCTION__, "verify the first response after the second response");
+            // The direct verifier test has no socket layer to flush the alert. Model the
+            // socket's post-flush retirement step explicitly, then verify full cleanup.
+            verifier.reset_session_status();
+            _test_case.assert(verifier.get_pending_certificate_request_contexts().empty(), __FUNCTION__, "retire pending PHA request contexts after fatal-alert flush cleanup");
+            _test_case.assert(false == verifier.is_pha_certificate_response_active(), __FUNCTION__, "clear active PHA response state after fatal-alert flush cleanup");
+            _test_case.assert(0 == verifier.get_session_status(), __FUNCTION__, "reset handshake status after fatal-alert flush cleanup");
 
-    verifier.set_pha_certificate_response(first_context, true);
-    testable_tls_handshake_certificate_verify mismatched_verifier(&verifier);
-    ret = mismatched_verifier.verify_for_test(pkey, from_client, second_scheme, first_signature);
-    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject a scheme offered only by the other outstanding request");
-    std::set<tls_alertdesc_t> fatal_alerts;
-    size_t fatal_count = test_collect_fatal_alerts(verifier, from_client, fatal_alerts);
-    _test_case.assert(1 == fatal_count && fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}, __FUNCTION__,
-                      "queue exactly fatal illegal_parameter for a CertificateVerify scheme outside its correlated request");
-    _test_case.assert(verifier.get_pending_certificate_request_contexts() == std::vector<binary_t>{first_context, second_context}, __FUNCTION__,
-                      "retain pending PHA request contexts until the protected fatal alert is flushed");
-    _test_case.assert(verifier.is_pha_certificate_response_active(), __FUNCTION__, "retain active PHA response state until the protected fatal alert is flushed");
-    _test_case.assert(0 != verifier.get_session_status(), __FUNCTION__, "preserve handshake status until the protected fatal alert is flushed");
+            // Scenario under test: an active PHA response has lost its correlated signature policy.
+            // Expected: reject CertificateVerify with missing_extension and retire the unusable PHA response.
+            tls_session missing_policy_verifier;
+            configure_pha_session(missing_policy_verifier);
+            bool registered_without_policy = missing_policy_verifier.register_certificate_request_context(second_context, true);
+            _test_case.assert(registered_without_policy, __FUNCTION__, "register PHA request context without a signature-policy entry");
+            missing_policy_verifier.set_pha_certificate_response(second_context, true);
+            testable_tls_handshake_certificate_verify missing_policy_handshake(&missing_policy_verifier);
+            ret = missing_policy_handshake.verify_for_test(pkey, from_client, second_scheme, second_signature);
+            _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject PHA CertificateVerify when its correlated signature policy is missing");
+            std::set<tls_alertdesc_t> missing_policy_alerts;
+            size_t missing_policy_alert_count = test_collect_fatal_alerts(missing_policy_verifier, from_client, missing_policy_alerts);
+            _test_case.assert(1 == missing_policy_alert_count && missing_policy_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::missing_extension}, __FUNCTION__,
+                              "queue exactly fatal missing_extension for a missing PHA signature policy");
+            _test_case.assert(missing_policy_verifier.get_pending_certificate_request_contexts() == std::vector<binary_t>{second_context}, __FUNCTION__,
+                              "retain pending PHA request context until the protected fatal alert is flushed");
+            _test_case.assert(missing_policy_verifier.is_pha_certificate_response_active(), __FUNCTION__,
+                              "retain active PHA response until the protected fatal alert is flushed");
+            _test_case.assert(0 != missing_policy_verifier.get_session_status(), __FUNCTION__, "preserve handshake status until the protected fatal alert is flushed");
 
-    // The direct verifier test has no socket layer to flush the alert. Model the
-    // socket's post-flush retirement step explicitly, then verify full cleanup.
-    verifier.reset_session_status();
-    _test_case.assert(verifier.get_pending_certificate_request_contexts().empty(), __FUNCTION__, "retire pending PHA request contexts after fatal-alert flush cleanup");
-    _test_case.assert(false == verifier.is_pha_certificate_response_active(), __FUNCTION__, "clear active PHA response state after fatal-alert flush cleanup");
-    _test_case.assert(0 == verifier.get_session_status(), __FUNCTION__, "reset handshake status after fatal-alert flush cleanup");
+            // The direct verifier test has no socket layer to flush the alert. Model the
+            // socket's post-flush retirement step explicitly, then verify full cleanup.
+            missing_policy_verifier.reset_session_status();
+            _test_case.assert(missing_policy_verifier.get_pending_certificate_request_contexts().empty(), __FUNCTION__,
+                              "retire pending PHA request context after fatal-alert flush cleanup");
+            _test_case.assert(false == missing_policy_verifier.is_pha_certificate_response_active(), __FUNCTION__, "clear active PHA response after fatal-alert flush cleanup");
+            _test_case.assert(0 == missing_policy_verifier.get_session_status(), __FUNCTION__, "reset handshake status after fatal-alert flush cleanup");
 
-    // Scenario under test: an active PHA response has lost its correlated signature policy.
-    // Expected: reject CertificateVerify with missing_extension and retire the unusable PHA response.
-    tls_session missing_policy_verifier;
-    configure_pha_session(missing_policy_verifier);
-    bool registered_without_policy = missing_policy_verifier.register_certificate_request_context(second_context, true);
-    _test_case.assert(registered_without_policy, __FUNCTION__, "register PHA request context without a signature-policy entry");
-    missing_policy_verifier.set_pha_certificate_response(second_context, true);
-    testable_tls_handshake_certificate_verify missing_policy_handshake(&missing_policy_verifier);
-    ret = missing_policy_handshake.verify_for_test(pkey, from_client, second_scheme, second_signature);
-    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject PHA CertificateVerify when its correlated signature policy is missing");
-    std::set<tls_alertdesc_t> missing_policy_alerts;
-    size_t missing_policy_alert_count = test_collect_fatal_alerts(missing_policy_verifier, from_client, missing_policy_alerts);
-    _test_case.assert(1 == missing_policy_alert_count && missing_policy_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::missing_extension}, __FUNCTION__,
-                      "queue exactly fatal missing_extension for a missing PHA signature policy");
-    _test_case.assert(missing_policy_verifier.get_pending_certificate_request_contexts() == std::vector<binary_t>{second_context}, __FUNCTION__,
-                      "retain pending PHA request context until the protected fatal alert is flushed");
-    _test_case.assert(missing_policy_verifier.is_pha_certificate_response_active(), __FUNCTION__,
-                      "retain active PHA response until the protected fatal alert is flushed");
-    _test_case.assert(0 != missing_policy_verifier.get_session_status(), __FUNCTION__, "preserve handshake status until the protected fatal alert is flushed");
-
-    // The direct verifier test has no socket layer to flush the alert. Model the
-    // socket's post-flush retirement step explicitly, then verify full cleanup.
-    missing_policy_verifier.reset_session_status();
-    _test_case.assert(missing_policy_verifier.get_pending_certificate_request_contexts().empty(), __FUNCTION__,
-                      "retire pending PHA request context after fatal-alert flush cleanup");
-    _test_case.assert(false == missing_policy_verifier.is_pha_certificate_response_active(), __FUNCTION__, "clear active PHA response after fatal-alert flush cleanup");
-    _test_case.assert(0 == missing_policy_verifier.get_session_status(), __FUNCTION__, "reset handshake status after fatal-alert flush cleanup");
-
-    // Scenario under test: a cryptographically invalid PHA CertificateVerify must
-    // retain response state until the socket layer serializes the protected alert.
-    tls_session signature_failure_verifier;
-    configure_pha_session(signature_failure_verifier);
-    pos = 0;
-    parsed = tls_handshake::read(&signature_failure_verifier, from_server, second_request.data(), second_request.size(), pos);
-    _test_case.assert(nullptr != parsed, __FUNCTION__, "parse PHA CertificateRequest before testing signature failure");
-    if (nullptr != parsed) {
-        parsed->release();
+            // Scenario under test: a cryptographically invalid PHA CertificateVerify must
+            // retain response state until the socket layer serializes the protected alert.
+            tls_session signature_failure_verifier;
+            configure_pha_session(signature_failure_verifier);
+            pos = 0;
+            parsed = tls_handshake::read(&signature_failure_verifier, from_server, second_request.data(), second_request.size(), pos);
+            _test_case.assert(nullptr != parsed, __FUNCTION__, "parse PHA CertificateRequest before testing signature failure");
+            if (nullptr != parsed) {
+                parsed->release();
+            }
+            signature_failure_verifier.set_pha_certificate_response(second_context, true);
+            const uint32 status_before_signature_failure = signature_failure_verifier.get_session_status();
+            binary_t invalid_pha_signature(second_signature);
+            if (false == invalid_pha_signature.empty()) {
+                invalid_pha_signature[0] ^= 0x01;
+            }
+            testable_tls_handshake_certificate_verify signature_failure_handshake(&signature_failure_verifier);
+            ret = signature_failure_handshake.verify_for_test(pkey, from_client, second_scheme, invalid_pha_signature);
+            _test_case.assert(errorcode_t::verification_failure == ret, __FUNCTION__, "report cryptographic PHA CertificateVerify failure");
+            std::set<tls_alertdesc_t> signature_failure_alerts;
+            size_t signature_failure_alert_count = test_collect_fatal_alerts(signature_failure_verifier, from_client, signature_failure_alerts);
+            _test_case.assert(1 == signature_failure_alert_count && signature_failure_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::decrypt_error}, __FUNCTION__,
+                              "queue exactly fatal decrypt_error for invalid PHA CertificateVerify signature");
+            _test_case.assert(signature_failure_verifier.get_pending_certificate_request_contexts() == std::vector<binary_t>{second_context}, __FUNCTION__,
+                              "retain pending PHA request context until protected fatal alert is flushed");
+            _test_case.assert(signature_failure_verifier.is_pha_certificate_response_active(), __FUNCTION__, "retain active PHA response until protected fatal alert is flushed");
+            _test_case.assert(status_before_signature_failure != 0 && status_before_signature_failure == signature_failure_verifier.get_session_status(), __FUNCTION__,
+                              "preserve handshake status until protected fatal alert is flushed");
     }
-    signature_failure_verifier.set_pha_certificate_response(second_context, true);
-    const uint32 status_before_signature_failure = signature_failure_verifier.get_session_status();
-    binary_t invalid_pha_signature(second_signature);
-    if (false == invalid_pha_signature.empty()) {
-        invalid_pha_signature[0] ^= 0x01;
-    }
-    testable_tls_handshake_certificate_verify signature_failure_handshake(&signature_failure_verifier);
-    ret = signature_failure_handshake.verify_for_test(pkey, from_client, second_scheme, invalid_pha_signature);
-    _test_case.assert(errorcode_t::verification_failure == ret, __FUNCTION__, "report cryptographic PHA CertificateVerify failure");
-    std::set<tls_alertdesc_t> signature_failure_alerts;
-    size_t signature_failure_alert_count = test_collect_fatal_alerts(signature_failure_verifier, from_client, signature_failure_alerts);
-    _test_case.assert(1 == signature_failure_alert_count && signature_failure_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::decrypt_error}, __FUNCTION__,
-                      "queue exactly fatal decrypt_error for invalid PHA CertificateVerify signature");
-    _test_case.assert(signature_failure_verifier.get_pending_certificate_request_contexts() == std::vector<binary_t>{second_context}, __FUNCTION__,
-                      "retain pending PHA request context until protected fatal alert is flushed");
-    _test_case.assert(signature_failure_verifier.is_pha_certificate_response_active(), __FUNCTION__, "retain active PHA response until protected fatal alert is flushed");
-    _test_case.assert(status_before_signature_failure != 0 && status_before_signature_failure == signature_failure_verifier.get_session_status(), __FUNCTION__,
-                      "preserve handshake status until protected fatal alert is flushed");
 
     EVP_PKEY_free(pkey);
 }
@@ -594,20 +622,68 @@ void test_tls13_pending_certificate_request_context_lifecycle() {
 
 void testcase_gpt_post_handshake_auth() {
     // Begin with request-context and Certificate response lifecycle invariants.
-    test_tls13_pending_certificate_request_context_lifecycle();
-    test_tls13_pha_certificate_context_and_empty_decline();
-    test_tls13_empty_certificate_list_direction_policy();
-    test_tls13_pha_certificate_request_signature_policy_correlation();
-    test_tls13_session_reset_retires_pha_context_state();
+    _test_case.begin("gpt.pha.context");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_pending_certificate_request_context_lifecycle();
+    }
+    _test_case.begin("gpt.pha.cert_context");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_pha_certificate_context_and_empty_decline();
+    }
+    _test_case.begin("gpt.pha.empty_list");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_empty_certificate_list_direction_policy();
+    }
+    _test_case.begin("gpt.pha.sig_policy");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_pha_certificate_request_signature_policy_correlation();
+    }
+    _test_case.begin("gpt.pha.reset");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_session_reset_retires_pha_context_state();
+    }
 
     // Validate request ordering, context, offer, direction, and HRR gates before composition.
-    run_tls13_post_handshake_certificate_request_gate_cases();
-    test_tls13_certificate_request_post_handshake_offer_gate();
-    test_tls13_certificate_request_allows_psk_post_handshake_when_offered();
-    test_tls13_certificate_request_rejects_psk_post_handshake_without_offer();
+    _test_case.begin("gpt.pha.gates");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        run_tls13_post_handshake_certificate_request_gate_cases();
+    }
+    _test_case.begin("gpt.pha.offer_gate");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_certificate_request_post_handshake_offer_gate();
+    }
+    _test_case.begin("gpt.pha.psk_offer");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_certificate_request_allows_psk_post_handshake_when_offered();
+    }
+    _test_case.begin("gpt.pha.psk_nooffer");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_certificate_request_rejects_psk_post_handshake_without_offer();
+    }
 
     // Compose the server request, then the authenticated client response.
-    test_tls13_post_handshake_certificate_request_composer();
-    test_tls13_post_handshake_certificate_authentication_composer();
-    test_tls13_pha_client_composer_accepts_ticket_resumption();
+    _test_case.begin("gpt.pha.server_req");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_post_handshake_certificate_request_composer();
+    }
+    _test_case.begin("gpt.pha.auth_resp");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_post_handshake_certificate_authentication_composer();
+    }
+    _test_case.begin("gpt.pha.ticket_resume");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        test_tls13_pha_client_composer_accepts_ticket_resumption();
+    }
 }

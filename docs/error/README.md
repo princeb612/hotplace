@@ -1,8 +1,8 @@
 # Error Model — Error Code, Category, Testcase & Function Pipeline
 
-**Edition 1 · Revision 1132**
+**Edition 1 · Revision 1133**
 
-> Source base : Revision 1132
+> Source base : Revision 1146
 
 ## Context
 
@@ -46,6 +46,8 @@ This document does not infer development order beyond the milestones recorded in
 
 `errorcode_t` provides named result values. `return_t` provides the common result representation used throughout the SDK.
 
+
+In DEBUG builds, `return_t` also offers a filtered assignment observer. A global watched-code list and callback can capture the target object, previous code, and newly assigned code when an assignment stores one of the watched values. The observer is diagnostic-only and is compiled out of release builds; it does not replace `error_advisor` classification or change the assigned result.
 The numeric value alone is not sufficient for the higher-level infrastructure. `error_advisor::categoryof()` interprets the value as one of the project-level categories:
 
 ```text
@@ -224,6 +226,8 @@ trivial aggregate (low security / trivial / warn)
 ```
 
 There is a small but observable distinction in the current implementation: `error_advisor` gives `low_security` the row label `skip`, while `test_case::vtest()` increments the same `_count_trivial` counter used for `trivial` and `warn`. The summary therefore groups those categories under `triv`; the per-result row can still display `skip`. The `test_stat_t` structure also contains `_count_low_security`, but the current result-classification switch does not increment it.
+
+When severe failures exist, `test_case::report()` adds a failure-focused section: it identifies groups containing failures, lists their group summaries, and dumps the failed records. This is separate from the complete report and the optional slowest-test list; expected-failure and skip/trivial categories are not treated as severe failures.
 
 The result path is:
 
@@ -409,14 +413,15 @@ The broad `test/testcase` tree consequently benefits from the same result vocabu
 
 ## Status
 
-The latest explicitly recorded implementation checkpoint is Revision 1078:
+The historical implementation checkpoint recorded in the earlier edition is Revision 1078; this edition additionally reviews the current source through Revision 1146:
 
 - `errorcode_t` and `return_t` provide the common result representation.
 - `error_advisor` provides error-code/message lookup and category interpretation.
 - `error_category_hint` connects categories to testcase names and console presentation.
 - `error_traits` adapts `return_t`, errno-style integers, and OpenSSL-style integers.
 - `function_pipeline` uses `error_traits` to control conditional execution and convert results.
-- `test_case` uses the error category to classify and report unit-test results.
+- `test_case` uses the error category to classify and report unit-test results, including a failure-only group/case detail section.
+- DEBUG `return_t` assignment hooks provide a filtered diagnostic observation point without changing the release result model.
 - `logger` can serve as the output path without owning test-result semantics.
 - Pipeline behavior is directly exercised by unit tests, including foreign error conventions.
 

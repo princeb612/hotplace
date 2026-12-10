@@ -1,7 +1,7 @@
 # TLS
 
-> Edition 1 · Revision 1132  
-> Source base : Revision 1132
+> Edition 1 · Revision 1146  
+> Source base : Revision 1146
 > Documented with GPT-6 — study, reconstruction & review
 
 ## Context
@@ -86,6 +86,18 @@ The CHANGELOG places TLS development across several distinct study stages.
 - **TLS 1.3 resumption and early-data follow-up**
   - Revision 1132: PSK binder generation and validation use the hash associated with each identity; PSK identity/binder lists and offered key-exchange modes are checked; and early-data acceptance is tied to identity zero and the selected ticket's connection parameters.
   - Revision 1132 also bounds pending in-flight early-data ciphertext and rejected early-data ciphertext independently by byte and record-count limits. The ticket's `max_early_data_size` remains a plaintext allowance, not a ciphertext-discard budget.
+
+- **Handshake lifecycle and transport hardening (source comparison 1133–1145)**
+  - TLS 1.2 renegotiation gained explicit peer-request handling, record-sequence reserve behavior, and loopback regression coverage.
+  - TLS 1.3 ticket/resumption and PSK processing expanded across mixed ticket caches, per-identity binder/hash handling, HRR continuity, selected-identity mapping, external-PSK stores, and the certificate-authenticated external-PSK profile (extension type 33).
+  - Early-data handling gained more detailed eligibility, acceptance/rejection, pending-ciphertext, record-count, and discard-boundary checks.
+  - TLS 1.3 KeyUpdate gained message validation, directional traffic-secret generation/activation, request/response coordination, generation-limit handling, and focused regression groups.
+  - TLS 1.3 post-handshake authentication gained server request composition, client authenticated/empty-Certificate responses, request-context correlation, and PSK eligibility gates.
+  - Record-protection and session work expanded around sequence limits, key-usage limits, Finished/CCS transitions, alert handling, and transport retirement.
+- **PQC negotiation and hybrid key-share verification**
+  - The earlier ML-KEM and hybrid-group foundation was followed by more explicit TLS 1.3 supported-group preference/fallback, local-capability filtering, key-share validation, and HRR/ClientHello2 continuity tests.
+- **Revision 1146**
+  - The final source commit in this range fixes a callback-session lifetime in the external-PSK loopback regression test; it does not introduce a new TLS protocol feature.
 
 The chronology shows TLS evolving from protocol understanding into a reusable protocol/cryptographic implementation, then becoming a dependency for QUIC. The current source retains all of those layers.
 
@@ -207,6 +219,33 @@ TLS inside QUIC
 ```
 
 This distinction explains why `tls_session` and `tls_protection` are reusable from the QUIC implementation while TLS record classes remain separate from QUIC packet classes.
+
+
+### KeyUpdate, PHA, and renegotiation are different operations
+
+These mechanisms all occur after a connection has started, but they change different parts of the protocol state:
+
+| Mechanism | Protocol | What changes | What does not happen |
+|---|---|---|---|
+| KeyUpdate | TLS 1.3 | One direction's application traffic-secret generation | No new cipher-suite/group negotiation; no full handshake |
+| Post-handshake authentication | TLS 1.3 | Adds a certificate-authentication exchange tied to a request context | Does not replace the main handshake or act as TLS 1.2 renegotiation |
+| Renegotiation | TLS 1.2 | Runs another handshake within the existing connection | Is not a TLS 1.3 traffic-key update |
+
+```text
+completed handshake
+       |
+       +--> TLS 1.3 KeyUpdate
+       |      rotate one direction's application traffic keys
+       |
+       +--> TLS 1.3 PHA
+       |      request / authenticate / decline client identity
+       |
+       +--> TLS 1.2 renegotiation
+              run a new TLS 1.2 handshake on the connection
+```
+
+The distinction matters when reading the implementation: KeyUpdate is a post-handshake key-generation transition, PHA is a separately correlated authentication exchange, and TLS 1.2 renegotiation re-enters handshake negotiation.
+
 
 ## Cross-Topic Boundary
 
@@ -583,6 +622,114 @@ is deciding, and the rejected-ciphertext discard bound after rejection.
 Pending and discarded ciphertext are bounded independently by bytes and
 record count; HRR preserves the cumulative rejected-record accounting.
 
+### TLS 1.3 KeyUpdate
+
+KeyUpdate changes application traffic keys independently in each direction. The message is protected with the current sending key; after processing it, the corresponding direction advances to the next traffic-secret generation.
+
+```text
+peer KeyUpdate(request_update = 1)
+       |
+       v
+authenticate under current read key
+       |
+       v
+derive next read traffic secret / key / IV
+       |
+       v
+pending response obligation
+       |
+       v
+send KeyUpdate(request_update = 0) under current write key
+       |
+       v
+derive next write traffic secret / key / IV
+       |
+       v
+subsequent records use the new directional generation
+```
+
+The current message path is TLS 1.3 stream-specific. DTLS 1.3 uses ACK-gated epoch transitions and QUIC uses its own packet-key update procedure; neither should be described as carrying this TLS KeyUpdate message.
+
+### TLS 1.3 post-handshake authentication
+
+```text
+main TLS 1.3 handshake completes
+       |
+       v
+server checks post_handshake_auth offer and eligibility
+       |
+       v
+protected CertificateRequest(request_context)
+       |
+       v
+client matches request_context
+       |
+       +----------------------------+
+       |                            |
+       v                            v
+Certificate                    empty Certificate
+CertificateVerify              Finished
+Finished
+       |                            |
+       +--------------+-------------+
+                      |
+                      v
+              server validates response
+```
+
+The request context correlates the response with the request. The current implementation distinguishes a full handshake, ticket resumption ([RFC 9846](https://www.rfc-editor.org/rfc/rfc9846)), and external PSK authentication using the [RFC 9973](https://www.rfc-editor.org/rfc/rfc9973) certificate-authenticated external-PSK profile (extension type 33). Ordinary external PSK alone does not satisfy that profile gate.
+
+### TLS 1.3 PQC / hybrid group selection
+
+```text
+ClientHello
+  ├─ supported_groups: peer-supported set
+  └─ key_share: public shares actually sent
+          |
+          v
+server filters by TLS version and local crypto capability
+          |
+          v
+prefer highest-priority mutual PQC / hybrid group
+          |
+          +-- if none, select mutual classical group
+          |
+          v
+is the selected group's share already present?
+          |
+       +--+--+
+       |     |
+      yes    no
+       |     |
+       v     v
+   ServerHello  HelloRetryRequest(selected_group)
+                    |
+                    v
+              ClientHello2(key_share)
+                    |
+                    v
+                ServerHello
+```
+
+The PQC/hybrid choice belongs to the key-exchange group and key-share layer, not to the TLS cipher-suite name. After the group produces the shared secret, TLS 1.3 uses the negotiated hash and transcript context in its normal key schedule. Local provider/capability filtering and the HRR retry group are part of the implementation decision, not merely a peer-offer preference.
+
+### TLS 1.2 renegotiation
+
+```text
+peer HelloRequest / local sequence-reserve trigger
+                 |
+                 v
+      TLS 1.2 renegotiation handshake
+                 |
+                 v
+     both Finished messages complete
+                 |
+                 v
+       application data resumes
+```
+
+The Trial client handles a peer-initiated request before sending the caller's next application bytes and can attempt renegotiation near its reserved record-sequence boundary. This is separate from TLS 1.3 KeyUpdate.
+
 ### TLS 1.2
 
 ```text
@@ -619,6 +766,8 @@ reassembly
 TLS handshake processing
 ```
 
+DTLS 1.3 adds ACK content type 26. It acknowledges records by epoch and record sequence number; it does not acknowledge the handshake `message_seq` field. Keep record acknowledgement separate from handshake-flight retransmission. In the current source, `tls_record_ack` parses the length-prefixed record-number vector but does not expose it as application state, and its writer emits an empty vector, so this parser is not a complete loss-recovery manager.
+
 ### TLS + QUIC
 
 ```text
@@ -634,6 +783,8 @@ TLS ClientHello / ServerHello / ...
 ```
 
 The TLS key schedule is therefore shared conceptually with QUIC, while QUIC owns packet numbering, packet protection layout, and frame transport.
+
+QUIC v1 and v2 share TLS 1.3 handshake-message semantics but are not wire-identical: long-header packet-type mappings, Initial salts, and HKDF labels are version-specific. The session's QUIC version selects the packet interpretation and Initial protection inputs. QUIC also has four encryption levels (Initial, 0-RTT, Handshake, 1-RTT) but three packet-number spaces (Initial, Handshake, Application Data); 0-RTT and 1-RTT share the Application Data packet-number space while using distinct keys.
 
 ## Study & Verification
 
@@ -678,6 +829,20 @@ Representative tests include:
 
 The implementation also contains SSLKEYLOG import/export support, which connects derived TLS secrets to encrypted traffic analysis and replay.
 
+### PQC and hybrid group negotiation
+
+The negotiation tests separate the peer's `supported_groups` list from the `key_share` values actually sent in ClientHello1. They cover TLS-version eligibility, local group-policy/capability filtering, PQC preference, classical fallback, no-common-group failure, key-share validation, and HRR/ClientHello2 continuity. Useful source groups include `testcase_gpt_negotiation_groups.cpp`, `testcase_gpt_negotiation_key_share.cpp`, and `testcase_gpt_negotiation_pqc.cpp`.
+
+### KeyUpdate, post-handshake authentication, and renegotiation
+
+The post-handshake test groups exercise different lifecycle boundaries:
+
+- `testcase_gpt_key_update_codec.cpp`, `testcase_gpt_key_update_record.cpp`, `testcase_gpt_key_update_traffic.cpp`, and `testcase_gpt_key_update_flow.cpp` cover the KeyUpdate payload, record boundary, directional traffic-material rotation, generation limits, and request/response coordination.
+- `testcase_gpt_post_handshake_auth_request.cpp` and `testcase_gpt_post_handshake_auth_composer.cpp` cover the request context, CertificateRequest composition, client Certificate/CertificateVerify or empty-Certificate response, and PSK-resumption/profile eligibility.
+- `testcase_gpt_renegotiation_policy.cpp`, `testcase_gpt_renegotiation_signaling.cpp`, and the TLS 1.2 loopback renegotiation case cover the TLS 1.2 policy/signaling and live composer/socket path.
+
+These are source-level testcase responsibilities. Their presence documents the scenarios represented in the test tree; it does not mean this documentation pass executed them.
+
 ### Interoperability and capture replay
 
 The TLS test tree contains real client/server traces for:
@@ -721,7 +886,7 @@ The last branch is intentionally shared with QUIC: TLS supplies handshake semant
 
 ## Status
 
-| Area | Revision 1132 state |
+| Area | Revision 1146 state |
 |---|---|
 | TLS 1.2 protocol / protection | implemented and extensively tested |
 | TLS 1.3 protocol / protection | implemented and extensively tested |
@@ -737,6 +902,10 @@ The last branch is intentionally shared with QUIC: TLS supplies handshake semant
 | PSK identity/binder alignment and key-exchange-mode validation | implemented and regression-tested |
 | 0-RTT eligibility and selected-ticket acceptance checks | implemented and regression-tested |
 | Pending and rejected 0-RTT ciphertext bounds | implemented and regression-tested |
+| TLS 1.3 PQC / hybrid group preference, fallback and HRR key-share continuity | implemented and regression-tested |
+| TLS 1.3 KeyUpdate directional generation and request/response flow | implemented and regression-tested; TLS stream only |
+| TLS 1.3 post-handshake authentication | implemented and regression-tested for supported full-handshake, ticket-resumption and RFC 9973 type-33 profile paths |
+| TLS 1.2 renegotiation policy and loopback flow | implemented and regression-tested |
 | Real TCP/TLS interoperability | tested |
 | HTTP/1.1 / HTTP/2 over TLS | tested |
 | PCAP + SSLKEYLOG replay | implemented and tested |
@@ -744,7 +913,7 @@ The last branch is intentionally shared with QUIC: TLS supplies handshake semant
 | `tls_composer` QUIC integration | remaining integration work exists |
 | `network_server` integration | active adjacent work |
 
-The Revision 1132 entries above are limited to behavior present in the published source and covered by the recorded regression suite. They do not imply that every TLS 1.3 resumption, early-data, or post-handshake requirement has been completed. Most of the TLS protocol and cryptographic foundation is already a substantial completed study/implementation area; the open work is primarily at the orchestration and transport-integration boundaries.
+The Revision 1146 entries above are limited to behavior present in the inspected source and represented by the recorded regression suite. The KeyUpdate status is intentionally limited to TLS 1.3 stream sessions; DTLS 1.3 and QUIC use different key-update lifecycles. Testcase presence is source-level evidence, not a claim that this documentation pass ran the suite. They do not imply that every TLS 1.3 resumption, early-data, or post-handshake requirement has been completed. Most of the TLS protocol and cryptographic foundation is already a substantial completed study/implementation area; the open work is primarily at the orchestration and transport-integration boundaries.
 
 ## Related topics
 
@@ -768,7 +937,7 @@ TLS therefore owns the handshake/security semantics shared with QUIC, while TCP/
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1132            │
+│ Edition 1 · Revision 1146            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -51,7 +51,7 @@ Logical message representation
 ~~~
 
 - **Record objects** represent content type, protocol version, record length, and record content. Content may be handshake, alert, application data, or ChangeCipherSpec; not every record contains a handshake.
-- **Handshake objects** represent a typed message and its fields. A tls_handshakes collection is a message-level grouping; it is not equivalent to a record collection because record boundaries and handshake boundaries can differ.
+- **Handshake objects** represent a typed message and its fields. A tls_handshakes collection is a message-level grouping; it is not equivalent to a record collection because record boundaries and handshake boundaries can differ. The message set also includes post-handshake controls such as TLS 1.3 `KeyUpdate`; the presence of a handshake message type does not mean it belongs to the initial handshake flight.
 - **Extension objects** represent typed negotiation values nested in messages that permit extensions. The extension type selects the interpretation of its payload; the advisor supplies identifier metadata, while the extension class owns payload encoding/decoding.
 - **DTLS handshake fragments** add message-sequence, fragment-offset, and fragment-length information around a slice of the original handshake body. Fragmentation is not a new TLS handshake type; it is the DTLS transport representation of an existing handshake message.
 - **QUIC CRYPTO frames** carry TLS handshake bytes but are not tls_record objects. QUIC's packet/frame model owns transport framing for those bytes.
@@ -86,6 +86,14 @@ These are different representations of the same handshake progression. Do not as
 3. Select the wire boundary: ordinary TLS record construction, DTLS handshake fragmentation/record publication, or QUIC CRYPTO-frame construction.
 4. For TLS/DTLS, apply the corresponding record protection and record framing; for QUIC, let the QUIC packet path frame/protect the packet using TLS-derived secrets.
 5. Deliver serialized output through the selected container/callback to transport integration.
+
+### Post-handshake message boundary
+
+Not every handshake-typed message belongs to the initial handshake transcript or flight. TLS 1.3 `KeyUpdate` is processed after the sender's Finished, carries a one-byte `request_update` value, and is excluded from the handshake transcript by the current message implementation. It changes the application traffic-key generation for one direction; it does not renegotiate the cipher suite or key-exchange group.
+
+Post-handshake authentication uses protected CertificateRequest/Certificate/CertificateVerify/Finished messages tied to a matching request context. Keep that message exchange distinct from TLS 1.2 renegotiation and from TLS 1.3 KeyUpdate.
+
+The current `tls_handshake_key_update` path is TLS 1.3 stream-specific. DTLS 1.3 has a different ACK/epoch lifecycle, and QUIC uses transport-level key updates rather than carrying the TLS KeyUpdate message.
 
 ### Boundary conditions
 

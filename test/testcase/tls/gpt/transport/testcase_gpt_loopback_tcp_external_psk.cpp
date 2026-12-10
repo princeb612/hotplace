@@ -20,6 +20,42 @@
 
 void test_tls13_external_psk_bad_binder_loopback_tcp();
 
+static return_t test_tls13_send_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_context, tls_session* session, tls_session* client_session, unsigned timeout) {
+    if ((nullptr == server_context) || (nullptr == session) || (nullptr == client_session)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    const uint32 established = session_status_client_finished | session_status_server_finished;
+    if ((established != (session->get_session_status() & established)) || session->is_terminal()) {
+        return errorcode_t::success;
+    }
+
+    tls_record_builder builder;
+    auto record = builder.set(session).set(tls_content_type_t::alert).set(from_server).construct().build();
+    if (nullptr == record) {
+        return errorcode_t::internal_error;
+    }
+
+    *record << new tls_record_alert(session, tls_alertlevel_t::warning, tls_alertdesc_t::close_notify);
+    binary_t wire;
+    return_t ret = record->write(from_server, wire);
+    record->release();
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    size_t sent = 0;
+    ret = server_socket.naive_tcp_server_socket::send(server_context, reinterpret_cast<const char*>(wire.data()), wire.size(), &sent);
+    if ((errorcode_t::success == ret) && (sent != wire.size())) {
+        ret = errorcode_t::send_failure;
+    }
+    if (errorcode_t::success == ret) {
+        timescope elapsed(_test_case, "scope.pwait");
+        ret = client_session->wait_change_session_status(session_status_server_close_notified, timeout, true);
+    }
+    return ret;
+}
+
 static bool test_tls13_wire_is_hello_retry_request(const binary_t& wire) {
     // TLS record header (5), Handshake header (4), ServerHello legacy_version (2).
     constexpr size_t hrr_random_offset = 5 + 4 + 2;
@@ -396,8 +432,14 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
 #endif
 
     client_connect_thread = std::thread([&]() {
+        // Keep the worker's timing row attached to the same scenario as the server thread.
+        _test_case.begin(scenario);
         trace.add("client.connect.begin");
-        const return_t client_ret = client.connect("127.0.0.1", port, 5);
+        return_t client_ret = errorcode_t::unexpected;
+        {
+            timescope elapsed(_test_case, "scope.clnt");
+            client_ret = client.connect("127.0.0.1", port, 5);
+        }
         client_connect_result.store(static_cast<uint32>(client_ret), std::memory_order_release);
         client_connect_done.store(true, std::memory_order_release);
         trace.add("client.connect.end", static_cast<uint32>(client_ret));
@@ -408,12 +450,18 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
     sockaddr_storage_t accepted_address = {};
     socklen_t accepted_address_size = sizeof(accepted_address);
     trace.add("server.accept.begin");
-    server_ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    {
+        timescope elapsed(_test_case, "scope.accpt");
+        server_ret = listener.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    }
     trace.add("server.accept.end", static_cast<uint32>(server_ret));
     _test_case.test(server_ret, function_name, "accept the production TLS client connection");
     if (errorcode_t::success == server_ret) {
         trace.add("server.tls_accept.begin");
-        server_ret = server_socket.tls_accept(&server_context, accepted_socket);
+        {
+            timescope elapsed(_test_case, "scope.tlsac");
+            server_ret = server_socket.tls_accept(&server_context, accepted_socket);
+        }
         trace.add("server.tls_accept.end", static_cast<uint32>(server_ret));
         _test_case.test(server_ret, function_name, "create the production TLS server socket context");
         server_context_open = (errorcode_t::success == server_ret) && (nullptr != server_context);
@@ -561,56 +609,69 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
 
     // Drive the production server socket receive/parser path until it has
     // authenticated both Finished messages or the client reports a failure.
-    while ((errorcode_t::success == server_ret) && server_context_open) {
-        auto server_session = server_context->handle.session;
-        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
-        const uint32 current_status = server_session->get_session_status();
-        trace.add("server.loop", static_cast<uint32>(server_ret), current_status);
-        if (finished_status == (current_status & finished_status)) {
-            trace.add("server.loop.finished", 0, current_status);
-            break;
-        }
-        if (client_connect_done.load(std::memory_order_acquire)) {
-            const return_t client_ret = static_cast<return_t>(client_connect_result.load(std::memory_order_acquire));
-            trace.add("server.loop.client_done", static_cast<uint32>(client_ret));
-            if (errorcode_t::success != client_ret) {
+    {
+        timescope elapsed(_test_case, "scope.inner");
+        while ((errorcode_t::success == server_ret) && server_context_open) {
+            auto server_session = server_context->handle.session;
+            const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+            const uint32 current_status = server_session->get_session_status();
+            trace.add("server.loop", static_cast<uint32>(server_ret), current_status);
+            if (finished_status == (current_status & finished_status)) {
+                trace.add("server.loop.finished", 0, current_status);
                 break;
             }
-        }
+            if (client_connect_done.load(std::memory_order_acquire)) {
+                const return_t client_ret = static_cast<return_t>(client_connect_result.load(std::memory_order_acquire));
+                trace.add("server.loop.client_done", static_cast<uint32>(client_ret));
+                if (errorcode_t::success != client_ret) {
+                    break;
+                }
+            }
 
-        server_ret = wait_socket(server_context->fd, 5000, SOCK_WAIT_READABLE);
-        trace.add("server.wait", static_cast<uint32>(server_ret));
-        if (errorcode_t::success != server_ret) {
-            break;
-        }
+            {
+                timescope elapsed(_test_case, "scope.wait");
+                server_ret = wait_socket(server_context->fd, 5000, SOCK_WAIT_READABLE);
+            }
+            trace.add("server.wait", static_cast<uint32>(server_ret));
+            if (errorcode_t::success != server_ret) {
+                break;
+            }
 
-        byte_t buffer[16384] = {};
-        size_t received = 0;
-        server_ret = listener.read(server_context, 0, (char*)buffer, sizeof(buffer), &received);
-        trace.add("server.tcp_read", static_cast<uint32>(server_ret), received);
-        if (received) {
-            trace.add_bytes("server.tcp_read.prefix", buffer, received);
-        }
-        if ((errorcode_t::success != server_ret) && (errorcode_t::more_data != server_ret)) {
-            break;
-        }
-        if (0 == received) {
-            server_ret = errorcode_t::closed;
-            break;
-        }
-        size_t available = received;
-        server_ret = server_socket.read(server_context, read_bio_write, (char*)buffer, received, &available);
-        trace.add("server.tls_read", static_cast<uint32>(server_ret), available);
-        trace.add("server.tls.dispatch", static_cast<uint32>(server_ret), server_session->get_session_status());
-        trace.add("server.recordno.rx", static_cast<uint32>(server_session->get_recordno(from_client)), static_cast<size_t>(server_session->get_recordno(from_server)));
-        // The production ServerHello writer can return warn_retry after the
-        // HRR record has been sent. Keep this connection alive for ClientHello2.
-        if (force_hrr && (1 == hrr_count) && (errorcode_t::warn_retry == server_ret)) {
-            server_ret = errorcode_t::success;
+            byte_t buffer[16384] = {};
+            size_t received = 0;
+            {
+                timescope elapsed(_test_case, "scope.tcp");
+                server_ret = listener.read(server_context, 0, (char*)buffer, sizeof(buffer), &received);
+            }
+            trace.add("server.tcp_read", static_cast<uint32>(server_ret), received);
+            if (received) {
+                trace.add_bytes("server.tcp_read.prefix", buffer, received);
+            }
+            if ((errorcode_t::success != server_ret) && (errorcode_t::more_data != server_ret)) {
+                break;
+            }
+            if (0 == received) {
+                server_ret = errorcode_t::closed;
+                break;
+            }
+            size_t available = received;
+            {
+                timescope elapsed(_test_case, "scope.tls");
+                server_ret = server_socket.read(server_context, read_bio_write, (char*)buffer, received, &available);
+            }
+            trace.add("server.tls_read", static_cast<uint32>(server_ret), available);
+            trace.add("server.tls.dispatch", static_cast<uint32>(server_ret), server_session->get_session_status());
+            trace.add("server.recordno.rx", static_cast<uint32>(server_session->get_recordno(from_client)), static_cast<size_t>(server_session->get_recordno(from_server)));
+            // The production ServerHello writer can return warn_retry after the
+            // HRR record has been sent. Keep this connection alive for ClientHello2.
+            if (force_hrr && (1 == hrr_count) && (errorcode_t::warn_retry == server_ret)) {
+                server_ret = errorcode_t::success;
+            }
         }
     }
 
     if (client_thread_started) {
+        timescope elapsed(_test_case, "scope.join");
         client_connect_thread.join();
     }
     const return_t client_ret = static_cast<return_t>(client_connect_result.load(std::memory_order_acquire));
@@ -752,36 +813,102 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
         _test_case.assert(0 == test_count_fatal_alerts(*client_session, from_server), function_name, "complete without a server fatal alert");
     }
 
-    if (errorcode_t::success == client_ret) {
-        client.close();
-    }
-    if (server_context_open) {
-        server_socket.close(server_context);
-        server_context = nullptr;
-    }
-    if (listener_open) {
-        listener.close(listen_context);
-        listen_context = nullptr;
+    {
+        timescope elapsed(_test_case, "scope.close");
+        if ((errorcode_t::success == client_ret) && server_context_open) {
+            return_t close_notify_ret = test_tls13_send_loopback_close_notify(server_socket, server_context, server_context->handle.session, client.get_session(), 5000);
+            _test_case.test(close_notify_ret, function_name, "send the peer close_notify before client shutdown");
+        }
+        if (errorcode_t::success == client_ret) {
+            timescope elapsed(_test_case, "scope.ccls");
+            client.close();
+        }
+        if (server_context_open) {
+            {
+                timescope elapsed(_test_case, "scope.scls");
+                server_socket.close(server_context);
+            }
+            server_context = nullptr;
+        }
+        if (listener_open) {
+            {
+                timescope elapsed(_test_case, "scope.lcls");
+                listener.close(listen_context);
+            }
+            listen_context = nullptr;
+        }
     }
 }
 
 void test_tls13_external_psk_loopback_tcp() {
     // Start with the successful ordinary external-PSK baseline.
-    test_tls13_external_psk_handshake_over_loopback_tcp(false);
+    _test_case.begin("gpt.loopback_tcp.pha.psk.ordinary");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(false);
+    }
     // Add exact SNI/ALPN scope matching, then isolate client-side and server-side mismatches.
-    test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::matching);
-    test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::client_sni_mismatch);
-    test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::client_alpn_mismatch);
-    test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::server_sni_mismatch);
-    test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::server_alpn_mismatch);
+    _test_case.begin("gpt.loopback_tcp.pha.psk.scope_match");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::matching);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.client_sni");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::client_sni_mismatch);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.client_alpn");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::client_alpn_mismatch);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.server_sni");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::server_sni_mismatch);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.server_alpn");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(false, false, tls_external_psk_scope_test_case::server_alpn_mismatch);
+    }
     // Exercise unknown identities and certificate-authenticated fallback before the type-33 profile.
-    test_tls13_external_psk_handshake_over_loopback_tcp(false, true);
-    test_tls13_external_psk_handshake_over_loopback_tcp(true, true);
+    _test_case.begin("gpt.loopback_tcp.pha.psk.unknown");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(false, true);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.type33_unknown");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(true, true);
+    }
     // The RFC 9973 profile adds client authentication and preserves its marker across HRR.
-    test_tls13_external_psk_handshake_over_loopback_tcp(true);
-    test_tls13_external_psk_handshake_over_loopback_tcp(true, false, tls_external_psk_scope_test_case::server_sni_mismatch);
-    test_tls13_external_psk_handshake_over_loopback_tcp(true, false, tls_external_psk_scope_test_case::server_alpn_mismatch);
-    test_tls13_external_psk_handshake_over_loopback_tcp(true, false, tls_external_psk_scope_test_case::unscoped, true);
+    _test_case.begin("gpt.loopback_tcp.pha.psk.type33");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(true);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.type33_sni");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(true, false, tls_external_psk_scope_test_case::server_sni_mismatch);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.type33_alpn");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(true, false, tls_external_psk_scope_test_case::server_alpn_mismatch);
+    }
+    _test_case.begin("gpt.loopback_tcp.pha.psk.type33_hrr");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_handshake_over_loopback_tcp(true, false, tls_external_psk_scope_test_case::unscoped, true);
+    }
     // Keep malformed-binder fatal-alert cases last, after the positive and fallback paths.
-    test_tls13_external_psk_bad_binder_loopback_tcp();
+    _test_case.begin("gpt.loopback_tcp.pha.psk.bad_binder");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls13_external_psk_bad_binder_loopback_tcp();
+    }
 }

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -14,7 +14,7 @@
 
 ## 1. Role
 
-`sdk/net/tls/protection` implements TLS/DTLS cryptographic protection and key-schedule operations: transcript hashing, Finished verification inputs, key-block/PSK calculations, and record encryption/decryption. Its behavior spans the handshake and record lifecycle; it is not owned conceptually by a single record object.
+`sdk/net/tls/protection` implements TLS/DTLS cryptographic protection and key-schedule operations: transcript hashing, Finished verification inputs, key-block/PSK calculations, and record encryption/decryption. Its behavior spans the handshake and record lifecycle; it is not owned conceptually by a single record object. The `tls_protection` object is the in-tree protection engine used by the Trial TLS/DTLS path and the TLS-derived secret flow for QUIC. The OpenSSL socket adapter delegates TLS/DTLS protocol protection to OpenSSL and does not use this object as its protocol engine.
 
 ## 2. Data Model
 
@@ -62,6 +62,8 @@ handshake offers / selected parameters
 
 1. **Resolve the negotiated suite.** Protection setup asks `tls_advisor` for the cipher-suite record and related TLS parameters. The suite metadata describes the hash and cipher mapping; it is not an instantiated cryptographic primitive.
 2. **Resolve primitive metadata and backend capability.** The protection calculation path uses `crypto_advisor` to resolve digest/cipher metadata and, where needed, the corresponding backend method. A descriptive hint can exist even when the current OpenSSL build/provider cannot supply an executable method, so the code must treat those results separately.
+
+**Group negotiation is a separate offer-and-selection process.** In the Trial path, the peer's `supported_groups` list is filtered by protocol-version eligibility, `tls_flag_support`, and the active Trial `tls_advisor` group policy. Eligible PQC groups are placed ahead of classical groups while preserving the peer's order within each class; the peer's `key_share` order is retained separately, and server selection is made from the filtered SupportedGroups list. A selected group without a ClientHello1 key share can lead to HelloRetryRequest. The PQC branch is currently limited to TLS 1.3 and OpenSSL 3.5-or-newer builds. This PQC-first order is a Hotplace implementation policy, not a TLS 1.3 protocol requirement. The OpenSSL socket adapter uses its own `SSL_CTX` group configuration path and does not use the Trial `tls_advisor` policy.
 3. **Initialize transcript hashing.** The transcript-hash object is created lazily from the hash associated with the selected cipher suite. Handshake processing decides when bytes are added and when a digest/checkpoint is requested. Record headers and arbitrary transport bytes are not a substitute for protocol-defined transcript input.
 4. **Calculate the applicable schedule.**
    - **TLS 1.2:** the calculation path derives the master secret from the applicable pre-master secret and randoms, then `calc_keyblock` expands it using the suite's PRF/hash and partitions the result into the required directional record-protection values.
@@ -188,6 +190,42 @@ The legacy CBC path is implemented separately in `tls_protection_encryption_cbch
 ### Transcript handling and protocol-specific input
 
 The transcript hash is a running cryptographic state, not a hash of every received packet. The implementation updates it with handshake representations supplied by the handshake/session path. In DTLS 1.3, the implementation specifically hashes the TLS-style handshake header and body while omitting DTLS message-sequence and fragmentation reconstruction fields. Other DTLS/TLS paths follow their own protocol-defined message representation. HelloRetryRequest and Finished require stage-specific transcript treatment, so their handling must be read with the calculation/handshake call sites.
+
+### TLS 1.3 KeyUpdate: derive first, activate one direction
+
+KeyUpdate is a post-handshake TLS 1.3 transition for application traffic keys. It is not a new key exchange and does not replace both directions simultaneously. The message is authenticated with the current sending key; the next generation is then derived and installed for the direction that received or sent the update.
+
+```text
+current directional application traffic secret
+                  |
+                  | HKDF-Expand-Label("traffic upd")
+                  v
+          next traffic secret
+                  |
+             derive key + IV
+                  |
+                  v
+    activate_application_traffic_material(dir)
+                  |
+          +-------+-------+
+          |               |
+   replace traffic    replace key / IV
+       secret              |
+          +-------+-------+
+                  |
+          reset record number
+          reset key-usage bytes
+```
+
+The calculation and activation boundaries are explicit:
+
+- `derive_next_application_traffic_material()` derives the next application traffic secret with the TLS 1.3 `traffic upd` label, then derives the corresponding key and IV.
+- `activate_application_traffic_material()` installs the values under the selected direction's record-protection lock, replaces only that direction's traffic secret/key/IV, resets its record sequence number, and resets its per-key plaintext-byte counter.
+- `activate_next_application_traffic_material()` coordinates those steps for the selected direction.
+
+The handshake-message layer validates that Finished has completed, checks `request_update` is 0 or 1, tracks outstanding requested updates, and applies the sending endpoint's generation limit. That limit is a sender-side policy; it is not applied as a receiver-side cap. KeyUpdate is excluded from the handshake transcript.
+
+**Transport boundary:** the current activation path explicitly accepts TLS sessions only. DTLS 1.3 needs ACK-gated epoch transitions and retention of old-epoch keys; QUIC has its own packet-key update procedure. Neither should be described as using this TLS KeyUpdate message path. See [handshake-message behavior](../tls/handshake/README.md) and [protection/session flow](../tls-protection-and-session.md) for the surrounding state transitions.
 
 ### Distinct protection domains
 

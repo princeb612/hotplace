@@ -78,7 +78,8 @@ function build_openssl ()
         ./Configure linux-x86_64 --prefix=${install_dir} --with-rand-seed=devrandom -D__USE_UNIX98=1 -D_GNU_SOURCE=1 no-egd -d shared
     fi
 
-    make -j 2
+    export CFLAGS='-std=c99'
+    make -j 4
     touch crypto/rand/drbg_ctr.c
     make -j 2
     make -j 2 install_sw install_ssldirs

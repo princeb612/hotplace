@@ -10,6 +10,138 @@
 
 #include <hotplace/test/testcase/base/sample.hpp>
 
+struct timescope_thread_context {
+    test_case* tc;
+    const char* testcase;
+    const char* name;
+};
+
+return_t timescope_thread_routine(void* param) {
+    timescope_thread_context* context = reinterpret_cast<timescope_thread_context*>(param);
+    context->tc->begin(context->testcase);
+    for (int i = 0; i < 2; ++i) {
+        timescope scope(*context->tc, context->name);
+        msleep(10);
+    }
+    return errorcode_t::success;
+}
+
+void test_timescope(test_case& tc) {
+
+    tc.begin("timescope_interleaved");
+    {
+        timescope scope(tc, "phase");
+        msleep(10);
+    }
+
+    tc.begin("timescope_other");
+    {
+        timescope scope(tc, "other");
+        msleep(10);
+    }
+
+    tc.begin("timescope_notimecheck");
+    {
+        test_case_notimecheck notimecheck(tc);
+        timescope scope(tc, "during_notimecheck");
+        msleep(10);
+    }
+
+    tc.begin("timescope_nested");
+    {
+        timescope outer(tc, "outer");
+        {
+            timescope inner(tc, "inner");
+            msleep(10);
+        }
+    }
+
+    tc.begin("timescope_interleaved");
+    {
+        timescope scope(tc, "phase");
+        msleep(10);
+    }
+
+    timescope_thread_context context1 = {&tc, "timescope_concurrent", "worker"};
+    timescope_thread_context context2 = {&tc, "timescope_concurrent", "worker"};
+    thread worker1(timescope_thread_routine, &context1);
+    thread worker2(timescope_thread_routine, &context2);
+    worker1.start();
+    worker2.start();
+    worker1.join();
+    worker2.join();
+
+    tc.begin("timescope_concurrent_blah_blah_blah_blah_blah_blah_blah_blah_blah");
+    {
+        timescope scope(tc, "worker");
+        msleep(10);
+    }
+
+    tc.begin("timescope_group.parent");
+    {
+        timescope scope(tc, "parent_scope");
+        msleep(1);
+    }
+    tc.begin("timescope_group.parent.child");
+    {
+        timescope scope(tc, "child_scope");
+        msleep(1);
+    }
+    tc.begin("TLS 1.3 descriptive testcase");
+    {
+        timescope scope(tc, "version_scope");
+        msleep(1);
+    }
+
+    // Verify the hierarchical report without invoking a nested full report.
+    tc.begin("timescope assertions");
+    basic_stream scope_report;
+    tc.report_timescope(scope_report);
+    std::string report_content = scope_report.c_str();
+    auto find_line = [&report_content](const std::string& label) -> std::string {
+        size_t offset = 0;
+        while (offset < report_content.size()) {
+            size_t line_end = report_content.find('\n', offset);
+            std::string line = report_content.substr(offset, (std::string::npos == line_end) ? std::string::npos : line_end - offset);
+            if (std::string::npos != line.find(label)) {
+                return line;
+            }
+            if (std::string::npos == line_end) {
+                break;
+            }
+            offset = line_end + 1;
+        }
+        return std::string();
+    };
+
+    tc.assert(std::string::npos != find_line("phase [cnt=2").find("phase [cnt=2"), __FUNCTION__, "same testcase timescope accumulation");
+    tc.assert(std::string::npos != find_line("other [cnt=1").find("other [cnt=1"), __FUNCTION__, "interleaved testcase attribution");
+    tc.assert(std::string::npos != find_line("during_notimecheck [cnt=1").find("during_notimecheck [cnt=1"), __FUNCTION__,
+              "timescope independent of testcase pause");
+    std::string outer_line = find_line("outer [cnt=1");
+    std::string inner_line = find_line("inner [cnt=1");
+    tc.assert(false == outer_line.empty(), __FUNCTION__, "nested outer timescope");
+    tc.assert(false == inner_line.empty(), __FUNCTION__, "nested inner timescope");
+    auto branch_position = [](const std::string& line) -> size_t {
+        size_t branch = line.find("+--");
+        size_t last = line.find("\\--");
+        if (std::string::npos == branch) {
+            branch = last;
+        } else if ((std::string::npos != last) && (last < branch)) {
+            branch = last;
+        }
+        return branch;
+    };
+    tc.assert(branch_position(inner_line) > branch_position(outer_line), __FUNCTION__, "nested scope indentation");
+    tc.assert(std::string::npos != find_line("worker [cnt=4").find("worker [cnt=4"), __FUNCTION__, "concurrent timescope accumulation");
+    std::string parent_scope_line = find_line("parent_scope [cnt=1");
+    std::string child_scope_line = find_line("child_scope [cnt=1");
+    tc.assert(branch_position(child_scope_line) > branch_position(parent_scope_line), __FUNCTION__, "dotted testcase hierarchy");
+    tc.assert(false == find_line("TLS 1.3 descriptive testcase").empty(), __FUNCTION__, "preserve dotted version text in descriptive testcase");
+    tc.assert(std::string::npos != report_content.find("timescope_concurrent_blah_blah_blah_blah_..."), __FUNCTION__, "long testcase name truncation");
+    tc.assert(std::string::npos != report_content.find("timescope (hierarchical elapsed; child time overlaps parent)"), __FUNCTION__, "timescope hierarchy report header");
+}
+
 void test_testcase() {
     const OPTION& option = _cmdline->value();
 
@@ -103,4 +235,5 @@ void testcase_unittest() {
     test_trace();
     test_try_leave();
     test_error();
+    test_timescope(_test_case);
 }

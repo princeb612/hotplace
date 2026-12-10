@@ -3,7 +3,7 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1147
 Documented with GPT-6
 — source structure, implementation & tests
 ```
@@ -32,7 +32,11 @@ These tests exercise the test framework and logger components in [`sdk/base/unit
 
 3. The test resets both configured levels to the default before the loops and restores them to trace at the end. This reset behavior matters because logger configuration is shared state and could otherwise affect subsequent testcase output.
 
-### 2.3 Console color output
+### 2.3 Timescope measurement
+
+`testcase_unittest.cpp` exercises RAII `timescope` collection with `time_monotonic(now)`. It verifies that repeated scopes are accumulated under the testcase name captured when each scope begins, even when another testcase is selected between invocations, and that scopes created concurrently on two threads are aggregated into the same testcase/name entry. It also checks nested scopes and confirms that `test_case_notimecheck` pauses only the existing testcase stopwatch, not the independent `timescope` clock. The main report prints a dedicated `timescope (accumulated elapsed by testcase)` section after the brief testcase summary, with per-testcase scope counts and accumulated elapsed time.
+
+### 2.4 Console color output
 
 1. In [`testcase_consolecolor.cpp`](testcase_consolecolor.cpp), the test iterates two background colors, six styles, and eight foreground colors, omitting combinations where foreground and background colors are equal. It emits styled `test` text and turns styling off after each fragment. A second pair of examples emits a yellow-on-black `color` label followed by `default`.
 

@@ -14,7 +14,7 @@
 └─────────────────────────────────────────┘
 ```
 
-- Definition: A continuous cryptographic hash computed over the exact unencrypted sequence of all exchanged handshake message bytes (excluding record layer framing).
+- Definition: A running cryptographic hash over the exact encoded handshake messages included by the protocol at the relevant handshake stage. Record-layer headers, DTLS record headers, alerts, and application-data payloads are not transcript input; post-handshake messages have their own inclusion/exclusion rules.
 - Core Purpose: Guarantees transcript integrity against Man-in-the-Middle (MITM) tampering, downgrade attacks, and forms the contextual binding parameter for key derivation functions (HKDF-Expand-Label).
 
 ### 2. HelloRetryRequest (HRR) & Synthetic Handshake Message (message_hash)
@@ -123,6 +123,14 @@ Transcript Ranges & Derivation Contexts
 | Handshake Traffic Keys | ClientHello + ServerHello + EncryptedExtensions | Encrypts control plane handshake messages after algorithm negotiation. |
 | Client Finished Key | ClientHello + ... + Server Finished [+ EndOfEarlyData] | Binds server response and early data state transition (EndOfEarlyData). |
 | Application Traffic Keys | ClientHello + ... + Client Finished | Final operational transcript hash used for standard bidirectional app data. |
+
+### Post-handshake messages are not all main-transcript input
+
+The phrase “handshake transcript” must not be read as “every message whose wire type is Handshake.” TLS 1.3 KeyUpdate is a post-handshake control message and is explicitly excluded from the handshake transcript by the implementation. It changes directional application traffic-key state; it does not append a new transcript event or restart the key schedule.
+
+PSK binder verification is another deliberately bounded transcript operation: the binder is computed over the truncated ClientHello with the binder list omitted from the transcript input. The hash is tied to the PSK's associated hash and the negotiated/HRR-fixed cipher suite. After HRR, ClientHello1 is represented by the synthetic message_hash message; ClientHello2 continues that same transcript branch rather than starting a fresh hash.
+
+Post-handshake authentication is a separate, request-context-correlated exchange. Do not fold it into the initial ClientHello-to-Finished diagram without marking the request context and the PHA-specific Certificate/CertificateVerify/Finished processing. For the source-level boundaries, compare the PHA composer/message path with the KeyUpdate message path: both occur after the main handshake, but they have different transcript and traffic-secret effects.
 
 ### 4. Edge Cases & Protocol Nuances
 

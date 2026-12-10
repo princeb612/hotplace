@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -52,6 +52,8 @@ The cryptographic bridge has a version-specific boundary. QUIC Initial packet ke
 - QUIC session state tracks connection IDs, transport parameters, packet-number spaces, and stream/transport state.
 - QUIC packet/frame objects own wire fields and encoding.
 - The packet publisher bridges pending TLS handshake and stream/frame content into packet/frame layout.
+
+QUIC v1 and v2 share the TLS 1.3 handshake-message semantics, but their packet layers are not wire-identical. The session type selects the QUIC version; packet-type inference uses that version's long-header type-bit mapping, and Initial protection uses the matching version salt and HKDF label set. Later Handshake/Application keys still originate from TLS 1.3 traffic secrets but use the selected QUIC version's labels. A shared TLS handshake therefore does not make QUIC v1 and v2 packet headers or Initial protection interchangeable.
 
 ## 3. Behavior Model
 

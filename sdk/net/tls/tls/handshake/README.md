@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1145                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -17,6 +17,8 @@
 The handshake layer represents typed TLS/DTLS negotiation messages and their structured fields. It does not own the complete connection state machine: the session/composer path decides which message to construct or expect, while the protection path manages transcript checkpoints, key derivation, and protected traffic.
 
 The same TLS handshake-message model is reused for QUIC. The source bytes arrive through QUIC CRYPTO data rather than ordinary TLS records; QUIC stream offsets, packet framing, and packet protection remain separate concerns.
+
+This is the in-tree handshake-message implementation used by the Trial composer and the TLS 1.3 handshake integration for QUIC. The OpenSSL adapter delegates TLS/DTLS handshake processing to OpenSSL and does not drive this message model as its handshake engine. See [backend selection](../../../basic/README.md) for the sibling adapter paths.
 
 ## 2. Data Model
 

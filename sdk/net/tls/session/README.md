@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -14,7 +14,7 @@
 
 ## 1. Role
 
-This directory groups session-level responsibilities: TLS/DTLS session state, DTLS record arrangement/publication, QUIC session/stream state and packet publication, and SSLKEYLOG import/export. Some implementation files are physically in the parent `sdk/net/tls/` directory. The documentation grouping should not be mistaken for a single source directory or one common wire format.
+This directory groups session-level responsibilities: TLS/DTLS session state, DTLS record arrangement/publication, QUIC session/stream state and packet publication, and SSLKEYLOG import/export. Some implementation files are physically in the parent `sdk/net/tls/` directory. The documentation grouping should not be mistaken for a single source directory or one common wire format. The `tls_session` handshake state machine described here is the in-tree protocol path selected by the Trial backend and used by the QUIC TLS-handshake integration. OpenSSL-backed TLS/DTLS sockets keep their protocol state in OpenSSL `SSL` objects instead; they do not run this Trial `tls_session` state machine. SSLKEYLOG import/export is a separate integration facility and does not make the two handshake engines identical.
 
 ## 2. Data Model
 
@@ -40,6 +40,7 @@ The aggregate status bitmask, per-direction handshake status, protection-active 
 | Negotiated version/cipher suite | `tls_protection` / `protection_context` | Selected protocol and suite context |
 | Transcript hash/checkpoint | `tls_protection` | Transcript digest state and named checkpoints |
 | Derived secrets/key/IV | `tls_protection` | Named secret and directional protection material |
+| KeyUpdate bookkeeping | Directional `session_info` | Generation count, outstanding peer request, and pending/in-progress response obligation |
 | DTLS record pool / fragments | DTLS arranger / publisher | Stored records and outgoing fragment representation |
 | QUIC packet/frame layout | QUIC session / packet publisher | Packet and frame objects |
 | Imported key-log entries | `sslkeylog_importer` | Secret records indexed by ClientHello random |
@@ -56,9 +57,106 @@ TLS record numbers, DTLS epoch/record sequence, DTLS handshake sequence, and QUI
 - `begin_protection()` / `reset_protection()` toggle whether that direction applies record protection.
 - The alert queue retains alert level/description pairs until the caller retrieves them.
 - The scheduled handshake queue retains handshake references and invokes each item's scheduled work when `run_scheduled(dir)` is called.
+- KeyUpdate bookkeeping is also directional: the generation count is stored in the direction's key/value state, while the outstanding-request flag and pending/in-progress response obligation are held by that direction's `session_info`. The composer sends a requested response with `request_update = 0`; if record construction fails before transport hand-off, it restores the response obligation, while a callback failure after serialization begins makes the session terminal because delivery and key state are ambiguous. These values are not aggregate session-status bits or TLS record counters.
 
 These mutations affect different dimensions of session state; an aggregate notification does not itself mean that directional record protection has been activated.
 
+
+### TLS 1.2 NewSessionTicket is provisional until server Finished
+
+TLS 1.2 ticket receipt and ticket usability are separate events. The NewSessionTicket message is received before the server's Finished in the handshake, so the client first stages the identity and lifetime as pending state. The ticket is promoted into the reusable TLS 1.2 ticket store only after the server Finished has been verified and its post-processing/key-schedule step succeeds.
+
+The stored TLS 1.2 ticket binds the ticket identity to the master secret, server name, negotiated ALPN, lifetime and local receipt timestamp, protocol version, cipher suite, Extended Master Secret state, and Encrypt-then-MAC state. If the handshake fails before the authenticated Finished boundary, reset_session_status() discards the pending ticket state but leaves previously confirmed tickets intact.
+
+```text
+NewSessionTicket received
+          |
+          v
+stage identity + lifetime + receipt time
+          |
+          v
+verify server Finished
+          |
+          +-- failure/reset --> discard pending ticket
+          |
+          +-- success -------> attach master secret + connection metadata
+                               |
+                               v
+                        confirm/store TLS 1.2 ticket
+```
+
+This prevents an unauthenticated ticket received in an incomplete handshake from becoming a reusable credential. It is distinct from TLS 1.3 post-handshake NewSessionTicket handling and from the TLS 1.3 resumption-only session duplication path described below.
+
+### Resumption tickets are cache entries, not inherited session state
+
+A TLS 1.3 resumption ticket is a per-identity record. It binds the ticket identity and PSK to the issuing connection's SNI, negotiated ALPN, TLS version, cipher suite/hash, lifetime, issuance timestamp, ticket age_add, nonce, and max_early_data_size. Several tickets from one connection can therefore have different eligibility and 0-RTT limits.
+
+The session keeps three distinct credential stores:
+
+- TLS 1.3 resumption-ticket store: ticket identity and per-ticket metadata.
+- TLS 1.2 resumption-ticket store: the TLS 1.2 session-ticket representation.
+- External PSK store: configured external identities/PSKs, separate from tickets issued by a previous TLS session.
+
+A resumption-only duplicate is intentionally a fresh session. tls_session::duplicate(tls_session_copy_t::resumption) creates a new session of the same transport type and copies the TLS 1.3 resumption-ticket entries by value. It does not copy the old handshake status, record counters, traffic secrets, active protection state, TLS 1.2 ticket store, or external PSK store.
+
+```text
+completed source tls_session
+  ├─ handshake status / transcript / traffic secrets ──X──> fresh session
+  ├─ record counters / active protection state ─────────X──> fresh session
+  ├─ TLS 1.2 ticket store ───────────────────────────────X──> fresh session
+  ├─ external PSK store ─────────────────────────────────X──> fresh session
+  └─ TLS 1.3 resumption-ticket entries
+                |
+                | duplicate(resumption)
+                v
+       fresh tls_session
+         ├─ new handshake cursors
+         ├─ empty protection/key state
+         └─ copied TLS 1.3 ticket cache
+```
+
+This distinction prevents a resumed connection from accidentally reusing the previous connection's traffic secrets, record sequence, or transcript. The ticket PSK is the input to the new resumption handshake; the old session's resumption master secret and application traffic secrets remain in the source session.
+
+### Lightweight session retention
+
+A full TLS session retains the complete calculation history by default. The optional `session_conf_lightweight_session` setting allows the implementation to securely discard handshake-only secrets after the handshake has actually completed, reducing long-lived session memory without discarding the material needed for application traffic, exporters, or ticket issuance.
+
+The compaction trigger is deliberately later than “both Finished bits were observed”:
+
+1. `update_session_statuses()` publishes the status event and invokes the configured status-change hook.
+2. The hook must return success.
+3. The update must include a client/server Finished event, and the aggregate status after the hook must contain both Finished bits.
+4. Only then does the session call `tls_protection::compact_secrets()`.
+
+```text
+client Finished + server Finished status
+                  |
+                  v
+         status-change hook
+                  |
+             success?
+                  |
+                  v
+      both Finished bits still set
+                  |
+                  v
+       tls_protection::compact_secrets()
+           /                  \
+          /                    \
+     TLS 1.3                  TLS 1.2
+       |                        |
+ erase handshake/early      erase shared
+ calculation intermediates  pre-master/shared
+       |                        |
+ retain current app         retain master secret
+ traffic secrets, keys,     and active record
+ IVs, exporter master,      protection material
+ resumption master
+```
+
+For TLS 1.3, the current application traffic secrets and their directional key/IV material remain available for application records and KeyUpdate; the exporter master secret and resumption master secret remain available for exporter and ticket operations. Earlier handshake, early-data, binder, and other transient calculation values are securely erased. For TLS 1.2, the shared/pre-master secret is erased while the master secret and active record material remain available for the established connection and ticket/renegotiation needs.
+
+The setting is opt-in at the session level. The current `server_socket_builder` enables it automatically for builder-created Trial TLS, DTLS, and QUIC server sockets. The OpenSSL adapter does not use this Trial-specific setting, and direct Trial socket construction retains the default full-session behavior unless the caller enables it explicitly. This is a retention policy, not a change to handshake negotiation or wire behavior.
 
 ### Quick map: state is several coordinated dimensions
 

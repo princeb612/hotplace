@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -30,6 +30,24 @@ Packet construction combines the packet header, packet-number context, frame pay
 
 Initial secrets are derived from the QUIC version's fixed Initial salt and destination connection ID, so Initial protection is available before TLS handshake traffic secrets exist. Handshake and Application packet keys are derived later from TLS 1.3 traffic secrets using QUIC-specific labels. The packet builder consumes the appropriate packet-number space and protection context; these stages do not turn QUIC packets into TLS records.
 
+
+### Packet-number source and protection-space selection
+
+The packet builder obtains the next packet number from the session using the sending direction and the packet's protection space. It does not borrow the TLS record counter.
+
+When no packet type has been explicitly set, `quic_packet_builder` infers it from the header bits and the session's QUIC version: a QUIC v1 session uses the v1 long-header mapping, while a QUIC v2 session uses the v2 mapping. An explicitly supplied packet type bypasses this inference. The builder's protection-space overload maps Initial, Handshake, and Application Data spaces to their corresponding packet types; 0-RTT remains a distinct packet type even though it shares the Application Data packet-number space with 1-RTT.
+
+During construction, the builder reads the packet number from the session counter for the packet's direction and protection space, then selects the encoded packet-number length. This state is QUIC-specific and must not be confused with TLS record sequence numbers or DTLS record epochs/sequences.
+
+```text
+quic_packet_builder
+  ├─ Initial packet   -> Initial packet-number counter
+  ├─ Handshake packet -> Handshake packet-number counter
+  └─ 1-RTT packet     -> Application Data packet-number counter
+                           (shared with 0-RTT)
+```
+
+The selected full packet number is encoded into the packet header using the packet-number length chosen for that packet. On receive, QUIC reconstructs the full packet number from the truncated value and the expected packet-number state before packet AEAD verification. Packet-number reconstruction and packet protection therefore belong to the QUIC packet path, not the TLS record layer.
 
 ### Packet assembly and output boundary
 

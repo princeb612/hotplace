@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -45,6 +45,8 @@ The map is protected by a `critical_section`. The template key `T` identifies ea
 ### `binary_push()` and `binary_append()`
 
 Append one byte or a value/range to the end of a `binary_t`. The no-transformer integral overload preserves the host representation of the converted integer value; protocol callers should pass an explicit transformer when the wire byte order must be fixed. Floating-point overloads first use `binary32_from_fp32()` or `binary64_from_fp64()`.
+
+The fixed-width helpers `binary_append24()` and `binary_append48()` are named wrappers for 3-byte and 6-byte integer serialization. They accept an optional transformer just like the general `binary_append_n()` family; the caller still chooses the byte order explicitly.
 
 ### `binary_append_n()`
 
@@ -87,11 +89,17 @@ Merges the recorded ranges and checks whether the entry covers one continuous in
 
 ### `peek()` and `get()`
 
-`peek()` copies an existing entry to caller-owned storage and returns `not_found` for an absent ID. `get()` returns a reference to the map entry's internal buffer and uses map indexing; it is not a non-mutating checked lookup. Callers needing explicit missing-entry handling should use `peek()`.
+`peek()` copies an existing entry to caller-owned storage under the entry lock and returns `not_found` for an absent ID. The non-const `get(id)` returns a reference through map indexing, so a missing ID creates an empty entry; it does not acquire the entry lock. The const `get(id)` overload performs a lookup without inserting and returns a reference to a shared static empty buffer when the ID is absent; it also does not acquire the entry lock. Neither reference-returning overload is a synchronized snapshot. Use `peek()` when callers need checked, lock-protected copying.
+
+### Entry transfer and secure discard
+
+- `assign(id, binary_t&&)` takes ownership of an rvalue buffer instead of copying its bytes.
+- `moveto(from, to)` transfers the complete entry, including tag, flags, ranges, and consumption position. An existing destination is replaced; the source ID is removed even when `bin_keep_entry` is set (the flag moves with the entry).
+- `erase_secure(id)` overwrites the entry's active byte range through volatile byte stores before clearing or removing the entry. It is intended for sensitive buffers such as transient key-schedule material. It only covers the active bytes in this entry; callers must still account for other copies or retained representations of the same secret.
 
 ### `consume()`
 
-The overload returning a whole `binary_t` moves the buffer out and then clears or removes the entry depending on `bin_keep_entry`. The size overload removes a prefix and reports `out_of_range` if the requested size exceeds the current buffer. The callback overload refuses fragmented entries with `more_data`, invokes the consumer with the buffer and saved position, and removes or clears the entry after successful full consumption.
+The overload returning a whole `binary_t` moves the buffer out and then clears or removes the entry depending on `bin_keep_entry`. The size overload removes a prefix and reports `out_of_range` if the requested size exceeds the current buffer. The callback overload refuses fragmented entries with `more_data`, invokes the consumer with the buffer and saved position, and removes or clears the entry after successful full consumption. The callback is invoked while the entry lock is held; it must not re-enter the same `t_binaries` instance. The current TLS lightweight-session path uses `erase_secure()` when discarding selected key-schedule intermediates after handshake completion; the TLS layer decides which secrets remain necessary for later operations.
 
 ### `clear()` and concurrency
 
@@ -99,7 +107,7 @@ The overload returning a whole `binary_t` moves the buffer out and then clears o
 
 ### `reserve()`, tags, and enumeration
 
-`reserve()` creates a persistent entry with a tag and the keep-entry flag. `set_tag()` / `get_tag()` update or retrieve metadata, while `for_each()` enumerates entries under the internal lock. The callback therefore runs while the lock is held; avoid re-entering the same `t_binaries` object from that callback.
+`reserve()` creates a persistent entry with a tag and the keep-entry flag. `set_tag()` / `get_tag()` update or retrieve metadata. `for_each()` passes each map key and its internal entry object (tag, flags, ranges, buffer, and cursor) while the internal lock is held; it does not pass a bare `binary_t`. Avoid re-entering the same `t_binaries` object from that callback. `clear()` and the reference-returning `get()` overloads are not protected by the same per-operation lock, so they require external coordination when used concurrently.
 
 ## 4. Relationships
 - [Shared types](../types.md) — defines `binary_t`.

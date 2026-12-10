@@ -5,7 +5,7 @@
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1145                  │
+│ Source base : Revision 1146                  │
 │ Documentation scope: protocol layers         │
 └──────────────────────────────────────────────┘
 ```
@@ -197,7 +197,46 @@ The binder calculation distinguishes external and resumption PSKs using the TLS 
 
 The implementation also contains a certificate-authenticated external-PSK profile path associated with the `cert_with_extern_psk` (extension type 33) negotiation. The CertificateRequest policy distinguishes this profile from ticket resumption: the main-handshake CertificateRequest is permitted with an external PSK only when the profile was negotiated, while ticket-PSK selection remains excluded from that main-handshake path. Post-handshake authentication has separate policy handling, including the RFC 9846 ticket-resumption case and the RFC 9973 external-PSK case. These are implementation paths, not a claim of blanket support for every optional profile behavior in those RFCs.
 
-### TLS 1.3 PSK and early-data source evidence
+### PSK cache eligibility, identity mapping, and HelloRetryRequest
+
+A PSK offer is not simply a list of identities backed by one current session secret. Each cached resumption ticket carries its own identity, PSK, original TLS 1.3 cipher suite/hash, issuance timestamp, lifetime, SNI scope, ALPN scope, and early-data allowance. The identity order on the wire is the order that matters to `selected_identity`.
+
+The client-side ClientHello path checks ticket metadata and lifetime before suite/hash compatibility. It applies the TLS 1.3 seven-day maximum lifetime, checks the ticket's original suite/hash against the offered suites (or the already-selected HRR suite), and checks the identity/binder vector size before composing the offer. SNI and ALPN scope are part of ticket eligibility; the most recently received ticket is not a substitute for the metadata belonging to another cached identity.
+
+On the server, cached-ticket expiration is evaluated from the server's own issuance timestamp and lifetime, independently of whether the current ClientHello still contains that identity. This matters after HRR: ClientHello2 may filter out identities whose hash does not match the fixed retry suite, but an expired cache entry must not remain indefinitely just because it is no longer offered. The server then searches the client's identities in preference order, skips expired or unusable entries, and validates each candidate using its own original suite hash and corresponding binder length. The client-reported obfuscated ticket age is not the authority for server-side ticket expiration.
+
+```text
+cached ticket store                         ClientHello
+(identity, PSK, suite/hash, age, scope)      identities + binders
+        |                                          |
+        | server-side expiry sweep                 | preserve wire order
+        v                                          v
+remove expired cache entries                for each offered identity
+                                                   |
+                                  +----------------+----------------+
+                                  |                                 |
+                            matching ticket                  external PSK
+                                  |                                 |
+                         expiry + suite/hash                 SNI / ALPN / hash
+                         + binder-length checks              + suite checks
+                                  |                                 |
+                                  +---------------+-----------------+
+                                                  |
+                                                  v
+                                      verify matching binder
+                                                  |
+                                                  v
+                               ServerHello selected_identity = wire index
+                                                  |
+                                                  v
+                               client validates index/mode/hash/key_share
+```
+
+After HRR, the selected cipher suite is fixed. ClientHello2 must preserve the original ClientHello1 PSK identity provenance and may not introduce a new PSK merely because a mutable cache now contains one. A PSK whose hash differs from the retry suite cannot be selected, even if its binder would be valid under its original hash. The server's `selected_identity` indexes the identities actually emitted in the latest ClientHello—not a cache-array index—and the selected identity is not committed to the key schedule until the mode, key_share, hash, and binder checks succeed.
+
+Early data adds stricter conditions on top of resumption eligibility: only identity zero can be selected for 0-RTT; the ticket must carry a nonzero allowance; ticket age must be within the implementation's tolerance; and the version, cipher suite, and negotiated ALPN must match. A ticket can remain valid for 1-RTT resumption even when it is not eligible for early data.
+
+### TLS 1.3 negotiation and post-handshake source evidence
 
 The current source has focused PSK-resumption and early-data test groups in addition to the TLS 1.2 record-protection example above:
 
@@ -205,8 +244,55 @@ The current source has focused PSK-resumption and early-data test groups in addi
 - `testcase_gpt_psk_offer.cpp` covers ticket-age eligibility, expired-ticket full-handshake fallback, ServerHello `selected_identity` encoding/range checks, PSK mode/key_share compatibility, selected-suite hash compatibility, and the prohibition on PSK selection in HRR.
 - `testcase_gpt_early_data.cpp` covers EndOfEarlyData prerequisites, early-data offer/accept/reject conditions, identity-zero selection, ticket permission and negotiated ALPN/version checks, HRR filtering, duplicate/invalid extension cases, and the trial `secure_prosumer` pending-ciphertext buffer's default/configured limits, hard 64-record ceiling, overflow/reset, and deferred-record release after EncryptedExtensions.
 - `testcase_gpt_certificate_request.cpp` covers keeping CertificateRequest `signature_algorithms` separate from the ClientHello offer, selecting client CertificateVerify schemes from the request-specific list, and rejecting missing or malformed request extensions.
+- `testcase_gpt_negotiation_groups_pqc.cpp`, `testcase_gpt_negotiation_pqc.cpp`, and `testcase_gpt_negotiation_key_share.cpp` cover supported-group filtering, PQC preference/classical fallback, key-share validation, and HRR retry-group behavior.
+- `testcase_gpt_key_update_codec.cpp`, `testcase_gpt_key_update_record.cpp`, `testcase_gpt_key_update_traffic.cpp`, and `testcase_gpt_key_update_flow.cpp` cover KeyUpdate encoding, record boundaries, directional traffic-secret rotation, and request/response coordination.
+- `testcase_gpt_post_handshake_auth_request.cpp` and `testcase_gpt_post_handshake_auth_composer.cpp` cover request-context handling and the client authentication/decline response.
 
 These files establish source-level test coverage for the named scenarios only. They do not prove that the test executable was run in this documentation audit or that all RFC 8446/RFC 9257 requirements are implemented.
+
+### PQC and hybrid key-share selection
+
+The group-selection path distinguishes the peer's `supported_groups` offer from the `key_share` values actually sent in ClientHello. It filters groups against the negotiated TLS version, local compile-time/provider capability, and the local group policy. In the current TLS 1.3 selection path, supported PQC groups are placed ahead of classical groups while preserving the peer's order within each class. Key shares are separately filtered to groups that survived local support checks; their peer order is retained.
+
+```text
+ClientHello
+  ├─ supported_groups: all groups the peer can use
+  └─ key_share: public shares sent in this flight
+          |
+          v
+filter by protocol version + local capability + policy
+          |
+          +--> PQC / hybrid groups (peer order)
+          |
+          +--> classical groups (peer order)
+          |
+          v
+select preferred mutual supported group
+          |
+          +-- matching key_share available --> ServerHello
+          |
+          +-- no usable share -------------> HelloRetryRequest
+                                                |
+                                                v
+                                         ClientHello2 key_share
+```
+
+The PQC flag is not enough by itself: the group must be locally supported and enabled by the active crypto/provider build. The current source gates the PQC selection branch on the OpenSSL 3.5-or-newer version check. A group identifier in an advisor table therefore does not prove that the current build can execute its key exchange. The selected group is a key-exchange parameter, not a cipher-suite choice; the negotiated cipher suite still determines the TLS 1.3 transcript/key-schedule hash.
+
+### TLS 1.3 post-handshake authentication and KeyUpdate
+
+These two mechanisms both occur after the main handshake, but they solve different problems:
+
+| Mechanism | State transition | Does not mean |
+|---|---|---|
+| Post-handshake authentication (PHA) | Correlated CertificateRequest and client Certificate/CertificateVerify/Finished response | A new full handshake or TLS 1.2 renegotiation |
+| KeyUpdate | Advances one direction's application traffic-secret generation | A new cipher-suite/group negotiation or certificate exchange |
+
+PHA requires the client's empty `post_handshake_auth` ClientHello offer. A server request carries a unique request context; the response is correlated with that context and may authenticate with a certificate or decline with an empty Certificate. Eligibility depends on the negotiated authentication mode: a ticket-resumption PSK and an external PSK are not interchangeable, and the RFC 9973 certificate-authenticated external-PSK profile is a distinct gate.
+
+KeyUpdate is protected using the current write traffic key. After receiving and authenticating it, the peer advances the corresponding read traffic secret; if a response is requested, it sends a non-requesting KeyUpdate and advances its own write direction. The current KeyUpdate handshake-message path is TLS 1.3 stream-only. DTLS 1.3 requires ACK-gated epoch transitions and old-epoch key retention, while QUIC uses its own packet-key update procedure and must not carry the TLS KeyUpdate message.
+
+See [handshake-message behavior](tls/handshake/README.md), [protection/session flow](tls-protection-and-session.md), and [protection key schedule](protection/README.md) for the detailed call paths.
 
 ### Session lifecycle and state boundaries
 
@@ -226,6 +312,15 @@ QUIC: handshake → CRYPTO frame ─┐
 ### Implementation boundary
 
 These flows describe responsibilities visible in source. The presence of a message class, hint, RFC note, or construction test does not establish complete conformance to every TLS/DTLS version or QUIC feature. Keep protocol requirements, implemented code paths, and actually executed test evidence separate.
+
+This directory documents the in-tree TLS/DTLS/QUIC protocol machinery used by the Trial secure-socket backend and by the TLS 1.3 handshake integration for QUIC. It is not the TLS engine used by every Net socket backend:
+
+| Adapter | Secure schemes | Protocol state/engine |
+|---|---|---|
+| `openssl_server_socket_adapter` | TLS, DTLS | OpenSSL `SSL_CTX` / `SSL` and OpenSSL socket classes |
+| `trial_server_socket_adapter` | TLS, DTLS, QUIC, QUIC2 | Hotplace `tls_session`, `tls_protection`, `tls_composer`, and transport-specific publishers |
+
+The OpenSSL adapter delegates TLS/DTLS handshake and record processing to OpenSSL; the Trial adapter uses the in-tree message, protection, and session paths described here. Both remain below the common Net socket/server orchestration, but the shared adapter contract does not imply feature parity. In particular, OpenSSL does not select QUIC/QUIC2, and QUIC packet/frame protection is not TLS record protection. See [Basic Network Socket Layer](../basic/README.md) for the complete selection path.
 
 ### Real-code entry points: isolate crypto from integration
 

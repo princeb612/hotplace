@@ -21,7 +21,19 @@ void testcase_gpt_loopback_tcp_tls12_retirement_event_loop();
 
 void testcase_gpt_loopback_tcp_tls12_retirement() {
     // Preserve the original scenario order while grouping retirement causes.
-    testcase_gpt_loopback_tcp_tls12_retirement_peer();
-    testcase_gpt_loopback_tcp_tls12_retirement_server_flight();
-    testcase_gpt_loopback_tcp_tls12_retirement_event_loop();
+    _test_case.begin("gpt.loopback_tcp_tls12.retirement.peer");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_loopback_tcp_tls12_retirement_peer();
+    }
+    _test_case.begin("gpt.loopback_tcp_tls12.retirement.server_flight");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_loopback_tcp_tls12_retirement_server_flight();
+    }
+    _test_case.begin("gpt.loopback_tcp_tls12.retirement.event_loop");
+    {
+        timescope elapsed(_test_case, "dispatch");
+        testcase_gpt_loopback_tcp_tls12_retirement_event_loop();
+    }
 }

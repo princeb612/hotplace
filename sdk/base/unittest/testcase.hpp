@@ -15,6 +15,7 @@
  * 2025.01.04   Soo Han, Kim        negative test - nassert, ntest (codename.hotplace Revision 681)
  * 2026.05.09   Soo Han, Kim        figlet (codename.hotplace Revision 985)
  * 2026.09.09   Soo Han, Kim        return EXIT_SUCCESS or EXIT_FAILURE (codename.hotplace Revision 1076)
+ * 2026.12.10   Soo Han, Kim        timescope elapsed-time instrumentation
  *
  */
 
@@ -33,6 +34,7 @@
 #include <list>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace hotplace {
 
@@ -136,6 +138,7 @@ class HOTPLACE_BASE_API test_case {
      * @param   uint32 top_count [inopt] oder by test-time, and list top
      */
     void report(uint32 top_count = -1);
+    void report_timescope(basic_stream& stream);
     /**
      * @brief   result indicator
      * @return
@@ -172,17 +175,32 @@ class HOTPLACE_BASE_API test_case {
         uint32 _count_trivial;
         _test_stat_t() : _count_success(0), _count_expect_failure(0), _count_fail(0), _count_not_supported(0), _count_low_security(0), _count_trivial(0) {}
     } test_stat_t;
+    typedef std::list<struct timespec> time_slice_t;
+    typedef struct _timescope_stat_t {
+        size_t _count;
+        struct timespec _elapsed;
+        _timescope_stat_t() : _count(0) {
+            _elapsed.tv_sec = 0;
+            _elapsed.tv_nsec = 0;
+        }
+    } timescope_stat_t;
+    typedef std::map<std::string, timescope_stat_t> timescope_map_t;
+    typedef struct _timescope_frame_t {
+        std::string _testcase;
+        std::string _path;
+    } timescope_frame_t;
+    typedef std::vector<timescope_frame_t> timescope_stack_t;
+    typedef std::map<arch_t, timescope_stack_t> timescope_stack_per_thread_t;
     typedef struct _test_status_t {
         unittest_list_t _test_list;
         test_stat_t _test_stat;
+        timescope_map_t _timescope_map;
 
         _test_status_t() {}
     } test_status_t;
 
     typedef std::list<std::string> unittest_index_t;             /* ordered test cases */
     typedef std::map<std::string, test_status_t> unittest_map_t; /* pair (test case, test_status_t) */
-
-    typedef std::list<struct timespec> time_slice_t;
     typedef std::map<arch_t, std::string> testcase_per_thread_t;
     typedef std::map<arch_t, bool> time_flag_per_thread_t;
     typedef std::map<arch_t, struct timespec> timestamp_per_thread_t;
@@ -203,6 +221,9 @@ class HOTPLACE_BASE_API test_case {
     void check_time(struct timespec& time);
 
    private:
+    friend class timescope;
+    void record_timescope(const std::string& testcase, const std::string& name, const struct timespec& elapsed);
+
     critical_section _lock;
     console_color _concolor;
     unittest_index_t _test_list;
@@ -213,8 +234,32 @@ class HOTPLACE_BASE_API test_case {
     time_flag_per_thread_t _time_flag_per_threads;
     timestamp_per_thread_t _timestamp_per_threads;
     time_slice_per_thread_t _time_slice_per_threads;
+    timescope_stack_per_thread_t _timescope_stack_per_threads;
 
     logger* _logger;
+};
+
+/**
+ * @brief   measure a named execution scope and accumulate elapsed time by testcase.
+ * @remarks The testcase name is captured at construction. The referenced test_case
+ *          must outlive the timescope object.
+ */
+class HOTPLACE_BASE_API timescope {
+   public:
+    timescope(test_case& tc, const char* name);
+    timescope(test_case& tc, const std::string& name);
+    ~timescope();
+
+    timescope(const timescope&) = delete;
+    timescope& operator=(const timescope&) = delete;
+
+   private:
+    test_case* _tc;
+    arch_t _thread_id;
+    std::string _testcase;
+    std::string _name;
+    std::string _path;
+    struct timespec _started;
 };
 
 /**

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -33,7 +33,7 @@ factory boundary:       openssl_server_socket_adapter
 `openssl_server_socket_adapter::get_adapter_scheme` accepts TLS and DTLS schemes and adds the `socket_scheme_openssl` backend marker. QUIC and QUIC2 are not supported by this adapter. The subsequent server-socket builder chooses the concrete class from the transport scheme and backend marker.
 
 - **TLS** is selected as a stream-oriented TCP secure socket. The accepted connection carries an ordered byte stream, and TLS state is managed by the OpenSSL-backed socket/context.
-- **DTLS** is selected as a datagram-oriented UDP secure socket. Datagram boundaries and peer addressing remain relevant; it is not just TLS over a UDP socket.
+- **DTLS** is selected as a datagram-oriented UDP secure socket. Datagram boundaries and peer addressing remain relevant; it is not just TLS over a UDP socket. The current OpenSSL context setup uses `DTLS_method()` and sets a DTLS 1.2 minimum; do not infer a DTLS 1.3 ceiling from that minimum alone.
 - **QUIC/QUIC2** are not handled by this adapter. Their transport and TLS-handshake integration is in the trial/QUIC path and `sdk/net/tls/quic/`.
 
 ### 3.2 Connection to the network server
@@ -82,7 +82,7 @@ Use the applet for the caller/configuration boundary and the adapter document fo
 - [Trial implementations](../trial/README.md) and [trial socket composer](../trial/trial-socket-composer.md) — separate experimental TLS/DTLS/QUIC composition.
 - [Network server](../../server/README.md) — event/session orchestration above the selected server socket.
 - [TLS/DTLS/QUIC implementation](../../tls/README.md) — protocol messages, protection, and session behavior.
-- [Certificate-generation instructions](../../../../etc/cert/README.md) and [self-signed certificate](../self-signed-certificate.md) — local certificate setup.
+- [Certificate-generation instructions](../../../../etc/cert/README.md) and [self-signed certificate](self-signed-certificate.md) — local certificate setup.
 
 ## 5. References
 No external references are currently listed.

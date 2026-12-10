@@ -1,8 +1,8 @@
 # Hotplace Trial / OpenSSL Comparison Architecture
 
-> **Review baseline:** Revision 1132
+> **Review baseline:** Revision 1146
 >
-> **Source base : Revision 1132**
+> **Source base : Revision 1146**
 
 ## Review thesis
 
@@ -33,15 +33,46 @@ There are two different OpenSSL roles in this repository:
 
 The server applet makes the selection explicit. `test/applet/tlsserver/run_server.cpp` adds `socket_scheme_trial` when `-T` is supplied; otherwise it adds `socket_scheme_openssl`. `trial_server_socket_adapter` accepts TLS, DTLS, QUIC and QUIC2 schemes, while `openssl_server_socket_adapter` accepts TLS and DTLS and returns `not_supported` for QUIC/QUIC2.
 
-## Comparison directions
-
-Useful directions include:
+This adapter choice must not be confused with the whole Net architecture. The common `server_socket_adapter` contract and `server_socket_builder` select and construct a backend-qualified socket; `network_server` remains responsible for listener events, accept processing, and session hand-off. HTTP can receive an adapter through `http_server_builder.set()`; the TLS server applet also demonstrates direct scheme-marker selection through the socket builder. These are two entry paths into the same backend-selection boundary, not evidence that Trial is the only Net implementation.
 
 ```text
-hotplace client → OpenSSL server
-OpenSSL client  → hotplace server
-hotplace client → hotplace server
+common Net socket/server contracts
+              |
+       backend selection
+        /           \\
+       v             v
+ OpenSSL adapter   Trial adapter
+ TLS / DTLS        TLS / DTLS / QUIC / QUIC2
+       \\           /
+        concrete server socket
+                 |
+          network_server
+                 |
+       sessions / protocols
 ```
+
+## Bidirectional interoperability matrix
+
+Interoperability should be described in two independent directions. The Hotplace endpoint's adapter is selected separately in each direction; omitting `-T` selects the OpenSSL adapter, while adding `-T` selects the Trial adapter.
+
+| Direction | Hotplace endpoint | External OpenSSL peer | Adapter variants to exercise |
+|---|---|---|---|
+| Server-side interoperability | `tlsserver` | `openssl s_client` | `tlsserver` default (OpenSSL), and `tlsserver -T` (Trial) |
+| Client-side interoperability | `netclient` | `openssl s_server` | `netclient` default (OpenSSL), and `netclient -T` (Trial) |
+
+```text
+Direction A: Hotplace server ← OpenSSL client
+  openssl s_client  ───────────────▶ tlsserver
+                                      ├── default : OpenSSL adapter
+                                      └── -T      : Trial adapter
+
+Direction B: Hotplace client → OpenSSL server
+  netclient ────────────────────────▶ openssl s_server
+    ├── default : OpenSSL adapter
+    └── -T      : Trial adapter
+```
+
+This gives four distinct Hotplace/OpenSSL peer combinations. Keep the endpoint direction and adapter choice in every test record; a result from one cell must not be generalized to the other three. In particular, `tlsserver ↔ netclient` is a useful Hotplace-to-Hotplace integration test, but it does not replace either external-OpenSSL direction.
 
 The comparison is strongest when the conditions are explicit:
 
@@ -75,11 +106,14 @@ hotplace debug log
 
 This creates two complementary forms of evidence. Debug information explains **why** the implementation produced a value; packet capture shows **what actually crossed the wire**.
 
-## Current source-backed evidence at Revision 1132
+## Current source-backed evidence at Revision 1146
 
 | Evidence path | What it demonstrates | Boundary |
 |---|---|---|
-| `test/applet/tlsserver -T` + external `openssl s_client` | An OpenSSL client can exercise the hotplace trial TLS server; the applet README preserves a TLS 1.3 scenario using an ML-KEM group list and key logging. | One recorded configuration does not establish support for every group, certificate, client version, or TLS option. |
+| `test/applet/tlsserver` (default) + external `openssl s_client` | Exercises the OpenSSL-backed Hotplace server adapter against an external OpenSSL client. | The user previously confirmed TLS 1.3 and TLS 1.2 runs against `openssl s_client` with both server adapters. Preserve the exact protocol/tool/certificate parameters with each run record. |
+| `test/applet/tlsserver -T` + external `openssl s_client` | Exercises the Trial server adapter against an external OpenSSL client; the applet README preserves a TLS 1.3 ML-KEM group-list scenario. | The retained scenario is specific to its command, selected group list, certificate, and tool build; the user also confirmed the TLS 1.3/1.2 server interoperability checks with both backend selections. |
+| `test/applet/netclient` (default) + external `openssl s_server` | Exercises the OpenSSL-backed Hotplace client adapter against an external OpenSSL server. | The source selects `openssl_tls_client_socket` when `-T` is absent. A matching user-confirmed run record was not found in the reviewed handoff/docs. |
+| `test/applet/netclient -T` + external `openssl s_server` | Exercises the Trial client adapter against an external OpenSSL server. | The raw external-PSK testcase preserves this direction for the Trial path; its scope is TLS 1.3 external PSK. |
 | Trial HTTP server + `curl` | Captured HTTP/1.1/HTTP/2-over-TLS exchanges connect trial TLS debug output, SSL key-log material, and wire traffic. | Evidence is limited to the specific capture and negotiated parameters. |
 | `test/applet/tlsserver` without `-T` | The same applet can select the OpenSSL-backed TLS/DTLS socket adapter instead of the trial protocol implementation. | This is an alternative in-process backend, not an external peer interoperability test. |
 | `test/testcase/tls/testvector_pcap.cpp` | YAML-described TLS/DTLS records and key-log secrets are replayed through hotplace `tls_session` processing. | Capture replay is a deterministic input path, not a new live network exchange with OpenSSL. |
@@ -105,7 +139,7 @@ OpenSSL cannot by itself prove that hotplace is correct. Two implementations can
 
 ## Current state
 
-Revision 1132 retains both the trial and OpenSSL socket-adapter paths, plus recorded external-client captures and TLS/DTLS capture-replay tests. The strongest explicitly documented external comparison is OpenSSL `s_client` against the trial TLS server; other combinations must be supported by their own capture or run record.
+Revision 1146 retains both selectable socket-adapter paths, plus recorded external-client captures and TLS/DTLS capture-replay tests. The Trial adapter owns the in-tree TLS/DTLS/QUIC protocol path; the OpenSSL adapter delegates TLS/DTLS to OpenSSL. Both sit beneath the shared Net socket/server abstractions, and neither adapter replaces `network_server` orchestration. The documented matrix has four cells (two directions × two Hotplace adapters). Existing retained artifacts explicitly show the Trial server/`s_client` scenario and the Trial client/`s_server` raw-external-PSK scenario. The source provides the OpenSSL-adapter alternatives, but this documentation pass did not execute them; attach their own transcripts/captures before labeling those cells as freshly verified.
 
 ### Related source / documents
 
@@ -120,4 +154,4 @@ Revision 1132 retains both the trial and OpenSSL socket-adapter paths, plus reco
 
 **Reviewer**
 
-Prepared with the assistance of ChatGPT (GPT-6) as an external reviewer. Reviewed against the hotplace source/documentation state at **Revision 1132**. This document audit did not execute a live interoperability test or rerun the retained captures.
+Prepared with the assistance of ChatGPT (GPT-6) as an external reviewer. Reviewed against the hotplace source/documentation state at **Revision 1146**. This document audit did not execute a live interoperability test or rerun the retained captures.

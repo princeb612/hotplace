@@ -16,6 +16,43 @@
 #include "testcase_gpt_loopback_tcp_common.hpp"
 #include "testcase_gpt_loopback_tcp_tls12_helpers.hpp"
 
+
+static return_t test_tls12_send_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_transport, tls_session* session, tls_session* client_session, unsigned timeout) {
+    if ((nullptr == server_transport) || (nullptr == session) || (nullptr == client_session)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    const uint32 established = session_status_client_finished | session_status_server_finished;
+    if ((established != (session->get_session_status() & established)) || session->is_terminal()) {
+        return errorcode_t::success;
+    }
+
+    tls_record_builder builder;
+    auto record = builder.set(session).set(tls_content_type_t::alert).set(from_server).construct().build();
+    if (nullptr == record) {
+        return errorcode_t::internal_error;
+    }
+
+    *record << new tls_record_alert(session, tls_alertlevel_t::warning, tls_alertdesc_t::close_notify);
+    binary_t wire;
+    return_t ret = record->write(from_server, wire);
+    record->release();
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    size_t sent = 0;
+    ret = server_socket.naive_tcp_server_socket::send(server_transport, reinterpret_cast<const char*>(wire.data()), wire.size(), &sent);
+    if ((errorcode_t::success == ret) && (sent != wire.size())) {
+        ret = errorcode_t::send_failure;
+    }
+    if (errorcode_t::success == ret) {
+        timescope elapsed(_test_case, "scope.pwait");
+        ret = client_session->wait_change_session_status(session_status_server_close_notified, timeout, true);
+    }
+    return ret;
+}
+
 class test_live_tls12_client_socket : public trial_tls_client_socket {
    public:
     test_live_tls12_client_socket() : trial_tls_client_socket(tls1_2) {}
@@ -369,6 +406,11 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
     std::atomic<bool> peer_application_record_processed(false);
     auto close_client = [&]() -> void {
         if (client_connected) {
+            if ((nullptr != server_transport) && (nullptr != server_session)) {
+                return_t close_notify_ret = test_tls12_send_loopback_close_notify(server_socket, server_transport, server_session, client_session, 5000);
+                _test_case.test(close_notify_ret, function_name, "send the peer close_notify before client shutdown");
+            }
+            timescope elapsed(_test_case, "scope.ccls");
             client.close();
             client_connected = false;
             client_session = nullptr;
@@ -390,7 +432,10 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
             break;
         }
 
-        ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+        {
+            timescope elapsed(_test_case, "scope.dial");
+            ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+        }
         _test_case.test(ret, function_name, "connect the TLS client with a seeded established TLS 1.2 session");
         if (errorcode_t::success != ret) {
             break;
@@ -400,13 +445,19 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
 
         sockaddr_storage_t accepted_address = {};
         socklen_t accepted_address_size = sizeof(accepted_address);
-        ret = server_socket.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+        {
+            timescope elapsed(_test_case, "scope.accpt");
+            ret = server_socket.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+        }
         _test_case.test(ret, function_name, "accept the client TCP connection");
         if (errorcode_t::success != ret) {
             break;
         }
 
-        ret = server_socket.tls_accept(&server_transport, accepted_socket);
+        {
+            timescope elapsed(_test_case, "scope.tlsac");
+            ret = server_socket.tls_accept(&server_transport, accepted_socket);
+        }
         _test_case.test(ret, function_name, "create the production TLS server session");
         if (errorcode_t::success != ret) {
             server_socket.tls_accept_fails(accepted_socket);
@@ -503,7 +554,10 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
             server_sender_finished.store(true, std::memory_order_release);
         });
 
-        ret = client.wait_for_hello_request();
+        {
+            timescope elapsed(_test_case, "scope.hello");
+            ret = client.wait_for_hello_request();
+        }
         _test_case.test(ret, function_name, "receive the real server HelloRequest through the client socket consumer");
         if (errorcode_t::success != ret) {
             close_client();
@@ -514,7 +568,10 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
         _test_case.assert(false == server_sender_finished.load(std::memory_order_acquire), function_name,
                           "keep the server application sender pending until the renegotiation completes");
 
-        client_send_ret = client.send((const char*)client_payload.data(), client_payload.size(), &client_sent);
+        {
+            timescope elapsed(_test_case, "scope.send");
+            client_send_ret = client.send((const char*)client_payload.data(), client_payload.size(), &client_sent);
+        }
         _test_case.test(client_send_ret, function_name, "complete the client side of the live renegotiation and send its application payload");
         if (errorcode_t::success != client_send_ret) {
             close_client();
@@ -522,10 +579,12 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
     } while (false);
 
     if (server_sender.joinable()) {
+        timescope elapsed(_test_case, "scope.sjoin");
         server_sender.join();
     }
 
     if ((errorcode_t::success == client_send_ret) && (errorcode_t::success == server_send_ret)) {
+        timescope elapsed(_test_case, "scope.peer");
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while ((false == peer_application_record_processed.load(std::memory_order_acquire)) && (std::chrono::steady_clock::now() < deadline)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -536,6 +595,7 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
         close_client();
     }
     if (reader.joinable()) {
+        timescope elapsed(_test_case, "scope.rjoin");
         reader.join();
     }
 
@@ -587,14 +647,21 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
                           "keep the server read sequence aligned with the client Finished and application records");
     }
 
-    close_client();
-    if (nullptr != server_transport) {
-        server_socket.close(server_transport);
-    } else if (INVALID_SOCKET != accepted_socket) {
-        server_socket.tls_accept_fails(accepted_socket);
-    }
-    if (nullptr != listen_context) {
-        server_socket.close(listen_context);
+    {
+        timescope elapsed(_test_case, "scope.close");
+        close_client();
+        if (nullptr != server_transport) {
+            {
+                timescope elapsed(_test_case, "scope.scls");
+                server_socket.close(server_transport);
+            }
+        } else if (INVALID_SOCKET != accepted_socket) {
+            server_socket.tls_accept_fails(accepted_socket);
+        }
+        if (nullptr != listen_context) {
+            timescope elapsed(_test_case, "scope.lcls");
+            server_socket.close(listen_context);
+        }
     }
 }
 
@@ -626,6 +693,11 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
     std::atomic<bool> peer_application_record_processed(false);
     auto close_client = [&]() -> void {
         if (client_connected) {
+            if ((nullptr != server_transport) && (nullptr != server_session)) {
+                return_t close_notify_ret = test_tls12_send_loopback_close_notify(server_socket, server_transport, server_session, client_session, 5000);
+                _test_case.test(close_notify_ret, function_name, "send the peer close_notify before client shutdown");
+            }
+            timescope elapsed(_test_case, "scope.ccls");
             client.close();
             client_connected = false;
             client_session = nullptr;
@@ -647,7 +719,10 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
             break;
         }
 
-        ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+        {
+            timescope elapsed(_test_case, "scope.dial");
+            ret = client.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+        }
         _test_case.test(ret, function_name, "connect the TLS client with a seeded established TLS 1.2 session");
         if (errorcode_t::success != ret) {
             break;
@@ -657,13 +732,19 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
 
         sockaddr_storage_t accepted_address = {};
         socklen_t accepted_address_size = sizeof(accepted_address);
-        ret = server_socket.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+        {
+            timescope elapsed(_test_case, "scope.accpt");
+            ret = server_socket.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+        }
         _test_case.test(ret, function_name, "accept the client TCP connection");
         if (errorcode_t::success != ret) {
             break;
         }
 
-        ret = server_socket.tls_accept(&server_transport, accepted_socket);
+        {
+            timescope elapsed(_test_case, "scope.tlsac");
+            ret = server_socket.tls_accept(&server_transport, accepted_socket);
+        }
         _test_case.test(ret, function_name, "create the production TLS server session");
         if (errorcode_t::success != ret) {
             server_socket.tls_accept_fails(accepted_socket);
@@ -758,7 +839,10 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
         _test_case.assert(sequence_reserve_start == server_session->get_recordno(from_client), function_name,
                           "align the server read sequence with the client's reserved write sequence");
 
-        client_send_ret = client.send((const char*)client_payload.data(), client_payload.size(), &client_sent);
+        {
+            timescope elapsed(_test_case, "scope.send");
+            client_send_ret = client.send((const char*)client_payload.data(), client_payload.size(), &client_sent);
+        }
         _test_case.test(client_send_ret, function_name, "complete a client-triggered full renegotiation and retry the original application payload");
         if (errorcode_t::success != client_send_ret) {
             close_client();
@@ -766,6 +850,7 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
     } while (false);
 
     if ((errorcode_t::success == client_send_ret) && (false == peer_application_record_processed.load(std::memory_order_acquire))) {
+        timescope elapsed(_test_case, "scope.peer");
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while ((false == peer_application_record_processed.load(std::memory_order_acquire)) && (std::chrono::steady_clock::now() < deadline)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -776,6 +861,7 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
         close_client();
     }
     if (reader.joinable()) {
+        timescope elapsed(_test_case, "scope.rjoin");
         reader.join();
     }
 
@@ -828,22 +914,45 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
         _test_case.assert(1 == server_session->get_recordno(from_server), function_name, "send the single server Finished record in the new protection state");
     }
 
-    close_client();
-    if (nullptr != server_transport) {
-        server_socket.close(server_transport);
-    } else if (INVALID_SOCKET != accepted_socket) {
-        server_socket.tls_accept_fails(accepted_socket);
-    }
-    if (nullptr != listen_context) {
-        server_socket.close(listen_context);
+    {
+        timescope elapsed(_test_case, "scope.close");
+        close_client();
+        if (nullptr != server_transport) {
+            {
+                timescope elapsed(_test_case, "scope.scls");
+                server_socket.close(server_transport);
+            }
+        } else if (INVALID_SOCKET != accepted_socket) {
+            server_socket.tls_accept_fails(accepted_socket);
+        }
+        if (nullptr != listen_context) {
+            timescope elapsed(_test_case, "scope.lcls");
+            server_socket.close(listen_context);
+        }
     }
 }
 
 void testcase_gpt_loopback_tcp_tls12_renegotiation() {
     // Start with protected ClientHello offer replacement on a fresh renegotiation.
-    test_tls12_renegotiation_cipher_suite_offer_replacement();
+    _test_case.begin("gpt.loopback_tcp_tls12.reneg.offer");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls12_renegotiation_cipher_suite_offer_replacement();
+    }
     // Exercise a simple HelloRequest exchange before full client/server initiation flows.
-    test_tls12_socket_hello_request_loopback_tcp();
-    test_tls12_client_initiated_renegotiation_loopback_tcp();
-    test_tls12_server_initiated_renegotiation_loopback_tcp();
+    _test_case.begin("gpt.loopback_tcp_tls12.reneg.hello_request");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls12_socket_hello_request_loopback_tcp();
+    }
+    _test_case.begin("gpt.loopback_tcp_tls12.reneg.client");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls12_client_initiated_renegotiation_loopback_tcp();
+    }
+    _test_case.begin("gpt.loopback_tcp_tls12.reneg.server");
+    {
+        timescope elapsed(_test_case, "scope.outer");
+        test_tls12_server_initiated_renegotiation_loopback_tcp();
+    }
 }

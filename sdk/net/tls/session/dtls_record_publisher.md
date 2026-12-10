@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -130,6 +130,34 @@ This is a conceptual view of the testcase comments, not a fixed record-count pro
 4. Pass the body and a descriptor containing handshake identity/sequence to the splitter. Each emitted range supplies the fragment offset, length, and boundary information needed to construct a DTLS handshake fragment.
 5. Serialize each fragment into a DTLS record. The record builder and segment/grouping logic determine output boundaries, including whether multiple handshake messages may share a record.
 6. Return generated binary records through the caller-selected container or callback. The caller remains responsible for actual datagram transmission.
+
+### Serialization and callback failure propagation
+
+The publisher has both void-callback and return_t-callback overloads. The return_t form is the error-reporting boundary:
+
+- Each generated DTLS record is serialized with its return value checked. If serialization fails, the publisher releases every temporary record object and returns the failure instead of silently publishing an incomplete record set.
+- When a return_t callback is supplied, the publisher stops invoking later callbacks as soon as one callback returns an error and propagates that result to the caller.
+- The void-callback overload is a compatibility adapter that invokes the callback and then reports success. It cannot communicate a send failure from the callback.
+- If a later callback fails, records already delivered to earlier callbacks cannot be retracted. The returned error means publication stopped; it does not mean that no earlier record was emitted.
+
+```text
+source TLS handshake record(s)
+          |
+          v
+fragment + group + serialize DTLS records
+          |
+          v
+check each record.write()
+    | success for all
+    v
+callback(record bytes)
+    |
+    +-- return_t success --> next record
+    |
+    +-- return_t error ---> stop + propagate error
+```
+
+A successful callback only confirms the callback's local result. The caller still owns UDP transmission, retransmission, and peer acknowledgement.
 
 ### Boundaries and failure interpretation
 

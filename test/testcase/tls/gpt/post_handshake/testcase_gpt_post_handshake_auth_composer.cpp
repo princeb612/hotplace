@@ -297,6 +297,7 @@ void test_tls13_pha_client_composer_accepts_ticket_resumption() {
     // Authenticated response: no server Certificate was exchanged; the client
     // relies on the locally confirmed ticket identity and sends Certificate/CV/Finished.
     {
+        timescope scenario(_test_case, "ticket.auth");
         tls_session server;
         tls_session client;
         configure_resumed_session(server);
@@ -341,6 +342,7 @@ void test_tls13_pha_client_composer_accepts_ticket_resumption() {
 
     // Declined response: a client without an identity sends empty Certificate + Finished.
     {
+        timescope scenario(_test_case, "ticket.decl");
         tls_session server;
         tls_session client;
         configure_resumed_session(server);
@@ -379,6 +381,7 @@ void test_tls13_pha_client_composer_accepts_ticket_resumption() {
     // RFC 9973 type 33 permits both authenticated and declined client responses
     // after an external-PSK handshake whose server certificate was verified.
     {
+        timescope scenario(_test_case, "type33.auth");
         tls_session server;
         tls_session client;
         configure_type33_session(server);
@@ -417,6 +420,7 @@ void test_tls13_pha_client_composer_accepts_ticket_resumption() {
         }
     }
     {
+        timescope scenario(_test_case, "type33.decl");
         tls_session server;
         tls_session client;
         configure_type33_session(server);
@@ -453,6 +457,7 @@ void test_tls13_pha_client_composer_accepts_ticket_resumption() {
     // An ordinary selected external PSK without negotiated type 33 must not authorize
     // either response form. Preflight refusal preserves the pending request.
     {
+        timescope scenario(_test_case, "psk.authrej");
         tls_session external_psk;
         configure_resumed_session(external_psk);
         external_psk.get_keyvalue().set(session_server_psk_is_resumption, 0);
@@ -475,6 +480,7 @@ void test_tls13_pha_client_composer_accepts_ticket_resumption() {
         }
     }
     {
+        timescope scenario(_test_case, "psk.declrej");
         tls_session external_psk;
         configure_resumed_session(external_psk);
         external_psk.get_keyvalue().set(session_server_psk_is_resumption, 0);

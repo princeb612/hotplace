@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1105                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -25,6 +25,8 @@
 
 The enum values are part of the source-level compatibility contract. Do not renumber existing values casually: callers and diagnostics may depend on their numeric representation.
 
+In DEBUG builds, `return_t` also supports a filtered assignment observer. `set_return_t_assignment_hook(watched, callback)` registers the numeric codes to watch and a callback; `clear_return_t_assignment_hook()` disables it. Assignments through the `return_t` assignment operators invoke the callback only when the newly assigned code matches a watched value. The callback receives the target object, previous code, and assigned code. This facility is compiled out when `DEBUG` is not defined; it is diagnostic instrumentation, not part of release result propagation.
+
 ## 3. Behavior Model
 
 **`return_t::error_code()`**
@@ -38,6 +40,10 @@ For project-defined codes, asks `error_advisor` for the message. For platform co
 **`return_t::category()`**
 
 Delegates category classification to `error_advisor`; the category is not inferred solely from the numeric value in this method.
+
+**DEBUG assignment observation**
+
+The hook runs synchronously on the assigning thread. Its callback must be thread-safe and must not throw. Configure or clear the global watch list only while assigning threads are quiescent. A thread-local reentrancy guard suppresses recursive hook dispatch from assignments performed inside the callback. The watch list is global to the `return_t` implementation, not scoped to one `return_t` instance.
 
 **`get_lasterror(code, flags)`**
 

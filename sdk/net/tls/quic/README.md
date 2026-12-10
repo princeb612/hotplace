@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -35,6 +35,8 @@ The QUIC layer separates the packet envelope from the frames carried in its payl
 - **Application Data:** 0-RTT and 1-RTT use the application-data packet-number space, while their protection and acceptance rules differ.
 
 These packet numbers are not TLS record sequence numbers or DTLS epoch/sequence values. QUIC's packet-number representation and reconstruction algorithm are described in Behavior Model.
+
+QUIC v1 and v2 also differ at the packet-version boundary. The session type selects v1 or v2; long-header packet-type bits are interpreted using that version's mapping, and Initial protection uses its version-specific salt and HKDF labels. TLS 1.3 handshake messages remain common to the integration, but packet headers and Initial keys must not be treated as interchangeable between versions.
 
 ### TLS boundary
 
@@ -78,6 +80,30 @@ The two directions meet at the TLS/QUIC boundary, but they are not one synchrono
 6. On output, the session publisher converts pending TLS handshake messages into CRYPTO frames and stream/application content into STREAM frames, packs frames within the configured payload target, and passes packet bytes to its callback/output boundary.
 
 The exact order of TLS handshake state transitions and QUIC packet-space availability is stage-dependent. Packet/frame serialization, TLS transcript/key-schedule processing, packet protection, and actual UDP delivery are separate steps.
+
+### QUIC variable-length integer and packet-number boundaries
+
+QUIC's variable-length integer reader determines the encoded width from the first byte's two high bits: 1, 2, 4, or 8 bytes. The reader requires the cursor to point at an available byte (pos < size) and rejects an encoding whose declared width extends beyond the remaining input. This is a parser-boundary check, not a semantic range check on a decoded frame field.
+
+Packet-number allocation is separate from TLS record numbering. The packet builder selects the counter using both direction and QUIC protection space:
+
+```text
+packet type
+   |
+   +-- Initial   -> session packet number (Initial space)
+   |
+   +-- Handshake -> session packet number (Handshake space)
+   |
+   +-- 0-RTT / 1-RTT -> session packet number (Application Data space)
+                              |
+                              v
+                    encode packet-number bytes
+                              |
+                              v
+                  header protection + packet AEAD
+```
+
+The packet-number value is tracked per direction and packet-number space. 0-RTT and 1-RTT share the Application Data packet-number space, even though their protection keys and acceptance rules differ. A packet number is not a TLS record sequence number, DTLS record sequence, or DTLS handshake message sequence.
 
 ### Real-code example: QUIC packet protection is not TLS record protection
 

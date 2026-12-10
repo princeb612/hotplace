@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -41,6 +41,43 @@ The TLS advisor's records are not the same kind of objects as the crypto advisor
 The resource records are static metadata. The advisor's maps hold pointers to those records and are owned by the shared singleton; callers use the returned pointers as lookup results, not as objects to delete. The singleton also retains configuration such as the configured/default cipher-suite and TLS-group lists used by its selection helpers. This is different from `crypto_advisor`, whose initialization additionally probes OpenSSL methods and retains backend method handles on OpenSSL 3+.
 
 ## 3. Behavior Model
+
+### Cipher-suite and group policy are different filters
+
+The advisor keeps protocol metadata and local policy separate from executable crypto capability.
+
+- Cipher-suite names/codes resolve to TLS metadata records. The configured cipher-suite allow-list is checked by test_ciphersuite(); an empty allow-list means no additional local restriction, while a non-empty list admits only listed suite codes.
+- TLS group names are resolved through crypto_advisor::hintof_tls_group(). set_tls_groups() rejects unknown groups and groups without tls_flag_support. For a hybrid group, it also adds the component groups to the selected set so the group policy can recognize the underlying components.
+- set_tls_group_policy() supports unrestricted, restricted, and deny_all. restricted requires a non-empty group set; test_tls_group() checks only this policy set.
+- These checks are not proof that the current provider can execute the selected key exchange. The protection-context selection path separately filters by protocol version and local crypto/provider capability, including the OpenSSL-version gate for PQC groups.
+
+```text
+TLS resource registry
+  ├─ cipher-suite code/name -> suite metadata
+  ├─ group name -> crypto_advisor group hint
+  └─ extension / alert / QUIC identifiers
+                 |
+                 v
+tls_advisor policy
+  ├─ test_ciphersuite()
+  └─ test_tls_group()
+                 |
+                 v
+protection_context::select_from()
+  ├─ protocol-version eligibility
+  ├─ group-policy allow/deny
+  ├─ provider / build capability
+  └─ PQC preference and classical fallback
+                 |
+                 v
+negotiable groups and key shares
+```
+
+The shared advisor is a policy/metadata service, not a per-listener cryptographic context. A Trial builder that changes the TLS group policy changes the shared tls_advisor policy used by other Trial sessions as well. Do not infer per-socket isolation from the fact that a builder method supplied the setting.
+
+### Hybrid groups and component metadata
+
+A hybrid group is represented as a group hint plus its component group hints. The advisor's allow-list expansion includes both components when a hybrid name is selected, but the negotiated group remains the hybrid group identifier. The components are not advertised as a replacement for the hybrid identifier; they describe the key-exchange construction and help the capability/policy filters validate its parts.
 
 ### Initialize the shared advisor
 

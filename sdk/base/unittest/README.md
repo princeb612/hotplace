@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1146                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -54,6 +54,7 @@ The two paths can meet when a test case emits diagnostics through a logger, but 
 
 - **Separate responsibilities:** `test_case` determines test outcomes; `logger` makes diagnostic information visible. A message being logged does not itself mark a test as passed or failed.
 - **Result categories:** the test framework distinguishes ordinary success/failure from states such as not-supported and low-security, and offers expected-failure forms. Tests should use the intended category rather than disguising a known limitation as an ordinary pass.
+- **Failure-focused report:** when severe failures exist, `test_case::report()` adds a section listing the groups that contain failures and the failed case records; expected failures and skip/trivial categories remain distinct.
 - **Timing:** test timing can be paused/resumed or excluded through `test_case_notimecheck`. Be careful when comparing timing values across environments; setup, scheduling, and platform differences affect measurements.
 - **Output buffering:** logger configuration includes a consumer interval, flush time/size, and file-rotation options. Callers requiring pending output to be processed can use the explicit flush API.
 - **Concurrency:** the logger has per-thread context and a consumer path. Changes to buffering, shutdown, or shared state should be checked for lifetime and synchronization implications.
