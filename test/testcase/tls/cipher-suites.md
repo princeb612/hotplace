@@ -35,6 +35,6 @@ This table preserves the cipher-suite identifiers represented in the existing TL
 ## How to read this inventory
 
 - A capture filename documents one recorded negotiation and its associated trace; it is not the same thing as an automated unit assertion.
-- The [TLS 1.2 capture index](tls12/README.md) and [TLS 1.3 capture index](tls13/README.md) link the currently stored PCAPs and peer notes.
+- The [TLS 1.2 capture index](pcap/tls12/README.md) and [TLS 1.3 capture index](tls13/README.md) link the currently stored PCAPs and peer notes.
 - The [top-level TLS README](README.md) documents the executable YAML replay path. The current `test.md` checklist records CCM8 as lacking a test vector, so the presence of a suite identifier in this table must not be interpreted as contrary evidence.
 - Recheck the relevant source, YAML vectors, and execution report before changing an inventory note to a positive test-coverage claim.

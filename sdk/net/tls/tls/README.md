@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1145                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -32,11 +32,91 @@ The relationship is not a one-to-one nesting in every case: a record can carry n
 
 ## 3. Behavior Model
 
-Incoming bytes are framed into records, protected content is authenticated/decrypted as required, and handshake bytes are parsed into typed messages. The session/handshake logic then applies state and role rules; extension handlers interpret the typed extension payloads. Outgoing data follows the reverse conceptual direction, but session state decides which messages and extensions are legal at each stage.
+Incoming bytes are framed into records, protected content is authenticated/decrypted as required, and handshake bytes are parsed into typed messages. The session/handshake logic applies state and role rules; the extension layer decodes typed negotiation data and enforces message- and direction-specific constraints. The protection and session layers then consume negotiated parameters and maintain directional cryptographic state. Outgoing data follows the reverse conceptual direction, but session state decides which messages and extensions are legal at each stage.
 
 QUIC reuses TLS 1.3 handshake semantics but does not use ordinary TLS records for its handshake transport. QUIC carries handshake bytes in CRYPTO frames and has separate packet/frame processing.
 
-## 4. Relationships
+## 4. Cross-layer protocol behavior
+
+The TLS implementation has evolved beyond the basic record/handshake/extension parsing model. Several features cross these layer boundaries and should be understood as coordinated flows rather than responsibilities of one message class.
+
+- **Classical and post-quantum key establishment:** the Supported Groups and KeyShare extensions carry group offers and key shares. The group model includes hybrid groups that combine ML-KEM with a classical key-agreement component. Peer-offer parsing, local capability filtering, group selection, key-share encoding, and cryptographic key operations are separate stages. A group being recognized or present in a peer offer does not by itself mean the local backend can execute that exchange.
+
+  A simplified TLS 1.3 key-establishment path is:
+
+  ```text
+  Client                                      Server
+    |                                           |
+    | ClientHello                               |
+    |  - supported_groups                       |
+    |  - key_share                              |
+    |------------------------------------------>|
+    |                                           | Check local/backend
+    |                                           | group capabilities
+    |                                           | Select a group
+    |                                           |
+    |                         ServerHello       |
+    |                         - key_share       |
+    |<------------------------------------------|
+    |                                           |
+    | Derive shared secret                      |
+    |<------------------------------------------>|
+    |                                           |
+    |              TLS 1.3 key schedule         |
+    |                         |                 |
+    |              Handshake traffic secrets    |
+    |              Application traffic secrets  |
+    ```
+
+  For a hybrid group, the key-share exchange combines the classical and ML-KEM components before the resulting shared secret is consumed by the TLS key schedule. This diagram omits message details and failure paths; it illustrates the conceptual flow, not a guarantee that every group is available from every cryptographic backend.
+
+- **Post-handshake KeyUpdate:** TLS 1.3 KeyUpdate is represented as a handshake message, but its effect belongs to the directional protection/session state. The implementation checks that the sender has completed Finished, validates the request value, tracks outstanding update requests and response work, and applies a sender-side generation limit. This KeyUpdate lifecycle is TLS-stream specific; DTLS has a distinct ACK/epoch lifecycle, while QUIC uses its own transport-level key update and does not carry the TLS KeyUpdate message.
+
+  The directional key transition can be viewed as two coordinated paths:
+
+  ```text
+  Sender                                      Receiver
+    |                                           |
+    | KeyUpdate (under current write keys)      |
+    |------------------------------------------>|
+    |                                           | Authenticate using
+    |                                           | current read keys
+    |                                           | Derive next read secret
+    |                                           | Install next read keys
+    |                                           |
+    | Derive next write secret                  |
+    | Install next write keys                   |
+    |                                           |
+    |             If update_requested:          |
+    |<------------------------------------------|
+    |        peer's KeyUpdate response          |
+  ```
+
+  The sender and receiver update different traffic directions: the sender advances its write keys, while the receiver advances its read keys. A requested response is coordinated through session state; the diagram abstracts away the exact scheduling and record-processing steps.
+
+- **PSK, tickets, and early data:** ClientHello and ServerHello extensions carry the offer/selection data, while binder calculation, ticket eligibility, transcript handling, selected-identity validation, and early-data state span handshake, protection, and session logic. These are examples of cross-layer behavior, not properties of the extension parser alone.
+
+- **Authentication and signature negotiation:** signature-algorithm offers, certificate selection, CertificateRequest policy, and CertificateVerify processing involve extension values, handshake messages, and protection/session negotiation state. The relevant offer context depends on whether the algorithms came from ClientHello or CertificateRequest.
+
+- **Transport-specific boundaries:** TLS records, DTLS fragmentation/publication, and QUIC CRYPTO frames carry handshake data differently. TLS 1.3 protection state can feed QUIC packet protection, but QUIC does not use the TLS record layer and does not reuse the TLS KeyUpdate message.
+
+  ```text
+  TLS over stream              DTLS                    QUIC
+  ----------------             ----------------        ----------------
+  Handshake bytes              Handshake messages      TLS handshake bytes
+       |                            |                       |
+  TLS records                  Fragmentation            CRYPTO frames
+       |                       and DTLS records               |
+  Stream transport                  |                   QUIC packets
+                                    |                       |
+                              Datagram transport       QUIC packet protection
+  ```
+
+  This is a boundary comparison, not a complete packet-processing sequence. In particular, QUIC carries TLS handshake bytes but owns packet protection and its key-update procedure.
+
+These examples describe the architecture and implementation paths present in this source base. They do not imply complete support for every optional behavior in the referenced RFCs or every algorithm available in external cryptographic providers.
+
+## 5. Relationships
 - [Record layer](record/README.md) — record header, content and framing boundary.
 - [Handshake messages](handshake/README.md) — message types and structured fields.
 - [Extensions](extension/README.md) — typed extension payloads and negotiation parameters.
@@ -45,6 +125,6 @@ QUIC reuses TLS 1.3 handshake semantics but does not use ordinary TLS records fo
 - [TLS session support](../session/README.md) — handshake state and protocol lifecycle.
 - [QUIC integration](../quic/README.md) — CRYPTO-frame transport of TLS handshake bytes.
 
-## 5. References
+## 6. References
 - [RFC 5246 — TLS 1.2](https://www.rfc-editor.org/rfc/rfc5246)
 - [RFC 8446 — TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446)

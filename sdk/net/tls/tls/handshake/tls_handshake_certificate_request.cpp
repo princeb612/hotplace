@@ -38,6 +38,40 @@ static bool tls13_psk_identity_selected(tls_session* session) {
     return (0 != offered_identity_count) && (selected_identity < offered_identity_count);
 }
 
+static bool tls13_external_psk_certificate_authentication_is_negotiated(tls_session* session) {
+    return 0 != session->get_keyvalue().get(session_client_cert_with_extern_psk_negotiated);
+}
+
+static bool tls13_main_handshake_certificate_request_is_allowed(tls_session* session) {
+    auto& keyvalue = session->get_keyvalue();
+    const bool selected_psk = tls13_psk_identity_selected(session);
+    const bool selected_resumption_psk = (0 != keyvalue.get(session_server_psk_is_resumption));
+    const bool external_psk_certificate_authentication = tls13_external_psk_certificate_authentication_is_negotiated(session);
+
+    // RFC 9973 permits client certificate authentication with an external PSK
+    // only when the type-33 profile was negotiated. Ticket PSKs remain excluded
+    // from main-handshake CertificateRequest by RFC 8446.
+    if (selected_psk) {
+        return (false == selected_resumption_psk) && external_psk_certificate_authentication;
+    }
+    return (false == selected_resumption_psk) && (false == external_psk_certificate_authentication);
+}
+
+static bool tls13_pha_certificate_request_is_allowed(tls_session* session) {
+    auto& keyvalue = session->get_keyvalue();
+    const bool selected_psk = tls13_psk_identity_selected(session);
+    const bool selected_resumption_psk = (0 != keyvalue.get(session_server_psk_is_resumption));
+    const bool external_psk_certificate_authentication = tls13_external_psk_certificate_authentication_is_negotiated(session);
+
+    // RFC 9846 permits PHA after ticket resumption. RFC 9973 additionally
+    // permits it after external-PSK authentication when type 33 was negotiated.
+    if (selected_psk) {
+        return (selected_resumption_psk && (false == external_psk_certificate_authentication)) ||
+               ((false == selected_resumption_psk) && external_psk_certificate_authentication);
+    }
+    return (false == selected_resumption_psk) && (false == external_psk_certificate_authentication);
+}
+
 tls_handshake_certificate_request::tls_handshake_certificate_request(tls_session* session) : tls_handshake(tls_handshake_type_t::certificate_request, session) {}
 
 tls_handshake_certificate_request::~tls_handshake_certificate_request() {}
@@ -116,17 +150,22 @@ return_t tls_handshake_certificate_request::do_read_body(tls_direction_t dir, co
                 __leave2_trace(ret);
             }
             post_handshake_certificate_request = server_finished && client_finished;
-            // RFC 8446 4.3.2: a main-handshake CertificateRequest is only
+            // RFC 9846 Section 4.4.2: a main-handshake CertificateRequest is only
             // valid after the server's EncryptedExtensions message.
             if ((false == post_handshake_certificate_request) && (false == tls13_main_handshake_certificate_request_in_order(session))) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
                 ret = errorcode_t::handshake_failure;
                 __leave2_trace(ret);
             }
-            // RFC 8446 4.3.2: PSK authentication excludes CertificateRequest
-            // from the main handshake, but does not prohibit a separately
-            // authorized post-handshake authentication exchange.
-            if ((false == post_handshake_certificate_request) && tls13_psk_identity_selected(session)) {
+            // RFC 8446 excludes CertificateRequest after ticket-PSK selection.
+            // RFC 9973 permits it after external-PSK selection only when the
+            // certificate-authenticated external-PSK profile was negotiated.
+            if ((false == post_handshake_certificate_request) && (false == tls13_main_handshake_certificate_request_is_allowed(session))) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+            if (post_handshake_certificate_request && (false == tls13_pha_certificate_request_is_allowed(session))) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
                 ret = errorcode_t::handshake_failure;
                 __leave2_trace(ret);
@@ -240,15 +279,20 @@ return_t tls_handshake_certificate_request::do_write_body(tls_direction_t dir, b
                 __leave2;
             }
             bool post_handshake_certificate_request = server_finished && client_finished;
-            // RFC 8446 4.3.2: a main-handshake CertificateRequest must follow
+            // RFC 9846 Section 4.4.2: a main-handshake CertificateRequest must follow
             // EncryptedExtensions. Refuse an out-of-order message before output.
             if ((false == post_handshake_certificate_request) && (false == tls13_main_handshake_certificate_request_in_order(session))) {
                 ret = errorcode_t::invalid_parameter;
                 __leave2;
             }
-            // RFC 8446 4.3.2: do not serialize CertificateRequest in a
-            // PSK-authenticated main handshake.
-            if ((false == post_handshake_certificate_request) && tls13_psk_identity_selected(session)) {
+            // RFC 8446 excludes CertificateRequest after ticket-PSK selection.
+            // RFC 9973 permits it after external-PSK selection only when the
+            // certificate-authenticated external-PSK profile was negotiated.
+            if ((false == post_handshake_certificate_request) && (false == tls13_main_handshake_certificate_request_is_allowed(session))) {
+                ret = errorcode_t::invalid_parameter;
+                __leave2;
+            }
+            if (post_handshake_certificate_request && (false == tls13_pha_certificate_request_is_allowed(session))) {
                 ret = errorcode_t::invalid_parameter;
                 __leave2;
             }

@@ -47,6 +47,9 @@ class HOTPLACE_NET_API tls_extension_client_psk : public tls_extension_psk {
     bool is_suppressed() const;
     uint16 get_identity_count() const;
     const std::vector<binary_t>& get_binder_psks() const;
+    const std::vector<uint16>& get_binder_cipher_suites() const;
+    const std::vector<uint8>& get_binder_legacy_singleton_flags() const;
+    const std::vector<uint8>& get_binder_external_psk_flags() const;
     const std::vector<binary_t>& get_identities() const;
     void retire_expired_tickets();
 
@@ -64,6 +67,9 @@ class HOTPLACE_NET_API tls_extension_client_psk : public tls_extension_psk {
     uint16 _identity_count;
     std::vector<binary_t> _identities;
     std::vector<binary_t> _binder_psks;
+    std::vector<uint16> _binder_cipher_suites;
+    std::vector<uint8> _binder_legacy_singleton_flags;
+    std::vector<uint8> _binder_external_psk_flags;
     std::vector<binary_t> _expired_ticket_identities;
     binary_t _expired_legacy_ticket_identity;
     bool _suppressed;

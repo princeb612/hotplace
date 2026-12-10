@@ -37,6 +37,9 @@ class HOTPLACE_NET_API trial_tls_server_socket : public naive_tcp_server_socket 
     trial_tls_server_socket(tls_version_t minspec = tls1_2, tls_version_t maxspec = tls1_3);
     virtual ~trial_tls_server_socket();
 
+    /** Select whether accepted sessions discard key-schedule intermediates after Finished. */
+    void set_lightweight_session(bool enabled);
+
     /**
      * @brief   tls accept
      * @param   socket_context_t** handle [out]
@@ -89,8 +92,9 @@ class HOTPLACE_NET_API trial_tls_server_socket : public naive_tcp_server_socket 
     secure_prosumer _secure;
     tls_version_t _minspec;
     tls_version_t _maxspec;
-    std::shared_ptr<tls_resumption_ticket_store> _tls13_ticket_store;
-    std::shared_ptr<tls1_2_resumption_ticket_store> _tls12_ticket_store;
+    std::shared_ptr<tls13_resumption_ticket_store> _tls13_ticket_store;
+    std::shared_ptr<tls12_resumption_ticket_store> _tls12_ticket_store;
+    bool _lightweight_session;
     return_t retire_transport(socket_context_t* handle);
 };
 

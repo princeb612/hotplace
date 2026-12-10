@@ -18,6 +18,7 @@
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/crypto/advisor/crypto_advisor.hpp>
 #include <hotplace/sdk/crypto/basic/openssl_prng.hpp>
+#include <hotplace/sdk/crypto/basic/transcript_hash.hpp>
 #include <hotplace/sdk/io/basic/payload.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_alpn.hpp>
@@ -151,7 +152,9 @@ static void rollback_client_hello_early_data(tls_session* session, tls_flow_t or
     secrets.assign(tls_secret_t::c_e_traffic_key, binary_t());
     secrets.assign(tls_secret_t::c_e_traffic_iv, binary_t());
 
-    session->set_offered_resumption_tickets(std::vector<tls_resumption_ticket>());
+    session->set_offered_resumption_tickets(std::vector<tls13_resumption_ticket>());
+    session->set_offered_external_psks(std::vector<tls_external_psk>());
+    session->set_offered_psks(std::vector<tls13_offered_psk>());
     session->clear_early_data_ticket();
 
     auto& early_data_state = session->get_session_info(from_server).get_keyvalue();
@@ -276,6 +279,7 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         }
         auto& early_data_state = session->get_session_info(from_server).get_keyvalue();
         bool after_hrr = (tls_flow_t::hello_retry_request == protection.get_flow());
+        const std::vector<tls13_offered_psk> hrr_offered_psks = after_hrr ? session->get_offered_psks() : std::vector<tls13_offered_psk>();
         if (false == after_hrr) {
             // Do not let a selected_group from an earlier retry leak into a new handshake.
             session->get_session_info(from_server).get_keyvalue().set(session_key_share_group, t_underlying(tls_group_t::unknown));
@@ -298,6 +302,7 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
             session->get_keyvalue().set(session_client_post_handshake_auth, 0);
             session->reset_certificate_request_contexts();
             session->get_keyvalue().set(session_tls13_main_handshake_certificate_request, 0);
+            session->get_keyvalue().set(session_tls13_main_handshake_client_certificate_present, 0);
             // The negotiated ALPN belongs to the connection that issued a
             // ticket. Clear the previous connection's value before parsing or
             // composing a new ClientHello; the new EncryptedExtensions will
@@ -306,7 +311,7 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
                 protection.get_secrets().assign(tls_secret_t::alpn, binary_t());
             }
         }
-        // auto& secrets = protection.get_secrets();
+        auto& secrets = protection.get_secrets();
         // auto session_type = session->get_type();
         auto session_status = session->get_session_status();
 
@@ -335,8 +340,8 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         }
 
         // A duplicated session has a fresh negotiated-version field. Its
-        // ClientHello offer and cached TLS 1.3 tickets, not that field, identify
-        // an initial PSK resumption. The read-side peer offer is parsed later.
+        // ClientHello offer and configured TLS 1.3 PSK sources, not that field,
+        // identify an initial PSK offer. The read-side peer offer is parsed later.
         auto cached_tickets = session->get_resumption_tickets();
         bool tls13_offered = protection.is_kindof_tls1_3();
         auto supported_versions = static_cast<tls_extension_client_supported_versions*>(get_extensions().get(tls_extension_type_t::supported_versions));
@@ -346,10 +351,13 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         }
         bool initial_psk_resumption = (tls_handshake_type_t::client_hello == hsstatus) && tls13_offered &&
                                       (nullptr != get_extensions().get(tls_extension_type_t::pre_shared_key)) && (false == cached_tickets.empty());
+        bool initial_external_psk_offer = (tls_io_operation_t::write == opdir) && tls13_offered &&
+                                          (nullptr != get_extensions().get(tls_extension_type_t::pre_shared_key)) && (false == session->get_external_psks().empty());
+        bool initial_psk_offer = initial_psk_resumption || initial_external_psk_offer;
 
-        // finished -> client_hello, or a fresh-session PSK ClientHello
-        if ((tls_handshake_type_t::finished == hsstatus) || after_hrr || initial_psk_resumption) {
-            // Client-side ticket policy applies to a new resumption ClientHello
+        // finished -> client_hello, or a fresh-session ticket/external-PSK ClientHello
+        if ((tls_handshake_type_t::finished == hsstatus) || after_hrr || initial_psk_offer) {
+            // Client-side PSK eligibility applies to a new ticket/external-PSK ClientHello
             // and to ClientHello2 explicitly: the latter has ClientHello status
             // after ClientHello1 was serialized, but must re-evaluate tickets
             // against the cipher suite selected by HelloRetryRequest.
@@ -357,7 +365,7 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
             // extensions have not been parsed yet; applying this policy there
             // would erase the server's resumption secrets before RFC 8448
             // ClientHello processing.
-            if ((protection.is_kindof_tls1_3() || initial_psk_resumption) && (nullptr != get_extensions().get(tls_extension_type_t::pre_shared_key))) {
+            if ((protection.is_kindof_tls1_3() || initial_psk_offer) && (nullptr != get_extensions().get(tls_extension_type_t::pre_shared_key))) {
                 // A TLS 1.3 resumption attempt is only usable while the cached
                 // ticket is within both its advertised lifetime and the
                 // RFC 8446 seven-day client maximum.
@@ -519,10 +527,92 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
                     }
                 }
 
+                bool external_psk_compatible = false;
+                if (psk_extension_configured && cached_tickets.empty() && secrets.get(tls_secret_t::new_session_ticket).empty()) {
+                    const binary_t current_server_name = session->get_client_server_name();
+                    const auto external_psks = session->get_external_psks();
+                    for (const auto& external_psk : external_psks) {
+                        if (external_psk.identity.empty() || (external_psk.identity.size() > 0xffff) || (external_psk.psk.size() < 16) ||
+                            ((false == external_psk.server_name.empty()) && (external_psk.server_name != current_server_name)) ||
+                            ((false == external_psk.alpn.empty()) && (false == ticket_alpn_is_offered(offered_alpn, external_psk.alpn)))) {
+                            continue;
+                        }
+                        const hint_digest_t* external_hash = crypto_advisor::get_instance()->hintof_digest(external_psk.hash);
+                        if ((nullptr == external_hash) || (0 == external_hash->digest_size) || (external_hash->digest_size > 255)) {
+                            continue;
+                        }
+                        const size_t identity_entry_size = sizeof(uint16) + external_psk.identity.size() + sizeof(uint32);
+                        const size_t binder_entry_size = sizeof(uint8) + external_hash->digest_size;
+                        const size_t extension_body_size = sizeof(uint16) + identity_entry_size + sizeof(uint16) + binder_entry_size;
+                        if (extension_body_size > 0xffff) {
+                            continue;
+                        }
+                        bool hash_compatible = false;
+                        if (after_hrr) {
+                            const tls_cipher_suite_t* retry_suite = tls_advisor::get_instance()->hintof_cipher_suite(protection.get_cipher_suite());
+                            hash_compatible = (nullptr != retry_suite) && (tls1_3 == retry_suite->spec) && (retry_suite->mac == external_psk.hash);
+                        } else {
+                            for (const auto& offered_suite_code : _cipher_suites) {
+                                const tls_cipher_suite_t* offered_suite = tls_advisor::get_instance()->hintof_cipher_suite(offered_suite_code);
+                                if (offered_suite && (tls1_3 == offered_suite->spec) && (offered_suite->mac == external_psk.hash)) {
+                                    hash_compatible = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (hash_compatible) {
+                            external_psk_compatible = true;
+                            break;
+                        }
+                    }
+                }
                 if (nullptr != psk_extension) {
-                    // Omit the PSK extension whenever no cached identity can be offered under
-                    // this ClientHello's lifetime and cipher-suite hash constraints.
-                    psk_extension->set_suppressed(false == (ticket_within_lifetime && ticket_hash_compatible));
+                    bool psk_offer_compatible = (ticket_within_lifetime && ticket_hash_compatible) || external_psk_compatible;
+                    if (after_hrr) {
+                        // ClientHello2 is derived from the exact ClientHello1 offer,
+                        // not from mutable ticket/external-PSK stores. Filter PSKs
+                        // incompatible with the HRR hash and retain the original
+                        // ticket lifetime and credential-scope checks.
+                        psk_offer_compatible = false;
+                        const tls_cipher_suite_t* retry_suite = tls_advisor::get_instance()->hintof_cipher_suite(protection.get_cipher_suite());
+                        if (false == hrr_offered_psks.empty()) {
+                            if (retry_suite && (tls1_3 == retry_suite->spec)) {
+                                for (const auto& offered_psk : hrr_offered_psks) {
+                                    if (offered_psk.external) {
+                                        const auto& external_psk = offered_psk.external_psk;
+                                        bool external_scope_matches =
+                                            (external_psk.server_name.empty() || (external_psk.server_name == session->get_client_server_name())) &&
+                                            (external_psk.alpn.empty() || ticket_alpn_is_offered(offered_alpn, external_psk.alpn));
+                                        if ((external_psk.hash == retry_suite->mac) && (false == external_psk.identity.empty()) && (external_psk.psk.size() >= 16) &&
+                                            external_scope_matches) {
+                                            psk_offer_compatible = true;
+                                            break;
+                                        }
+                                    } else {
+                                        const auto& ticket = offered_psk.ticket;
+                                        const tls_cipher_suite_t* ticket_suite = tls_advisor::get_instance()->hintof_cipher_suite(ticket.cipher_suite);
+                                        const hint_digest_t* ticket_hash = ticket_suite ? crypto_advisor::get_instance()->hintof_digest(ticket_suite->mac) : nullptr;
+                                        uint64 lifetime = (ticket.lifetime > max_ticket_lifetime) ? max_ticket_lifetime : ticket.lifetime;
+                                        uint64 lifetime_ms = static_cast<uint64>(lifetime) * 1000;
+                                        if (ticket_suite && (tls1_3 == ticket_suite->spec) && (ticket_suite->mac == retry_suite->mac) && (nullptr != ticket_hash) &&
+                                            (ticket.version == static_cast<uint16>(tls1_3)) && (false == ticket.identity.empty()) &&
+                                            (ticket.psk.size() == ticket_hash->digest_size) && (ticket.server_name == session->get_client_server_name()) &&
+                                            (0 != lifetime) && (0 != ticket.timestamp) && (ticket.timestamp <= now_ms) && (now_ms - ticket.timestamp <= lifetime_ms)) {
+                                            psk_offer_compatible = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Preserve the legacy singleton-ticket compatibility
+                            // path, but never introduce a newly provisioned PSK if
+                            // ClientHello1 did not contain a PSK identity.
+                            const binary_t& original_identities = protection.get_secrets().get(tls_secret_t::client_hello_psk_identities);
+                            psk_offer_compatible = (false == original_identities.empty()) && ticket_within_lifetime && ticket_hash_compatible;
+                        }
+                    }
+                    psk_extension->set_suppressed(false == psk_offer_compatible);
                 }
                 session->get_session_info(from_server).get_keyvalue().set(session_early_data_limit, first_ticket_early_data_limit);
                 if (ticket_within_lifetime && ticket_hash_compatible) {
@@ -623,7 +713,7 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
 
                 if (identity_present) {
                     const binary_t& identity = ext_session_ticket->get_ticket();
-                    tls1_2_resumption_ticket ticket;
+                    tls12_resumption_ticket ticket;
                     bool found = session->find_tls1_2_resumption_ticket(identity, ticket);
                     uint64 now_ms =
                         static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
@@ -739,8 +829,9 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
         }
         // The client binder is patched only after the complete ClientHello has been
         // serialized, so all enclosing length fields already describe the final
-        // message including the binder bytes.
-        if ((tls_io_operation_t::write == opdir) && ((tls_flow_t::zero_rtt == protection.get_flow()) || (tls_flow_t::hello_retry_request == protection.get_flow()))) {
+        // message including the binder bytes. Binder generation follows the active
+        // TLS 1.3 PSK extension, not the flow: external PSKs are offered in one_rtt.
+        if (tls_io_operation_t::write == opdir) {
             auto ext = get_extensions().get(tls_extension_type_t::pre_shared_key);
             if ((nullptr != ext) && (false == static_cast<tls_extension_client_psk*>(ext)->is_suppressed())) {
                 auto psk = static_cast<tls_extension_client_psk*>(ext);
@@ -810,30 +901,29 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
                     __leave2_trace(ret);
                 }
 
-                const tls_cipher_suite_t* hint_tls_alg = tlsadvisor->hintof_cipher_suite(protection.get_cipher_suite());
-                if (nullptr == hint_tls_alg) {
-                    ret = errorcode_t::not_supported;
-                    __leave2_trace(ret);
-                }
+                // Each offered PSK carries its own hash; the connection suite may
+                // remain unset until ordinary cipher-suite negotiation completes.
 
                 const auto& binder_psks = psk->get_binder_psks();
-                const auto& offered_tickets = session->get_offered_resumption_tickets();
-                const bool legacy_singleton = offered_tickets.empty();
-                if (binder_psks.empty() || (legacy_singleton ? (1 != binder_psks.size()) : (binder_psks.size() != offered_tickets.size()))) {
+                const auto& binder_cipher_suites = psk->get_binder_cipher_suites();
+                const auto& binder_legacy_singleton_flags = psk->get_binder_legacy_singleton_flags();
+                const auto& binder_external_psk_flags = psk->get_binder_external_psk_flags();
+                if (binder_psks.empty() || (binder_psks.size() != binder_cipher_suites.size()) || (binder_psks.size() != binder_legacy_singleton_flags.size()) ||
+                    (binder_psks.size() != binder_external_psk_flags.size())) {
                     ret = errorcode_t::bad_format;
                     __leave2_trace(ret);
                 }
-
                 binary_t previous_psk = secrets.get(tls_secret_t::resumption_early);
-                uint16 previous_cipher_suite = protection.get_cipher_suite();
                 binary_t first_psk_early_secret;
+                hash_algorithm_t first_psk_hash = static_cast<hash_algorithm_t>(0);
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_net)) {
                     trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
                         dbs.println("* TLS 1.3 PSK binder - ClientHello");
                         dbs.println(" > flow %i", static_cast<int>(protection.get_flow()));
-                        dbs.println(" > legacy singleton %s", legacy_singleton ? "yes" : "no");
-                        dbs.println(" > previous cipher suite 0x%04x (%s)", previous_cipher_suite, tlsadvisor->nameof_tls_cipher_suite(previous_cipher_suite).c_str());
+                        dbs.println(" > legacy singleton %s", ((1 == binder_psks.size()) && (0 != binder_legacy_singleton_flags[0])) ? "yes" : "no");
+                        dbs.println(" > previous cipher suite 0x%04x (%s)", protection.get_cipher_suite(),
+                                    tlsadvisor->nameof_tls_cipher_suite(protection.get_cipher_suite()).c_str());
                         dbs.println(" > binder identities %u", static_cast<unsigned int>(binder_psks.size()));
                         dbs.println(" > previous resumption_early length %u", static_cast<unsigned int>(previous_psk.size()));
                     });
@@ -851,7 +941,8 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
                         break;
                     }
 
-                    uint16 ticket_cipher_suite = legacy_singleton ? previous_cipher_suite : offered_tickets[i].cipher_suite;
+                    bool identity_legacy_singleton = (0 != binder_legacy_singleton_flags[i]);
+                    uint16 ticket_cipher_suite = binder_cipher_suites[i];
                     const tls_cipher_suite_t* ticket_suite = tlsadvisor->hintof_cipher_suite(ticket_cipher_suite);
                     if ((nullptr == ticket_suite) || (tls1_3 != ticket_suite->spec)) {
                         ret = errorcode_t::not_supported;
@@ -861,6 +952,9 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
                     if ((nullptr == ticket_hash) || (binder_len != ticket_hash->digest_size)) {
                         ret = errorcode_t::bad_format;
                         break;
+                    }
+                    if (0 == i) {
+                        first_psk_hash = ticket_suite->mac;
                     }
 #if defined DEBUG
                     if (istraceable(trace_category_t::trace_category_net)) {
@@ -888,16 +982,15 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
                     }
 #endif
 
-                    if (legacy_singleton) {
+                    if (identity_legacy_singleton) {
                         // Legacy singleton state already stores the early secret.
                         secrets.assign(tls_secret_t::resumption_early, binder_psks[i]);
                         if (0 == i) {
                             first_psk_early_secret = binder_psks[i];
                         }
                     } else {
-                        protection.set_cipher_suite(ticket_cipher_suite);
-                        binary_t ticket_early_secret;
-                        ret = protection.calc_resumption_early_secret(binder_psks[i], ticket_early_secret);
+                        binary_t psk_early_secret;
+                        ret = protection.calc_resumption_early_secret(binder_psks[i], ticket_suite->mac, psk_early_secret);
                         if (errorcode_t::success != ret) {
                             break;
                         }
@@ -905,12 +998,12 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
                             // RFC 8446 4.2.10: early traffic keys always use
                             // the PSK at wire identity zero, not the last
                             // cached ticket secret left in the session.
-                            first_psk_early_secret = ticket_early_secret;
+                            first_psk_early_secret = psk_early_secret;
                         }
-                        secrets.assign(tls_secret_t::resumption_early, std::move(ticket_early_secret));
+                        secrets.assign(tls_secret_t::resumption_early, std::move(psk_early_secret));
                     }
                     binary_t binder;
-                    ret = protection.calc_psk_binder(session, binder_hash, binder);
+                    ret = protection.calc_psk_binder(session, ticket_suite->mac, binder_hash, binder, (0 != binder_external_psk_flags[i]));
                     if ((errorcode_t::success != ret) || (binder.size() != binder_len)) {
                         if (errorcode_t::success == ret) {
                             ret = errorcode_t::bad_format;
@@ -921,17 +1014,21 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
                     std::memcpy(const_cast<byte_t*>(stream) + binder_offset, binder.data(), binder.size());
                     binder_offset += binder_len;
                 }
-                bool keep_first_psk_early_secret = (errorcode_t::success == ret) && (binder_offset == binders_end) && (tls_flow_t::zero_rtt == protection.get_flow()) &&
+                // External PSKs cannot enable 0-RTT, but identity zero may still
+                // be selected in ServerHello and needs its Early Secret for the handshake.
+                bool first_identity_is_external = (0 != binder_external_psk_flags[0]);
+                bool keep_first_psk_early_secret = (errorcode_t::success == ret) && (binder_offset == binders_end) &&
+                                                   ((tls_flow_t::zero_rtt == protection.get_flow()) || first_identity_is_external) &&
                                                    (false == first_psk_early_secret.empty());
                 size_t first_psk_early_secret_size = first_psk_early_secret.size();
                 secrets.assign(tls_secret_t::resumption_early, keep_first_psk_early_secret ? std::move(first_psk_early_secret) : previous_psk);
-                protection.set_cipher_suite(previous_cipher_suite);
+                // Binder derivation uses each PSK's hash without changing negotiated suite state.
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_net)) {
                     trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
                         dbs.println(" > early PSK source identity zero: %s", keep_first_psk_early_secret ? "selected" : "not selected");
                         dbs.println(" > identity-zero early secret length %u", static_cast<unsigned int>(first_psk_early_secret_size));
-                        dbs.println(" > restored cipher suite 0x%04x (%s)", protection.get_cipher_suite(),
+                        dbs.println(" > cipher suite remains 0x%04x (%s)", protection.get_cipher_suite(),
                                     tlsadvisor->nameof_tls_cipher_suite(protection.get_cipher_suite()).c_str());
                         dbs.println(" > binder processing result 0x%08x", static_cast<unsigned int>(ret));
                     });
@@ -942,6 +1039,17 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
                         ret = errorcode_t::bad_format;
                     }
                     __leave2_trace(ret);
+                }
+                if (tls_flow_t::zero_rtt == protection.get_flow()) {
+                    // ClientHello1 may precede cipher-suite negotiation. Use
+                    // identity zero's PSK hash provisionally; ServerHello
+                    // rebuilds the transcript with the actually negotiated suite.
+                    auto transcript = protection.get_transcript_hash(first_psk_hash);
+                    if (nullptr == transcript) {
+                        ret = errorcode_t::internal_error;
+                        __leave2_trace(ret);
+                    }
+                    transcript->release();
                 }
             }
         }
@@ -1036,7 +1144,9 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
         if ((nullptr == ext_psk_offer) || psk_offer_suppressed) {
             // A suppressed ClientHello2 PSK object is not an offer on the wire.
             // Discard ClientHello1's local binder/ticket snapshot as well.
-            session->set_offered_resumption_tickets(std::vector<tls_resumption_ticket>());
+            session->set_offered_resumption_tickets(std::vector<tls13_resumption_ticket>());
+            session->set_offered_external_psks(std::vector<tls_external_psk>());
+            session->set_offered_psks(std::vector<tls13_offered_psk>());
             session->get_keyvalue().set(session_server_psk_selected_identity, 0xffff);
             session->get_keyvalue().set(session_server_psk_ticket_cipher_suite, 0);
         }
@@ -1151,10 +1261,46 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
         session->get_keyvalue().set(session_client_psk_modes_present, (nullptr != ext_psk_modes) ? 1 : 0);
         session->get_keyvalue().set(session_client_psk_modes, psk_modes);
 
+        // RFC 9973 type 33 is an offer-state marker, not proof that the
+        // profile was negotiated. ClientHello2 must preserve the ClientHello1
+        // offer exactly across HRR; the final ServerHello acknowledgement is
+        // validated separately.
+        uint16 cert_with_extern_psk_offered = (nullptr != get_extensions().get(tls_extension_type_t::cert_with_extern_psk)) ? 1 : 0;
+        auto& client_hello_state = session->get_keyvalue();
+        if (after_hrr) {
+            if (cert_with_extern_psk_offered != client_hello_state.get(session_client_cert_with_extern_psk_offered)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+        } else {
+            client_hello_state.set(session_client_cert_with_extern_psk_offered, cert_with_extern_psk_offered);
+            client_hello_state.set(session_client_cert_with_extern_psk_negotiated, 0);
+        }
+
         uint16 psk_hash = 0;
         if ((0 != psk_identity_count) && (nullptr != ext_psk_offer)) {
-            const tls_cipher_suite_t* psk_suite = tlsadvisor->hintof_cipher_suite(protection.get_cipher_suite());
-            if (nullptr != psk_suite) {
+            // Retain the first offered PSK hash as a compatibility fallback
+            // for legacy offer state without a full per-identity snapshot. Use
+            // recorded suite metadata because the binder writer restores the
+            // caller's configured cipher suite after per-identity hashing.
+            auto client_psk = static_cast<tls_extension_client_psk*>(ext_psk_offer);
+            const auto& binder_cipher_suites = client_psk->get_binder_cipher_suites();
+            uint16 psk_cipher_suite = 0;
+            if (false == binder_cipher_suites.empty()) {
+                psk_cipher_suite = binder_cipher_suites.front();
+            } else if (tls_io_operation_t::read == opdir) {
+                // A received ClientHello has no locally generated binder-suite
+                // snapshot. Its PSK parser records the recognized identity's
+                // suite separately from the connection's negotiated suite.
+                psk_cipher_suite = t_narrow_cast(session->get_keyvalue().get(session_server_psk_cipher_suite));
+            }
+            if (0 == psk_cipher_suite) {
+                psk_cipher_suite = protection.get_cipher_suite();
+            }
+            const tls_cipher_suite_t* psk_suite = tlsadvisor->hintof_cipher_suite(psk_cipher_suite);
+            if (psk_suite && (tls1_3 == psk_suite->spec)) {
                 psk_hash = static_cast<uint16>(psk_suite->mac);
             }
         }
@@ -1305,7 +1451,11 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
             // postprocessing validates the remaining HRR invariants. Any
             // later failure must roll back that provisional PSK selection,
             // regardless of which invariant rejected ClientHello2.
-            if (errorcode_t::success != ret) {
+            // warn_retry is the expected control result when the server's
+            // ClientHello status hook emits HelloRetryRequest. It is not a
+            // failed ClientHello: rolling back here would reset the HRR flow
+            // and discard the PSK state needed to validate ClientHello2.
+            if ((errorcode_t::success != ret) && (errorcode_t::warn_retry != ret)) {
                 rollback_client_hello_early_data(get_session(), original_flow);
             }
 
@@ -1664,8 +1814,8 @@ return_t tls_handshake_client_hello::do_write_body(tls_direction_t dir, binary_t
                     return false;
                 };
 
-                std::vector<tls1_2_resumption_ticket> cached_tickets = session->get_tls1_2_resumption_tickets();
-                const tls1_2_resumption_ticket* selected_ticket = nullptr;
+                std::vector<tls12_resumption_ticket> cached_tickets = session->get_tls1_2_resumption_tickets();
+                const tls12_resumption_ticket* selected_ticket = nullptr;
                 for (const auto& ticket : cached_tickets) {
                     if ((false == requested_identity.empty()) && (ticket.identity != requested_identity)) {
                         continue;

@@ -21,7 +21,7 @@
 namespace hotplace {
 namespace net {
 
-server_socket_builder::server_socket_builder() : _verify(0) {}
+server_socket_builder::server_socket_builder() : _verify(0), _group_policy(tls_group_policy_t::unrestricted) {}
 
 server_socket_builder& server_socket_builder::set(uint32 scheme) {
     _scheme = scheme;
@@ -41,6 +41,11 @@ server_socket_builder& server_socket_builder::set_groups(const std::string& grou
     _groups = groups;
     return *this;
 }
+
+server_socket_builder& server_socket_builder::set_group_policy(tls_group_policy_t policy) {
+    _group_policy = policy;
+    return *this;
+}
 server_socket_builder& server_socket_builder::set_verify(int verify_peer) {
     _verify = verify_peer;
     return *this;
@@ -48,6 +53,7 @@ server_socket_builder& server_socket_builder::set_verify(int verify_peer) {
 
 server_socket* server_socket_builder::build() {
     server_socket* svrsocket = nullptr;
+    bool release_socket = false;
     __try2 {
         auto scheme = get_scheme();
         auto socket_scheme = socket_scheme_mask & scheme;
@@ -56,6 +62,16 @@ server_socket* server_socket_builder::build() {
         uint32 ossl_flags = 0;
         tls_version_t trial_minspec = tls1_2;
         tls_version_t trial_maxspec = tls1_2;
+
+        if (secure && (socket_scheme_trial == powered_by)) {
+            if ((tls_group_policy_t::unrestricted != _group_policy) && (tls_group_policy_t::restricted != _group_policy) &&
+                (tls_group_policy_t::deny_all != _group_policy)) {
+                __leave2;
+            }
+            if ((tls_group_policy_t::restricted == _group_policy) && _groups.empty()) {
+                __leave2;
+            }
+        }
 
         switch (powered_by) {
             case socket_scheme_openssl: {
@@ -97,11 +113,19 @@ server_socket* server_socket_builder::build() {
                         openssl_tls_context ctx(tlscontext_flag_tls | ossl_flags, _server_cert.c_str(), _server_key.c_str());
                         svrsocket = new openssl_tls_server_socket(new openssl_tls(&ctx));
                         ctx.set_cipher_list(_cipher_suites.c_str());
-                        ctx.set_group_list(_groups.c_str());
+                        if (false == _groups.empty()) {
+                            return_t ret = ctx.set_group_list_checked(_groups.c_str());
+                            if (errorcode_t::success != ret) {
+                                release_socket = true;
+                                __leave2;
+                            }
+                        }
                         ctx.set_verify(_verify);
                     } break;
                     case socket_scheme_trial: {
-                        svrsocket = new trial_tls_server_socket(trial_minspec, trial_maxspec);
+                        auto trial_socket = new trial_tls_server_socket(trial_minspec, trial_maxspec);
+                        trial_socket->set_lightweight_session(true);
+                        svrsocket = trial_socket;
                     } break;
                 }
             } break;
@@ -111,11 +135,19 @@ server_socket* server_socket_builder::build() {
                         openssl_tls_context ctx(tlscontext_flag_dtls | ossl_flags, _server_cert.c_str(), _server_key.c_str());
                         svrsocket = new openssl_dtls_server_socket(new openssl_tls(&ctx));
                         ctx.set_cipher_list(_cipher_suites.c_str());
-                        ctx.set_group_list(_groups.c_str());
+                        if (false == _groups.empty()) {
+                            return_t ret = ctx.set_group_list_checked(_groups.c_str());
+                            if (errorcode_t::success != ret) {
+                                release_socket = true;
+                                __leave2;
+                            }
+                        }
                         ctx.set_verify(_verify);
                     } break;
                     case socket_scheme_trial: {
-                        svrsocket = new trial_dtls_server_socket(trial_minspec, trial_maxspec);
+                        auto trial_socket = new trial_dtls_server_socket(trial_minspec, trial_maxspec);
+                        trial_socket->set_lightweight_session(true);
+                        svrsocket = trial_socket;
                     } break;
                 }
             } break;
@@ -126,29 +158,39 @@ server_socket* server_socket_builder::build() {
                         // not supported
                     } break;
                     case socket_scheme_trial: {
-                        svrsocket = new trial_quic_server_socket;
+                        auto trial_socket = new trial_quic_server_socket;
+                        trial_socket->set_lightweight_session(true);
+                        svrsocket = trial_socket;
                     } break;
                 }
             } break;
         }
 
-        if (svrsocket) {
-            if (secure) {
-                switch (powered_by) {
-                    case socket_scheme_openssl: {
-                    } break;
-                    case socket_scheme_trial: {
-                        load_certificate(_server_cert.c_str(), _server_key.c_str(), nullptr);
-                        auto tlsadvisor = tls_advisor::get_instance();
-                        tlsadvisor->set_ciphersuites(_cipher_suites.c_str());
-                        tlsadvisor->set_tls_groups(_groups.c_str());
-                        // verify_peer not supported
-                    } break;
-                }
+        if ((nullptr != svrsocket) && secure && (socket_scheme_trial == powered_by)) {
+            auto tlsadvisor = tls_advisor::get_instance();
+            return_t ret = errorcode_t::success;
+            if (tls_group_policy_t::restricted == _group_policy) {
+                ret = tlsadvisor->set_tls_groups(_groups.c_str());
             }
+            if (errorcode_t::success == ret) {
+                ret = tlsadvisor->set_tls_group_policy(_group_policy);
+            }
+            if (errorcode_t::success == ret) {
+                ret = tlsadvisor->set_ciphersuites(_cipher_suites.c_str());
+            }
+            if (errorcode_t::success != ret) {
+                release_socket = true;
+                __leave2;
+            }
+            load_certificate(_server_cert.c_str(), _server_key.c_str(), nullptr);
         }
     }
-    __finally2 {}
+    __finally2 {
+        if (release_socket && (nullptr != svrsocket)) {
+            svrsocket->release();
+            svrsocket = nullptr;
+        }
+    }
     return svrsocket;
 }
 

@@ -24,9 +24,12 @@
 namespace hotplace {
 namespace net {
 
-trial_dtls_server_socket::trial_dtls_server_socket(tls_version_t minspec, tls_version_t maxspec) : naive_udp_server_socket(), _minspec(minspec), _maxspec(maxspec) {}
+trial_dtls_server_socket::trial_dtls_server_socket(tls_version_t minspec, tls_version_t maxspec)
+    : naive_udp_server_socket(), _minspec(minspec), _maxspec(maxspec), _lightweight_session(false) {}
 
 trial_dtls_server_socket::~trial_dtls_server_socket() {}
+
+void trial_dtls_server_socket::set_lightweight_session(bool enabled) { _lightweight_session = enabled; }
 
 return_t trial_dtls_server_socket::dtls_open(socket_context_t** handle, socket_t fd) {
     return_t ret = errorcode_t::success;
@@ -41,6 +44,9 @@ return_t trial_dtls_server_socket::dtls_open(socket_context_t** handle, socket_t
         context = new socket_context_t;
 
         auto session = new tls_session(session_type_t::dtls);
+        if (_lightweight_session) {
+            session->get_keyvalue().set(session_conf_lightweight_session, 1);
+        }
         context->fd = fd;
         context->handle.session = session;
         context->flags = 0;

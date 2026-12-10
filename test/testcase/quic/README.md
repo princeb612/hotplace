@@ -16,7 +16,7 @@ Documented with GPT-6
 
 The group is not a live QUIC client/server interoperability suite. Most cases create `tls_session` objects, inject known protocol inputs, construct or parse packet bytes, and compare selected outputs with published expected values. The HTTP/3 vector path exercises QUIC packet/frame processing from an ordered fixture; it does not currently perform a full TLS 1.3 record replay or assert a complete HTTP/3 request/response transaction.
 
-The `http3/` child directory retains a recorded `http3.pcapng`, associated `sslkeylog` material and explanatory client-side curl output. Those files are diagnostic evidence from a recorded experiment, not independent CTest targets. Their inventory notes are kept as Developer Notes.
+The `pcap/http3/` child directory retains a recorded `http3.pcapng`, associated `sslkeylog` material and explanatory client-side curl output. Those files are diagnostic evidence from a recorded experiment, not independent CTest targets. Their inventory notes are kept as Developer Notes.
 
 ## 2. How
 
@@ -56,7 +56,7 @@ The RFC known-value checks and the walkthrough/status paths are not equivalent e
 1. `sample.cpp` initializes the shared testcase harness, logger and OpenSSL support, then calls `testcase_understand_quic()`, `testcase_rfc_9000()`, `testcase_rfc_9001()`, `testcase_rfc_9369()`, `testcase_testvector_pcap()` and `testcase_construct_1rtt()`.
 2. `testcase_construct_quic()` is present as a construction walkthrough but its call is commented out in the normal entry-point flow. Its source should not be counted as an executed testcase merely because it compiles into the target.
 3. The directory's `CMakeLists.txt` collects top-level C++ sources into the `quic` test target and copies top-level `.yml` fixtures into the build tree's QUIC testcase directory.
-4. The currently registered YAML vector is `testvector_pcap_http3.yml`. The HTTP/3 capture and key-log artifacts under `http3/` are separate study materials; CMake does not turn each artifact into its own test target.
+4. The currently registered YAML vector is `testvector_pcap_http3.yml`. The HTTP/3 capture and key-log artifacts under `pcap/http3/` are separate study materials; CMake does not turn each artifact into its own test target.
 
 ### 2.2 QUIC Illustrated walkthrough
 
@@ -215,7 +215,7 @@ This is the last known report snapshot, not a fresh run for the current document
 
 ## 6. Developer Notes
 
-- [Developer Notes - HTTP/3 capture and diagnostic material](http3/README.md) — artifact inventory and interpretation boundaries for the capture, key log and notes.
-- [Developer Notes - HTTP/3 capture and curl client trace](http3/http3.md) — preserved curl output associated with the recorded `http3.pcapng` experiment.
+- [Developer Notes - HTTP/3 capture and diagnostic material](pcap/http3/README.md) — artifact inventory and interpretation boundaries for the capture, key log and notes.
+- [Developer Notes - HTTP/3 capture and curl client trace](pcap/http3/http3.md) — preserved curl output associated with the recorded `http3.pcapng` experiment.
 
 The capture and SSLKEYLOG material may expose traffic secrets. Treat these as controlled test artifacts and do not interpret their presence as proof of a test pass or as a general-purpose fixture for unrelated traffic.

@@ -22,6 +22,30 @@
 
 #define FILENAME_RUN _T (".run")
 
+class external_psk_trial_tls_server_socket : public trial_tls_server_socket {
+   public:
+    explicit external_psk_trial_tls_server_socket(const tls_external_psk& psk) : trial_tls_server_socket(tls1_3, tls1_3), _psk(psk) {}
+
+    return_t tls_accept(socket_context_t** handle, socket_t cli_socket) override {
+        return_t ret = trial_tls_server_socket::tls_accept(handle, cli_socket);
+        if (errorcode_t::success == ret) {
+            if ((nullptr == handle) || (nullptr == *handle) || (nullptr == (*handle)->handle.session)) {
+                ret = errorcode_t::invalid_context;
+            } else {
+                ret = (*handle)->handle.session->store_external_psk(_psk);
+            }
+            if ((errorcode_t::success != ret) && (nullptr != handle) && (nullptr != *handle)) {
+                close(*handle);
+                *handle = nullptr;
+            }
+        }
+        return ret;
+    }
+
+   private:
+    tls_external_psk _psk;
+};
+
 return_t consumer_routine(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* user_context) {
     return_t ret = errorcode_t::success;
     netsocket_t* session_socket = (netsocket_t*)data_array[0];
@@ -63,8 +87,28 @@ return_t echo_server(void*) {
     fclose(fp);
 
     server_socket* tls_socket = nullptr;
+    tls_external_psk external_psk;
+    const bool psk_requested = (false == option.psk_hex.empty());
 
     __try2 {
+        if (psk_requested) {
+            external_psk.identity.assign(option.psk_identity.begin(), option.psk_identity.end());
+            ret = resolve_external_psk_hash(option.cs, external_psk.hash);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            if (false == option.cs.empty()) {
+                ret = tls_advisor::get_instance()->set_ciphersuites(option.cs.c_str());
+                if (errorcode_t::success != ret) {
+                    __leave2;
+                }
+            }
+            ret = parse_external_psk_hex(option.psk_hex, external_psk.psk);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        }
+
         uint32 flags = socket_scheme_tls;
         if (option.flags & option_flag_allow_tls1_3) {
             flags |= socket_scheme_tls1_3;
@@ -90,7 +134,15 @@ return_t echo_server(void*) {
         } else {
             flags |= socket_scheme_openssl;
         }
-        {
+        if (psk_requested) {
+            if (0 == (option.flags & (option_flag_cert_rsa | option_flag_cert_ecdsa | option_flag_cert_mldsa))) {
+                // Match the regular server builder's default identity for certificate-authenticated fallback.
+                load_certificate("server-ecdsa.crt", "server-ecdsa.key", nullptr);
+            }
+            tls_socket = new external_psk_trial_tls_server_socket(external_psk);
+            _logger->writeln("TLS 1.3 external PSK enabled: identity length %zi, hash %s", external_psk.identity.size(),
+                             (crypto::hash_algorithm_t::sha2_384 == external_psk.hash) ? "SHA-384" : "SHA-256");
+        } else {
             std::string ciphersuites;
             if (option.cs.empty()) {
                 ciphersuites += "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_CCM_SHA256:TLS_AES_128_CCM_8_SHA256";
@@ -117,6 +169,9 @@ return_t echo_server(void*) {
 
             server_socket_builder builder;
             builder.set(flags).set_ciphersuites(ciphersuites).set_groups(group).set_verify(0);
+            if ((false == group.empty()) && (socket_scheme_trial == (socket_scheme_mask_powered_by & flags))) {
+                builder.set_group_policy(tls_group_policy_t::restricted);
+            }
             if (option_flag_cert_mldsa & option.flags) {
                 builder.set_certificate("server-mldsa.crt", "server-mldsa.key");
             } else if (option_flag_cert_rsa & option.flags) {
@@ -125,6 +180,11 @@ return_t echo_server(void*) {
                 builder.set_certificate("server-ecdsa.crt", "server-ecdsa.key");  // default
             }
             tls_socket = builder.build();
+        }
+
+        if (nullptr == tls_socket) {
+            ret = errorcode_t::out_of_memory;
+            __leave2;
         }
 
         server_conf conf;
@@ -167,7 +227,9 @@ return_t echo_server(void*) {
         netserver.close(handle_ipv4);
         netserver.close(handle_ipv6);
 
-        tls_socket->release();
+        if (tls_socket) {
+            tls_socket->release();
+        }
     }
 
     return ret;

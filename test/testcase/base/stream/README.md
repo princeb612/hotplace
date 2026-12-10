@@ -14,7 +14,7 @@ Documented with GPT-6
 
 This directory contains two testcase groups for the `sdk/base/stream` area:
 
-- **`stream`** — `basic_stream` formatting and append operations, line extraction, wide-integer formatting where supported, and byte-fragment / grouped-segment splitting.
+- **`stream`** — `basic_stream` formatting and append operations, `binary_stream` primitive binary reads/writes, line extraction, wide-integer formatting where supported, and byte-fragment / grouped-segment splitting.
 - **`bufferio`** — context-backed buffer writes, edits, searches, comparisons, clearing, and retrieval of the underlying data pointer.
 
 The tests use different kinds of checks. Some compare results with explicit expected values; others check operation return codes or log output for inspection. These forms of checking are not interchangeable.
@@ -79,9 +79,39 @@ _test_case.assert(bs3 == expect, __FUNCTION__, "operator +=");
 
 2. The helper `do_dump()` prints buffer contents for inspection. A dump is diagnostic output; it is not an expected-value assertion unless the test separately compares that content.
 
-### 2.5 Scope and conditional paths
+### 2.5 Binary stream read/write
 
-1. The `stream` and `bufferio` groups are registered separately by their respective source functions. The `__SIZEOF_INT128__` guard means the wide-integer case does not execute on every compiler/platform. The current source review did not find a direct `binary_stream` testcase in these two files; tests of `basic_stream`, `splitter`, or `binary_t` should not be presented as direct `binary_stream` coverage.
+1. `test_stream_binary_stream()` directly exercises the `binary_stream` writer and the new cursor-based readers.
+
+| Test flow | Input and operation | What is checked |
+|---|---|---|
+| Big-endian field round-trip | Appends a 32-bit value, inserts a 16-bit length at offset zero, then reads both fields sequentially | Exact wire bytes, decoded values, and cursor position at end |
+| Integer widths and signed values | Reads signed 8/16/32/64-bit and unsigned 8/16/32/64-bit values across big-endian and native-endian streams | Values round-trip without changing the byte-order policy |
+| 24-/48-bit integers | Reads unsigned 24-bit and 48-bit values in big- and little-endian byte order | Exact values, cursor advancement, and width-specific decoding |
+| Byte sequences | Reads into an owned `binary_t` and a caller-provided byte buffer | Requested bytes are copied and the `binary_t` output is replaced |
+| Boundaries and failures | Reads zero bytes at end, truncated 8-/16-/24-/32-/48-/64-bit integers, out-of-range cursors, oversized byte requests, undersized destinations, and null destinations | Success/failure codes, severe error category, and unchanged cursor/output on failure |
+
+2. Read operations validate ranges using subtraction-based checks (`pos > size` or `n > size - pos`) to avoid `pos + n` overflow. A failed read does not advance the caller's cursor or modify its output.
+
+### 2.6 Binary stream insertion
+
+1. `test_stream_binary_stream_insert()` checks the insertion overloads independently of the read tests. Every insert overload takes the destination offset as its first argument, matching the cursor-first read API.
+
+| Test flow | Input and operation | What is checked |
+|---|---|---|
+| Fixed-width integers | Inserts at offset zero, in the middle, and at exact end | Exact big-endian bytes and insertion order |
+| Empty stream | Inserts a fixed-width integer at offset zero | Empty-buffer insertion is not ignored |
+| 24-/48-bit integers | Inserts 24-bit and 48-bit values in the middle, at end, and into an empty stream | Exact byte order and inclusive end offset |
+| Byte vectors | Inserts a `binary_t` in the middle and at end | Original bytes remain ordered around inserted bytes |
+| Self insertion | Inserts `get()` back into the same stream | Source bytes are snapshotted before mutation |
+| Repeated bytes | Uses `insert_n(pos, n, value)` at beginning, end, and on an empty stream | Exact count and placement |
+| Invalid offset | Uses first-argument offsets greater than current size for each insert family | Existing stream contents remain unchanged |
+
+2. The insert API is chainable and does not return an error code. Consequently, an offset greater than `size()` is specified as a no-op; offsets from zero through `size()` are valid.
+
+### 2.7 Scope and conditional paths
+
+1. The `stream` and `bufferio` groups are registered separately by their respective source functions. The `__SIZEOF_INT128__` guard means the wide-integer case does not execute on every compiler/platform. `test_stream_binary_stream()` and `test_stream_binary_stream_insert()` directly cover the binary reader, writer, and insertion operations. These tests do not establish exhaustive fuzz, malformed-input, or platform/compiler coverage.
 
 ## 3. Evidence
 

@@ -76,6 +76,7 @@ The exact executable suffix and command shell depend on the build environment. T
 - `sample.cpp` — command-line parsing, protocol selection, and applet setup.
 - `test_netclient.cpp` — transport-specific connect/send/read/receive paths.
 - `sample.hpp` — option and shared applet declarations.
+- [OpenSSL raw external-PSK interoperability](../../testcase/tls/openssl-external-psk.md) — Trial client against OpenSSL `s_server`, including the default PSK identity.
 - `CMakeLists.txt` — target definition through `maketest`.
 
 ## 3. Interoperability

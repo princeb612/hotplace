@@ -95,6 +95,7 @@ This evidence is specific to the recorded command, selected adapter, certificate
 - [TLS/DTLS/QUIC implementation](../../../sdk/net/tls/README.md) — protocol and session implementation.
 - [Network server](../../../sdk/net/server/README.md) — event loop and session lifecycle.
 - [Network client applet](../netclient/README.md) — matching client-side protocol options.
+- [OpenSSL raw external-PSK interoperability](../../testcase/tls/openssl-external-psk.md) — OpenSSL `s_client` / `s_server` loopback cases and identity defaults.
 - [HTTP/1.1 server](../httpserver1/README.md) and [HTTP/2 server](../httpserver2/README.md) — application-protocol examples layered over secure transport.
 
 ## 5. References

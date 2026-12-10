@@ -28,7 +28,7 @@
 namespace hotplace {
 namespace net {
 
-return_t tls_protection::calc_psk_binder(tls_session* session, const binary_t& binder_hash, binary_t& psk_binder) {
+return_t tls_protection::calc_psk_binder(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk) {
     return_t ret = errorcode_t::success;
 
     __try2 {
@@ -39,22 +39,16 @@ return_t tls_protection::calc_psk_binder(tls_session* session, const binary_t& b
 
         // RFC 8448 4.  Resumed 0-RTT Handshake
 
-        auto tlsadvisor = tls_advisor::get_instance();
         auto advisor = crypto_advisor::get_instance();
-        const tls_cipher_suite_t* hint_tls_alg = tlsadvisor->hintof_cipher_suite(get_cipher_suite());
-        if (nullptr == hint_tls_alg) {
-            ret = errorcode_t::not_supported;
-            __leave2;
-        }
-        const hint_digest_t* hint_mac = advisor->hintof_digest(hint_tls_alg->mac);
-        if (nullptr == hint_mac) {
+        const hint_digest_t* hint_mac = advisor->hintof_digest(psk_hash);
+        if ((nullptr == hint_mac) || (nullptr == hint_mac->fetchname) || (0 == hint_mac->digest_size)) {
             ret = errorcode_t::not_supported;
             __leave2;
         }
 
         openssl_kdf kdf;
         // RFC 8446 4.2.11.2: the binder hash is the hash associated with
-        // the cipher suite used to establish this resumption PSK.
+        // the PSK. External PSKs use "ext binder"; resumption PSKs use "res binder".
         binary_t context_resumption_binder_key;
         const binary_t& secret_resumption_early = get_secrets().get(tls_secret_t::resumption_early);
         if ((binder_hash.size() != hint_mac->digest_size) || (secret_resumption_early.size() != hint_mac->digest_size)) {
@@ -69,7 +63,8 @@ return_t tls_protection::calc_psk_binder(tls_session* session, const binary_t& b
         if (errorcode_t::success != ret) {
             __leave2;
         }
-        ret = kdf.hkdf_expand_tls13_label(context_resumption_binder_key, hint_mac->fetchname, hint_mac->digest_size, secret_resumption_early, "res binder",
+        const char* binder_label = external_psk ? "ext binder" : "res binder";
+        ret = kdf.hkdf_expand_tls13_label(context_resumption_binder_key, hint_mac->fetchname, hint_mac->digest_size, secret_resumption_early, binder_label,
                                           context_empty_hash);
         if (errorcode_t::success != ret) {
             __leave2;
@@ -87,7 +82,7 @@ return_t tls_protection::calc_psk_binder(tls_session* session, const binary_t& b
         // finished
         binary_t context_resumption_finished;
         openssl_mac mac;
-        ret = mac.hmac(hint_tls_alg->mac, context_resumption_finished_key, binder_hash, context_resumption_finished);
+        ret = mac.hmac(psk_hash, context_resumption_finished_key, binder_hash, context_resumption_finished);
         if (errorcode_t::success != ret) {
             __leave2;
         }
@@ -105,9 +100,17 @@ return_t tls_protection::calc_psk_binder(tls_session* session, const binary_t& b
     return ret;
 }
 
-return_t tls_protection::calc_psk(tls_session* session, const binary_t& binder_hash, const binary_t& psk_binder) {
+return_t tls_protection::calc_psk_binder(tls_session* session, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk) {
+    const tls_cipher_suite_t* hint_tls_alg = tls_advisor::get_instance()->hintof_cipher_suite(get_cipher_suite());
+    if (nullptr == hint_tls_alg) {
+        return errorcode_t::not_supported;
+    }
+    return calc_psk_binder(session, hint_tls_alg->mac, binder_hash, psk_binder, external_psk);
+}
+
+return_t tls_protection::calc_psk(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk) {
     binary_t expected_binder;
-    return_t ret = calc_psk_binder(session, binder_hash, expected_binder);
+    return_t ret = calc_psk_binder(session, psk_hash, binder_hash, expected_binder, external_psk);
     if (errorcode_t::success == ret) {
         // The binder authenticates the ClientHello transcript. Compare equal-length
         // values in constant time so the first differing byte is not observable.
@@ -116,6 +119,14 @@ return_t tls_protection::calc_psk(tls_session* session, const binary_t& binder_h
         }
     }
     return ret;
+}
+
+return_t tls_protection::calc_psk(tls_session* session, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk) {
+    const tls_cipher_suite_t* hint_tls_alg = tls_advisor::get_instance()->hintof_cipher_suite(get_cipher_suite());
+    if (nullptr == hint_tls_alg) {
+        return errorcode_t::not_supported;
+    }
+    return calc_psk(session, hint_tls_alg->mac, binder_hash, psk_binder, external_psk);
 }
 
 return_t tls_protection::calc_resumption_master_secret_after_server_finished(tls_session* session) {
@@ -283,20 +294,23 @@ return_t tls_protection::calc_resumption_ticket_psk(const binary_t& ticket_nonce
     return ret;
 }
 
-return_t tls_protection::calc_resumption_early_secret(const binary_t& psk, binary_t& early_secret) {
-    auto tlsadvisor = tls_advisor::get_instance();
+return_t tls_protection::calc_resumption_early_secret(const binary_t& psk, hash_algorithm_t psk_hash, binary_t& early_secret) {
     auto advisor = crypto_advisor::get_instance();
-    const tls_cipher_suite_t* hint_tls_alg = tlsadvisor->hintof_cipher_suite(get_cipher_suite());
-    if (nullptr == hint_tls_alg) {
-        return errorcode_t::not_supported;
-    }
-    const hint_digest_t* hint_mac = advisor->hintof_digest(hint_tls_alg->mac);
-    if (nullptr == hint_mac) {
+    const hint_digest_t* hint_mac = advisor->hintof_digest(psk_hash);
+    if ((nullptr == hint_mac) || (nullptr == hint_mac->fetchname) || (0 == hint_mac->digest_size)) {
         return errorcode_t::not_supported;
     }
     binary_t zero_salt(hint_mac->digest_size, 0);
     openssl_kdf kdf;
     return kdf.hmac_kdf_extract(early_secret, hint_mac->fetchname, zero_salt, psk);
+}
+
+return_t tls_protection::calc_resumption_early_secret(const binary_t& psk, binary_t& early_secret) {
+    const tls_cipher_suite_t* hint_tls_alg = tls_advisor::get_instance()->hintof_cipher_suite(get_cipher_suite());
+    if (nullptr == hint_tls_alg) {
+        return errorcode_t::not_supported;
+    }
+    return calc_resumption_early_secret(psk, hint_tls_alg->mac, early_secret);
 }
 
 return_t tls_protection::calc_resumption_psk(const binary_t& ticket_nonce) {

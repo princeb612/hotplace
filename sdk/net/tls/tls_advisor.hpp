@@ -25,6 +25,12 @@
 namespace hotplace {
 namespace net {
 
+enum class tls_group_policy_t : uint8 {
+    unrestricted,
+    restricted,
+    deny_all,
+};
+
 /**
  * @brief Declare a compile-time table of protocol numeric values and display names.
  * @details Each resource has a value field and a descriptive name. The declaration
@@ -286,21 +292,22 @@ class HOTPLACE_NET_API tls_advisor {
     return_t negotiate_alpn(tls_handshake* handshake, const byte_t* alpn, size_t size);
 
     /**
-     * @brief Configure the locally enabled TLS key-exchange groups.
-     * @remarks This mutates shared advisor policy and is not thread-safe.
-     * @example
-     *          tls_advisor->set_tls_groups("X25519:MLKEM512");
-     *          auto group = protection.get_protection_context().get0_supported_group();
-     *          if (0 == group) {
-     *              // HRR
-     *          }
+     * @brief Configure the locally enabled TLS key-exchange group list.
+     * @details This updates only the allow-list and does not change the policy.
+     *          Every supplied name must identify a locally supported group. An empty
+     *          list clears the allow-list and is valid only when policy is not restricted.
+     * @remarks This mutates the shared advisor singleton; the list affects all Trial TLS sessions.
      */
     return_t set_tls_groups(const char* groups);
     /**
-     * @brief Restore the advisor's default supported-group set.
+     * @brief Select the explicit local TLS key-exchange group policy.
+     * @details restricted requires a non-empty validated allow-list. unrestricted and
+     *          deny_all clear the configured list. The policy is advisor-wide, not per-session.
      */
+    return_t set_tls_group_policy(tls_group_policy_t policy);
+    /** Restore unrestricted policy and clear the configured group list. */
     return_t set_default_tls_groups();
-    /** Test whether a group is present in the advisor's current supported-group set. */
+    /** Test whether a group is permitted by the advisor's current group policy. */
     bool test_tls_group(tls_group_t group);
 
    protected:
@@ -358,6 +365,7 @@ class HOTPLACE_NET_API tls_advisor {
 
     std::set<uint16> _ciphersuites;
     std::set<tls_group_t> _groups;
+    tls_group_policy_t _group_policy = tls_group_policy_t::unrestricted;
     binary_t _prot;
 
     bool _load;

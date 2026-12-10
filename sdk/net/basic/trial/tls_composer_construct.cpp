@@ -292,15 +292,33 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
             if (errorcode_t::success == ret) {
                 ret = hs->get_extensions().get_returncode();
             }
+            const bool cert_with_extern_psk_enabled = (0 != session->get_keyvalue().get(session_conf_enable_cert_with_extern_psk));
+            if ((errorcode_t::success == ret) && cert_with_extern_psk_enabled) {
+                const bool after_hrr = (tls_flow_t::hello_retry_request == protection.get_flow());
+                if ((session_type_t::tls != session_type) || (tls1_3 != maxspec)) {
+                    ret = errorcode_t::not_supported;
+                } else if ((after_hrr && session->get_offered_psks().empty()) || (false == after_hrr && session->get_external_psks().empty())) {
+                    // RFC 9973 type 33 requires an external PSK offer. On ClientHello2,
+                    // require the original emitted-PSK snapshot rather than mutable store
+                    // contents. Ticket-only or snapshot-less state cannot enable this profile.
+                    ret = errorcode_t::bad_request;
+                } else {
+                    hs->get_extensions().add(tls_extension_type_t::cert_with_extern_psk, dir, hs, nullptr);
+                    ret = hs->get_extensions().get_returncode();
+                }
+            }
             if ((errorcode_t::success == ret) && hook) {
                 ret = hook(hs, from_client);
             }
-            if ((errorcode_t::success == ret) && (tls1_3 == maxspec) && (false == session->get_resumption_tickets().empty()) &&
+            const bool has_hrr_psk_snapshot = (tls_flow_t::hello_retry_request == protection.get_flow()) && (false == session->get_offered_psks().empty());
+            if ((errorcode_t::success == ret) && (tls1_3 == maxspec) &&
+                ((false == session->get_resumption_tickets().empty()) || (false == session->get_external_psks().empty()) || has_hrr_psk_snapshot) &&
                 (nullptr == hs->get_extensions().get(tls_extension_type_t::pre_shared_key))) {
-                // A fresh TLS 1.3 session may carry cached tickets copied from
-                // an earlier connection. Add the PSK extension last, as
-                // required by RFC 8446, so ClientHello preprocessing can
-                // validate the ticket and the writer can compute its binder.
+                // A fresh TLS 1.3 session may carry cached tickets or application-provisioned
+                // external PSKs. After HRR, the original emitted-identity snapshot is also
+                // sufficient: ClientHello2 must be rebuilt from that snapshot even if the
+                // mutable application stores changed while the retry was pending.
+                // Append pre_shared_key last as required by RFC 8446.
                 hs->get_extensions().add(tls_extension_type_t::pre_shared_key, dir, hs, nullptr);
             }
 
@@ -335,19 +353,49 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
         tls_version_t tlsver = tls_version_t{};
         auto dir = from_server;
         auto& protection = session->get_tls_protection();
-        auto decline_psk = [&]() -> void {
+        auto decline_psk = [&](const char* reason) -> void {
             // RFC 8446 4.2.11: a server may select its preferred
             // cipher suite, but it MUST decline a PSK whose binder hash
-            // differs from that suite's hash. Clear all server-side
-            // resumption state before the full-handshake key schedule.
+            // differs from that suite's hash. Trace the selection inputs
+            // before clearing server-side resumption state.
             tls_flow_t flow = protection.get_flow();
+#if defined DEBUG
+            if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                auto& keyvalue = session->get_keyvalue();
+                uint16 selected_identity = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_selected_identity));
+                uint16 identity_count = t_narrow_cast<uint16>(keyvalue.get(session_client_psk_identity_count));
+                uint16 psk_cipher_suite = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_cipher_suite));
+                uint16 ticket_cipher_suite = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_ticket_cipher_suite));
+                uint16 key_exchange_mode = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_key_exchange_mode));
+                uint8 offered_modes = t_narrow_cast<uint8>(keyvalue.get(session_client_psk_modes));
+                bool is_resumption = (0 != keyvalue.get(session_server_psk_is_resumption));
+                const tls_cipher_suite_t* psk_suite = tlsadvisor->hintof_cipher_suite(psk_cipher_suite);
+                const tls_cipher_suite_t* negotiated_suite = tlsadvisor->hintof_cipher_suite(cs);
+                std::string psk_suite_name = tlsadvisor->nameof_tls_cipher_suite(psk_cipher_suite);
+                std::string negotiated_suite_name = tlsadvisor->nameof_tls_cipher_suite(cs);
+                std::string flow_name = tlsadvisor->nameof_tls_flow(flow);
+                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_handshake, [&](basic_stream& dbs) -> void {
+                    dbs.println(
+                        "decline PSK reason=%s flow=%s selected_identity=%u/%u psk_suite=0x%04x(%s) psk_hash=%u "
+                        "negotiated_suite=0x%04x(%s) negotiated_hash=%u ticket_suite=0x%04x resumption=%u "
+                        "key_exchange_mode=%u offered_modes=0x%02x",
+                        reason, flow_name.c_str(), static_cast<uint32>(selected_identity), static_cast<uint32>(identity_count), static_cast<uint32>(psk_cipher_suite),
+                        psk_suite_name.c_str(), (nullptr != psk_suite) ? static_cast<uint32>(psk_suite->mac) : 0xffffffffu, static_cast<uint32>(cs),
+                        negotiated_suite_name.c_str(), (nullptr != negotiated_suite) ? static_cast<uint32>(negotiated_suite->mac) : 0xffffffffu,
+                        static_cast<uint32>(ticket_cipher_suite), static_cast<uint32>(is_resumption), static_cast<uint32>(key_exchange_mode),
+                        static_cast<uint32>(offered_modes));
+                });
+            }
+#endif
             if (tls_flow_t::zero_rtt == flow) {
                 protection.set_flow(tls_flow_t::one_rtt);
             }
             protection.get_secrets().assign(tls_secret_t::resumption_early, binary_t());
             auto& keyvalue = session->get_keyvalue();
             keyvalue.set(session_server_psk_selected_identity, 0xffff);
+            keyvalue.set(session_server_psk_cipher_suite, 0);
             keyvalue.set(session_server_psk_ticket_cipher_suite, 0);
+            keyvalue.set(session_server_psk_is_resumption, 0);
             keyvalue.set(session_server_psk_key_exchange_mode, 0xffff);
             auto& early_data = session->get_session_info(from_server).get_keyvalue();
             early_data.set(session_early_data_limit, 0);
@@ -357,16 +405,16 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
         };
         ret = protection.negotiate(session, minspec, maxspec, cs, tlsver);
         if (errorcode_t::success == ret) {
-            if (tls_flow_t::zero_rtt == protection.get_flow()) {
-                uint16 ticket_cipher_suite = t_narrow_cast(session->get_keyvalue().get(session_server_psk_ticket_cipher_suite));
-                const tls_cipher_suite_t* ticket_suite = tlsadvisor->hintof_cipher_suite(ticket_cipher_suite);
+            if (0xffff != session->get_keyvalue().get(session_server_psk_selected_identity)) {
+                uint16 psk_cipher_suite = t_narrow_cast(session->get_keyvalue().get(session_server_psk_cipher_suite));
+                const tls_cipher_suite_t* psk_suite = tlsadvisor->hintof_cipher_suite(psk_cipher_suite);
                 const tls_cipher_suite_t* negotiated_suite = tlsadvisor->hintof_cipher_suite(cs);
-                if ((nullptr == ticket_suite) || (tls1_3 != ticket_suite->spec) || (nullptr == negotiated_suite) || (tls1_3 != negotiated_suite->spec) ||
-                    (ticket_suite->mac != negotiated_suite->mac)) {
-                    // A TLS 1.3 PSK cannot resume a non-TLS-1.3 handshake,
-                    // even when a legacy suite happens to use the same hash.
-                    // Preserve the negotiated suite; only decline resumption.
-                    decline_psk();
+                if ((nullptr == psk_suite) || (tls1_3 != psk_suite->spec) || (nullptr == negotiated_suite) || (tls1_3 != negotiated_suite->spec) ||
+                    (psk_suite->mac != negotiated_suite->mac)) {
+                    // The negotiated suite is authoritative. A verified PSK
+                    // with another hash is declined; do not renegotiate or
+                    // rewrite the selected suite to accommodate its metadata.
+                    decline_psk("negotiated suite is incompatible with selected PSK");
                 }
             }
 
@@ -399,15 +447,15 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                             return errorcode_t::handshake_failure;
                         }
 
-                        uint16 ticket_cipher_suite = t_narrow_cast(keyvalue.get(session_server_psk_ticket_cipher_suite));
-                        const tls_cipher_suite_t* ticket_suite = tlsadvisor->hintof_cipher_suite(ticket_cipher_suite);
+                        uint16 selected_psk_cipher_suite = t_narrow_cast(keyvalue.get(session_server_psk_cipher_suite));
+                        const tls_cipher_suite_t* selected_psk_suite = tlsadvisor->hintof_cipher_suite(selected_psk_cipher_suite);
                         const tls_cipher_suite_t* negotiated_suite = tlsadvisor->hintof_cipher_suite(cs);
-                        if ((nullptr == ticket_suite) || (tls1_3 != ticket_suite->spec) || (nullptr == negotiated_suite) || (tls1_3 != negotiated_suite->spec) ||
-                            (ticket_suite->mac != negotiated_suite->mac)) {
-                            // A TLS 1.3 PSK can only resume with a TLS 1.3
-                            // suite using the hash that established its PSK.
-                            // Decline resumption but preserve HRR transcript state.
-                            decline_psk();
+                        if ((nullptr == selected_psk_suite) || (tls1_3 != selected_psk_suite->spec) || (nullptr == negotiated_suite) ||
+                            (tls1_3 != negotiated_suite->spec) || (selected_psk_suite->mac != negotiated_suite->mac)) {
+                            // A TLS 1.3 PSK can only be selected with a TLS 1.3
+                            // suite using the hash associated with that PSK.
+                            // Decline PSK selection but preserve HRR transcript state.
+                            decline_psk("ServerHello PSK acknowledgement suite is incompatible");
                         }
 
                         uint16 current_selected_identity = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_selected_identity));
@@ -425,7 +473,7 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                                 psk_ke_selected = true;
                                 keyvalue.set(session_server_psk_key_exchange_mode, 0);
                             } else {
-                                decline_psk();
+                                decline_psk("no mutually offered PSK key-exchange mode");
                             }
 
                             current_selected_identity = t_narrow_cast<uint16>(keyvalue.get(session_server_psk_selected_identity));
@@ -455,6 +503,23 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                             }
                             return keyshare_ret;
                         });
+                        ret = hs->get_extensions().get_returncode();
+                        if (errorcode_t::success != ret) {
+                            return ret;
+                        }
+                    }
+
+                    // RFC 9973: acknowledge certificate authentication with an
+                    // external PSK only in the final ServerHello, after the
+                    // external identity has been selected with psk_dhe_ke and
+                    // the ServerHello key_share has been constructed. The
+                    // HRR itself never acknowledges the profile.
+                    bool external_psk_selected = (0xffff != keyvalue.get(session_server_psk_selected_identity)) && (0 == keyvalue.get(session_server_psk_is_resumption));
+                    bool cert_with_extern_psk_offered = (0 != keyvalue.get(session_client_cert_with_extern_psk_offered));
+                    bool selected_dhe_mode = (1 == keyvalue.get(session_server_psk_key_exchange_mode));
+                    bool server_has_key_share = (nullptr != hs->get_extensions().get(tls_extension_type_t::key_share));
+                    if (psk_selection_pending && cert_with_extern_psk_offered && external_psk_selected && selected_dhe_mode && server_has_key_share) {
+                        hs->get_extensions().add(tls_extension_type_t::cert_with_extern_psk, dir, hs, nullptr);
                         ret = hs->get_extensions().get_returncode();
                         if (errorcode_t::success != ret) {
                             return ret;
@@ -506,7 +571,7 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
             // to a session that may be inspected or reused by its owner.
             uint16 selected_identity = t_narrow_cast<uint16>(session->get_keyvalue().get(session_server_psk_selected_identity));
             if (0xffff != selected_identity) {
-                decline_psk();
+                decline_psk("cipher suite negotiation failed");
             }
             session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
             session->reset_session_status();

@@ -15,11 +15,6 @@
 #include <algorithm>
 #include <functional>
 
-using namespace hotplace;
-using namespace hotplace::crypto;
-using namespace hotplace::io;
-using namespace hotplace::net;
-
 test_case _test_case;
 t_shared_instance<logger> _logger;
 t_shared_instance<t_cmdline_t<OPTION>> _cmdline;
@@ -75,6 +70,20 @@ int main(int argc, char** argv) {
         << t_cmdarg_t<OPTION>("-wto", "wait time out (1000 milli-seconds)", [](OPTION& o, const char* param) -> void { o.wto = atoi(param); }).optional().preced()
         << t_cmdarg_t<OPTION>("-k", "keylog", [](OPTION& o, const char* param) -> void { o.flags |= option_flag_keylog; }).optional()
         << t_cmdarg_t<OPTION>("-T", "use trial", [](OPTION& o, const char* param) -> void { o.flags |= option_flag_debug_tls_inside; }).optional()
+        << t_cmdarg_t<OPTION>("-cs", "TLS 1.3 cipher suite list (PSK hash is derived from its TLS 1.3 suites)",
+                              [](OPTION& o, const char* param) -> void { o.cs = param; })
+               .optional()
+               .preced()
+        << t_cmdarg_t<OPTION>("-psk_identity", "TLS 1.3 external PSK identity (Trial only; default Client_identity)",
+                              [](OPTION& o, const char* param) -> void {
+                                  o.psk_identity = param;
+                                  o.psk_identity_set = true;
+                              })
+               .optional()
+               .preced()
+        << t_cmdarg_t<OPTION>("-psk", "TLS 1.3 external PSK key in hex (Trial only; minimum 16 bytes)", [](OPTION& o, const char* param) -> void { o.psk_hex = param; })
+               .optional()
+               .preced()
         << t_cmdarg_t<OPTION>("-h", "HTTP/1.1",
                               [](OPTION& o, const char* param) -> void {
                                   o.flags |= option_flag_http;
@@ -83,8 +92,30 @@ int main(int argc, char** argv) {
                .optional()
         << t_cmdarg_t<OPTION>("-m", "message", [](OPTION& o, const char* param) -> void { o.message = param; }).optional().preced();
     ret = _cmdline->parse(argc, argv);
+    if (errorcode_t::success != ret) {
+        _cmdline->help();
+        return 1;
+    }
+
     if (errorcode_t::success == ret) {
         const OPTION& option = _cmdline->value();
+        const bool psk_requested = (false == option.psk_hex.empty()) || option.psk_identity_set;
+        if (psk_requested) {
+            binary_t decoded_psk;
+            if ((netclient_scheme_tls != option.prot) || (0 == (option.flags & option_flag_debug_tls_inside)) || (0 == (option.flags & option_flag_allow_tls1_3)) ||
+                (errorcode_t::success != parse_external_psk_hex(option.psk_hex, decoded_psk)) || (decoded_psk.size() < 16)) {
+                _cmdline->help();
+                return 1;
+            }
+        }
+
+        if (psk_requested && (false == option.cs.empty())) {
+            ret = tls_advisor::get_instance()->set_ciphersuites(option.cs.c_str());
+            if (errorcode_t::success != ret) {
+                _cmdline->help();
+                return 1;
+            }
+        }
 
         logger_builder builder;
         builder.set(logger_t::logger_stdout, option.verbose);

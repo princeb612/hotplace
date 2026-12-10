@@ -26,33 +26,49 @@ namespace hotplace {
 namespace net {
 
 transcript_hash* tls_protection::get_transcript_hash() {
-    critical_section_guard guard(_lock);
-    if (nullptr == _transcript_hash) {
-        if (get_cipher_suite()) {
-            tls_advisor* tlsadvisor = tls_advisor::get_instance();
-            auto cipher_suite = get_cipher_suite();
-            const tls_cipher_suite_t* hint_tls_alg = tlsadvisor->hintof_cipher_suite(cipher_suite);
-            auto hashalg = algof_mac(hint_tls_alg);
-            transcript_hash_builder builder;
-            _transcript_hash = builder.set(hashalg).build();
-
-#if defined DEBUG
-            if (istraceable(trace_category_t::trace_category_net)) {
-                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
-                    constexpr char constexpr_transcript_hash[] = ANSI_ESCAPE "1;33mstarting transcript_hash" ANSI_ESCAPE "0m";
-                    constexpr char constexpr_cipher_suite[] = "cipher suite";
-                    crypto_advisor* advisor = crypto_advisor::get_instance();
-                    tls_advisor* tlsadvisor = tls_advisor::get_instance();
-                    auto mdname = advisor->nameof_md(hashalg);
-                    dbs.println("# %s", constexpr_transcript_hash);
-                    dbs.println(" > %s 0x%04x %s", constexpr_cipher_suite, cipher_suite, tlsadvisor->nameof_tls_cipher_suite(cipher_suite).c_str());
-                    dbs.println(" > %s", mdname);
-                });
-            }
-#endif
+    {
+        critical_section_guard guard(_lock);
+        if (_transcript_hash) {
+            _transcript_hash->addref();
+            return _transcript_hash;
         }
     }
+
+    uint16 cipher_suite = get_cipher_suite();
+    if ((0 == cipher_suite) && _session && (tls_flow_t::zero_rtt == get_flow())) {
+        // Before ServerHello, the server has already resolved the PSK identity
+        // and recorded the credential's associated cipher-suite hash metadata.
+        cipher_suite = static_cast<uint16>(_session->get_keyvalue().get(session_server_psk_cipher_suite));
+        if (0 == cipher_suite) {
+            cipher_suite = get_cipher_suite(_session, from_client);
+        }
+    }
+    if (0 == cipher_suite) {
+        return nullptr;
+    }
+
+    const tls_cipher_suite_t* hint_tls_alg = tls_advisor::get_instance()->hintof_cipher_suite(cipher_suite);
+    if (nullptr == hint_tls_alg) {
+        return nullptr;
+    }
+    return get_transcript_hash(algof_mac(hint_tls_alg));
+}
+
+transcript_hash* tls_protection::get_transcript_hash(hash_algorithm_t alg) {
+    critical_section_guard guard(_lock);
     if (_transcript_hash) {
+        if ((false == _transcript_hash_algorithm_valid) || (_transcript_hash_algorithm != alg)) {
+            return nullptr;
+        }
+        _transcript_hash->addref();
+        return _transcript_hash;
+    }
+
+    transcript_hash_builder builder;
+    _transcript_hash = builder.set(alg).build();
+    if (_transcript_hash) {
+        _transcript_hash_algorithm = alg;
+        _transcript_hash_algorithm_valid = true;
         _transcript_hash->addref();
     }
     return _transcript_hash;

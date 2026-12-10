@@ -11,14 +11,21 @@
 #include <hotplace/sdk/base/nostd/exception.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
+#include <hotplace/sdk/crypto/basic/crypto_keychain.hpp>
 #include <hotplace/sdk/crypto/basic/openssl_prng.hpp>
 #include <hotplace/sdk/net/basic/trial/tls_composer.hpp>
 #include <hotplace/sdk/net/tls/dtls_record_publisher.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_request.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_verify.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_hello_verify_request.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_alert.hpp>
+#include <hotplace/sdk/net/tls/tls/record/tls_record_application_data.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_records.hpp>
+#include <hotplace/sdk/net/tls/tls/tls.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
@@ -32,7 +39,6 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
         auto session = get_session();
         auto& protection = session->get_tls_protection();
         auto session_type = session->get_type();
-        auto dir = from_client;
         uint32 session_status = 0;
         const uint32 completed_status = session_status_client_finished | session_status_server_finished;
         const uint32 initial_status = session->get_session_status();
@@ -79,9 +85,10 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
                 }
             }
 
-            // S->C SH. During TLS 1.2 renegotiation, also wake when the peer
-            // declines with no_renegotiation and the alert handler restores
-            // the previously completed connection state.
+            // S->C ServerHello. The parser publishes the HRR marker before it
+            // finishes the HRR transcript, then publishes server_hello after
+            // the transcript is ready. Wait for server_hello so ClientHello2
+            // cannot race HRR transcript reconstruction.
             uint32 server_hello_wait_status = session_status_server_hello;
             if (tls12_renegotiation) {
                 server_hello_wait_status |= completed_status;
@@ -89,7 +96,13 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
             ret = session->wait_change_session_status(server_hello_wait_status, wto, false);
 
             session_status = session->get_session_status();
-            if (session_status & session_status_server_hello) {
+            if ((errorcode_t::success == ret) && (tls_flow_t::hello_retry_request == protection.get_flow())) {
+                // HRR also sets session_status_server_hello. Consume that
+                // event and retry with ClientHello2; otherwise the client
+                // mistakes HRR for the final ServerHello and skips the retry.
+                session->clear_session_status(session_status_server_hello);
+                ret = errorcode_t::success;
+            } else if (session_status & session_status_server_hello) {
                 ret = errorcode_t::success;
                 break;
             }
@@ -102,6 +115,19 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
         if (errorcode_t::success != ret) {
             __leave2_trace(ret);
         }
+        ret = do_tls_client_handshake_flight(wto, tls12_renegotiation, func);
+    }
+    __finally2 {}
+    return ret;
+}
+
+return_t tls_composer::do_tls_client_handshake_flight(unsigned wto, bool tls12_renegotiation, std::function<return_t(tls_session*, binary_t&)> func) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        auto session = get_session();
+        auto& protection = session->get_tls_protection();
+        auto dir = from_client;
+        uint32 session_status = 0;
         auto flow = protection.get_flow();
         const bool tls13_handshake = protection.is_kindof_tls1_3();
         const bool provisional_tls13_psk_flow = tls13_handshake && (tls_flow_t::zero_rtt == flow);
@@ -121,10 +147,17 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
             // decides whether the server accepted or declined 0-RTT before
             // validating the flow or composing the client's handshake flight.
             uint32 session_status_prerequisite = session_status_server_hello | session_status_encrypted_extensions | session_status_server_finished;
-            const bool ticket_backed_psk_resumption = (0 != session->get_keyvalue().get(session_server_psk_is_resumption));
-            if (false == ticket_backed_psk_resumption) {
-                // RFC 8446 4.4.2: certificate authentication is omitted when
-                // the server authenticates the handshake with a selected PSK.
+            const auto& session_values = session->get_keyvalue();
+            const uint16 offered_psk_count = t_narrow_cast(session_values.get(session_client_psk_identity_count));
+            const uint16 selected_psk_identity = t_narrow_cast(session_values.get(session_server_psk_selected_identity));
+            const bool psk_selected = (0 != offered_psk_count) && (selected_psk_identity < offered_psk_count);
+            const bool selected_resumption_psk = (0 != session_values.get(session_server_psk_is_resumption));
+            const bool certificate_authentication_negotiated =
+                (false == selected_resumption_psk) && ((false == psk_selected) || (0 != session_values.get(session_client_cert_with_extern_psk_negotiated)));
+            if (certificate_authentication_negotiated) {
+                // RFC 9973: certificate authentication accompanies a selected
+                // external PSK only after the type-33 profile was negotiated.
+                // Ordinary ticket and external PSK handshakes remain PSK-only.
                 session_status_prerequisite |= session_status_server_cert | session_status_server_cert_verified;
             }
             ret = session->wait_change_session_status(session_status_prerequisite, wto);
@@ -145,6 +178,20 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
                 __leave2_trace(ret);
             }
 
+            const bool main_handshake_certificate_request = (0 != session_values.get(session_tls13_main_handshake_certificate_request));
+            bool client_certificate_present = false;
+            if (main_handshake_certificate_request) {
+                tls_advisor* tlsadvisor = tls_advisor::get_instance();
+                const X509* client_certificate = tlsadvisor->get_cert(session, KID_TLS_CLIENT_CERTIFICATE_PUBLIC);
+                const EVP_PKEY* client_private_key = tlsadvisor->get_key(session, KID_TLS_CLIENT_CERTIFICATE_PRIVATE);
+                if ((nullptr == client_certificate) != (nullptr == client_private_key)) {
+                    // Reject a half-configured identity before constructing a record or changing the transcript.
+                    ret = errorcode_t::bad_request;
+                    __leave2_trace(ret);
+                }
+                client_certificate_present = (nullptr != client_certificate) && (nullptr != client_private_key);
+            }
+
             builder.set(dir).construct().add(&records, tls_content_type_t::change_cipher_spec, session).set_protected(true);
             if (early_data_accepted) {
                 // RFC 8446 4.2.10 / 4.5: after accepted 0-RTT, EndOfEarlyData
@@ -153,6 +200,27 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
                     record->add(tls_handshake_type_t::end_of_early_data, session);
                     return errorcode_t::success;
                 });
+            }
+            if (main_handshake_certificate_request) {
+                builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                    record->add(tls_handshake_type_t::certificate, session, [&](tls_handshake* handshake) -> return_t {
+                        auto certificate = dynamic_cast<tls_handshake_certificate*>(handshake);
+                        if (nullptr == certificate) {
+                            return errorcode_t::invalid_parameter;
+                        }
+                        if (false == client_certificate_present) {
+                            certificate->set_empty_certificate();
+                        }
+                        return errorcode_t::success;
+                    });
+                    return errorcode_t::success;
+                });
+                if (client_certificate_present) {
+                    builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                        record->add(tls_handshake_type_t::certificate_verify, session);
+                        return errorcode_t::success;
+                    });
+                }
             }
             builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
                 record->add(tls_handshake_type_t::finished, session);
@@ -374,7 +442,7 @@ return_t tls_composer::do_tls_client_hello(std::function<return_t(tls_session*, 
         tls_record_builder builder;
         record = builder.set(dir).construct().build(tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
             tls_handshake* ch = nullptr;
-            ret = construct_client_hello(&ch, session, nullptr, _minspec, _maxspec);
+            ret = construct_client_hello(&ch, session, _client_hello_configure, _minspec, _maxspec);
             if (errorcode_t::success == ret) {
                 *record << ch;
             }
@@ -421,7 +489,19 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
             records.clear();
             builder.clear_returncode().add(&records, tls_content_type_t::alert, session,  //
                                            [&](tls_record* record) -> return_t {
-                                               auto alert = (tls_record_alert*)record;
+                                               // A protected TLS 1.3 Alert is carried inside an
+                                               // application_data wrapper. Keep the wrapper and
+                                               // append the Alert as its inner record.
+                                               auto protected_record = dynamic_cast<tls_record_application_data*>(record);
+                                               if (nullptr != protected_record) {
+                                                   *protected_record << new tls_record_alert(session, tls_alertlevel_t::fatal, desc);
+                                                   return errorcode_t::success;
+                                               }
+
+                                               auto alert = dynamic_cast<tls_record_alert*>(record);
+                                               if (nullptr == alert) {
+                                                   return errorcode_t::invalid_context;
+                                               }
                                                alert->set(tls_alertlevel_t::fatal, desc);
                                                return errorcode_t::success;
                                            });
@@ -429,7 +509,19 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
             if (errorcode_t::success != builder.get_returncode()) {
                 return builder.get_returncode();
             }
-            return do_tls_compose(&records, dir, func);
+
+            bool send_attempted = false;
+            auto alert_sender = [&func, &send_attempted](tls_session* current, binary_t& wire) -> return_t {
+                send_attempted = true;
+                return func(current, wire);
+            };
+            return_t alert_ret = do_tls_compose(&records, dir, alert_sender);
+            if ((errorcode_t::success != alert_ret) && send_attempted) {
+                // A failed or partial transport write makes the TLS stream
+                // unusable. Do not let the read-side fallback retry this Alert.
+                session->mark_terminal();
+            }
+            return alert_ret;
         };
 
         builder.set(dir).construct();
@@ -497,8 +589,24 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
                 ret = server_hello_ret;
                 __leave2_trace(ret);
             }
+            if (tls_flow_t::hello_retry_request == protection.get_flow()) {
+                // RFC 8446 4.1.4: HRR ends the first server flight. Wait for
+                // ClientHello2 instead of composing EncryptedExtensions/Finished.
+                ret = errorcode_t::warn_retry;
+                __leave2_trace(ret);
+            }
 
             auto tlsver = protection.get_protection_context().get0_supported_version();
+            if (_main_handshake_certificate_request_configure && (false == tlsadvisor->is_kindof_tls1_3(tlsver))) {
+                // This opt-in API is specifically for the TLS 1.3 main handshake.
+                return_t alert_ret = lambda_alert(tls_alertdesc_t::handshake_failure);
+                if (errorcode_t::success == alert_ret) {
+                    ret = errorcode_t::handshake_failure;
+                } else {
+                    ret = alert_ret;
+                }
+                __leave2_trace(ret);
+            }
             if (tlsadvisor->is_kindof_tls1_3(tlsver)) {
                 auto& flight = builder.add(&records, tls_content_type_t::change_cipher_spec, session)
                                    .set_protected(true)
@@ -511,9 +619,81 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
                 const uint16 offered_psk_count = t_narrow_cast(session_values.get(session_client_psk_identity_count));
                 const uint16 selected_psk_identity = t_narrow_cast(session_values.get(session_server_psk_selected_identity));
                 const bool psk_selected = (0 != offered_psk_count) && (selected_psk_identity < offered_psk_count);
-                if (false == psk_selected) {
-                    // RFC 8446 4.4.2: certificate authentication is omitted
-                    // when the server authenticates the handshake with PSK.
+                const bool selected_resumption_psk = (0 != session_values.get(session_server_psk_is_resumption));
+                const bool certificate_authentication_negotiated =
+                    (false == selected_resumption_psk) && ((false == psk_selected) || (0 != session_values.get(session_client_cert_with_extern_psk_negotiated)));
+
+                // Resolve the TLS 1.3 server identity before serializing any
+                // protected record in this flight. Certificate and
+                // CertificateVerify writers report no_certificate while their
+                // individual records are serialized; discovering that failure
+                // after EncryptedExtensions has been encrypted would consume an
+                // AEAD sequence number for a record that is never sent. Queue
+                // the same fatal Alert here so the existing get_alert/lambda_alert
+                // branch can send it without first writing the ordinary flight.
+                if (certificate_authentication_negotiated && ((nullptr == tlsadvisor->get_cert(session, KID_TLS_SERVER_CERTIFICATE_PUBLIC)) ||
+                                                              (nullptr == tlsadvisor->get_key(session, KID_TLS_SERVER_CERTIFICATE_PRIVATE)))) {
+                    session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::no_certificate);
+                    session->reset_session_status();
+                }
+#if defined DEBUG
+                if (istraceable(trace_category_t::trace_category_net)) {
+                    const uint16 cipher_suite = protection.get_cipher_suite();
+                    const auto cipher_hint = tlsadvisor->hintof_cipher_suite(cipher_suite);
+                    const uint16 psk_key_exchange_mode = t_narrow_cast(session_values.get(session_server_psk_key_exchange_mode));
+                    const bool external_psk_certificate_profile = (0 != session_values.get(session_client_cert_with_extern_psk_negotiated));
+                    trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_handshake, [&](basic_stream& dbs) -> void {
+                        dbs.println(" > TLS 1.3 server flight session=%p flow=%u", static_cast<void*>(session), static_cast<uint32>(protection.get_flow()));
+                        dbs.println(" > cipher_suite 0x%04x(%u) %s hash=%u", cipher_suite, cipher_suite, cipher_hint ? cipher_hint->name_iana : "unknown",
+                                    cipher_hint ? static_cast<uint32>(cipher_hint->mac) : 0);
+                        dbs.println(" > PSK offered=%u selected_identity=%u(0x%04x) selected=%s resumption=%s key_exchange_mode=%u",
+                                    static_cast<uint32>(offered_psk_count), static_cast<uint32>(selected_psk_identity), selected_psk_identity,
+                                    psk_selected ? "true" : "false", selected_resumption_psk ? "true" : "false", static_cast<uint32>(psk_key_exchange_mode));
+                        dbs.println(" > external_psk_certificate_profile=%s certificate_authentication=%s certificate_request_configured=%s",
+                                    external_psk_certificate_profile ? "true" : "false", certificate_authentication_negotiated ? "true" : "false",
+                                    _main_handshake_certificate_request_configure ? "true" : "false");
+                        dbs.println(" > server flight: EncryptedExtensions, %s, Finished",
+                                    certificate_authentication_negotiated ? "Certificate + CertificateVerify" : "PSK-only");
+                    });
+                }
+#endif
+                if (_main_handshake_certificate_request_configure) {
+                    if (false == certificate_authentication_negotiated) {
+                        // Do not turn an ordinary external PSK or a ticket PSK
+                        // into a client-certificate handshake by local request.
+                        return_t alert_ret = lambda_alert(tls_alertdesc_t::handshake_failure);
+                        if (errorcode_t::success == alert_ret) {
+                            ret = errorcode_t::handshake_failure;
+                        } else {
+                            ret = alert_ret;
+                        }
+                        __leave2_trace(ret);
+                    }
+                    auto configure_request = _main_handshake_certificate_request_configure;
+                    flight.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                        auto request = new tls_handshake_certificate_request(session);
+                        return_t configure_ret = configure_request(request);
+                        if (errorcode_t::success != configure_ret) {
+                            session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+                            request->release();
+                            return configure_ret;
+                        }
+                        auto signature_algorithms =
+                            static_cast<tls_extension_signature_algorithms*>(request->get_extensions().get(tls_extension_type_t::signature_algorithms));
+                        if ((nullptr == signature_algorithms) || signature_algorithms->get_algorithms().empty()) {
+                            session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+                            request->release();
+                            return errorcode_t::invalid_parameter;
+                        }
+                        *record << request;
+                        request = nullptr;  // ownership is now held by the record's Handshake collection
+                        return errorcode_t::success;
+                    });
+                }
+                if (certificate_authentication_negotiated) {
+                    // RFC 9973: include certificate authentication with an
+                    // external PSK only after successful type-33 negotiation.
+                    // Ordinary PSK handshakes remain PSK-only.
                     flight
                         .add(&records, tls_content_type_t::handshake, session,
                              [&](tls_record* record) -> return_t {

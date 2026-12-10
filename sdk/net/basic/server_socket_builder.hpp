@@ -12,6 +12,7 @@
 #define __HOTPLACE_SDK_NET_BASIC_SERVERSOCKETBUILDER__
 
 #include <hotplace/sdk/net/basic/types.hpp>
+#include <hotplace/sdk/net/tls/tls_advisor.hpp>
 
 namespace hotplace {
 namespace net {
@@ -23,6 +24,8 @@ namespace net {
  *                          .set(socket_scheme_tls | socket_scheme_openssl)
  *                          .set_certificate("rsa.crt", "rsa.key")
  *                          .set_ciphersuites(ciphersuites)
+ *                          .set_groups("X25519")
+ *                          .set_group_policy(tls_group_policy_t::restricted)
  *                          .set_verify(0)
  *                          .build();
  */
@@ -46,10 +49,20 @@ class HOTPLACE_NET_API server_socket_builder {
      */
     server_socket_builder& set_ciphersuites(const std::string& cipher_suites);
     /**
-     * @brief   groups
-     * @param   const std::string& groups [in]
+     * @brief Configure backend-specific TLS groups.
+     * @details OpenSSL applies this list through SSL_CTX_set1_groups_list().
+     *          Trial stages it for set_group_policy(restricted).
      */
     server_socket_builder& set_groups(const std::string& groups);
+    /**
+     * @brief Select the explicit Trial TLS group policy.
+     * @details This setting is used only by the Trial backend. restricted requires a
+     *          non-empty group allow-list. OpenSSL ignores this policy and uses its own
+     *          SSL_CTX group-list configuration through set_groups(). Trial applies policy
+     *          through the shared tls_advisor singleton, so it affects all Trial TLS sessions
+     *          rather than isolating policy to this server socket.
+     */
+    server_socket_builder& set_group_policy(tls_group_policy_t policy);
     /**
      * @param   int verify_peer [in]
      */
@@ -77,6 +90,7 @@ class HOTPLACE_NET_API server_socket_builder {
     std::string _cipher_suites;
     std::string _groups;
     int _verify;
+    tls_group_policy_t _group_policy;
 };
 
 }  // namespace net

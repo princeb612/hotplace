@@ -30,6 +30,9 @@ class HOTPLACE_NET_API trial_dtls_server_socket : public naive_udp_server_socket
     trial_dtls_server_socket(tls_version_t minspec = tls1_2, tls_version_t maxspec = tls1_2);
     virtual ~trial_dtls_server_socket();
 
+    /** Select whether accepted sessions discard key-schedule intermediates after Finished. */
+    void set_lightweight_session(bool enabled);
+
     /**
      * @brief   DTLS session
      * @param   socket_context_t** handle [out]
@@ -77,6 +80,7 @@ class HOTPLACE_NET_API trial_dtls_server_socket : public naive_udp_server_socket
    private:
     tls_version_t _minspec;
     tls_version_t _maxspec;
+    bool _lightweight_session;
 };
 
 }  // namespace net

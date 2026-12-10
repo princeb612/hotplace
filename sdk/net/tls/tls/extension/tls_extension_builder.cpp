@@ -137,6 +137,11 @@ tls_extension* tls_extension_builder::build() {
             case tls_extension_type_t::session_ticket: /* 0x0023 */ {
                 extension = new tls_extension_session_ticket(handshake);
             } break;
+            case tls_extension_type_t::cert_with_extern_psk: /* 0x0021, RFC 9973 */ {
+                // The extension has no payload; the unknown-extension codec
+                // applies its type-specific empty-body and CH/SH context checks.
+                extension = new tls_extension_unknown(get_type(), handshake);
+            } break;
 
             case tls_extension_type_t::certificate_authorities:      /* 0x002f */
             case tls_extension_type_t::client_certificate_type:      /* 0x0013 */

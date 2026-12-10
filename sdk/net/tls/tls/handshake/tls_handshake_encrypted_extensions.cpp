@@ -47,7 +47,7 @@ static void rollback_encrypted_extensions_early_data(tls_session* session, tls_f
     session_kv.set(session_server_psk_selected_identity, 0xffff);
     session_kv.set(session_server_psk_key_exchange_mode, 0xffff);
     session_kv.set(session_server_psk_ticket_cipher_suite, 0);
-    session->set_offered_resumption_tickets(std::vector<tls_resumption_ticket>());
+    session->set_offered_resumption_tickets(std::vector<tls13_resumption_ticket>());
     session->clear_early_data_ticket();
     auto& early_data_state = session->get_session_info(from_server).get_keyvalue();
     early_data_state.set(session_early_data_offered, 0);
@@ -103,7 +103,7 @@ return_t tls_handshake_encrypted_extensions::do_postprocess(tls_direction_t dir,
             uint16 selected_identity = t_narrow_cast(session->get_keyvalue().get(session_server_psk_selected_identity));
             const auto& early_state = session->get_session_info(from_server).get_keyvalue();
             bool early_data_offered = (0 != early_state.get(session_early_data_offered));
-            tls_resumption_ticket early_ticket = session->get_early_data_ticket();
+            tls13_resumption_ticket early_ticket = session->get_early_data_ticket();
             auto alpn_extension = static_cast<tls_extension_alpn*>(get_extensions().get(tls_extension_type_t::application_layer_protocol_negotiation));
             binary_t negotiated_alpn = (nullptr != alpn_extension) ? alpn_extension->get_protocols() : binary_t();
             const uint32 early_data_limit = session->get_session_info(from_server).get_keyvalue().get(session_early_data_limit);

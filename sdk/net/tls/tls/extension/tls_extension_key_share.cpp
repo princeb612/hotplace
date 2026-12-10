@@ -92,7 +92,9 @@ return_t tls_extension_key_share::add(tls_group_t group, tls_direction_t dir) {
             __leave2;
         }
 
-        protection.get_protection_context().add_keyshare_group(group);
+        if (from_client == dir) {
+            protection.get_protection_context().add_keyshare_group(group);
+        }
 
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_net)) {
@@ -556,6 +558,23 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
                     // and then ECDHE, HRR (see calc)
                 }
             } else {
+#if defined DEBUG
+                if (istraceable(trace_category_t::trace_category_net)) {
+                    trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_extension, [&](basic_stream& dbs) -> void {
+                        auto tlsadvisor = tls_advisor::get_instance();
+                        dbs.println("   > HRR selected_group validation 0x%04x: supported=%u key_share=%u hint=%u", group, is_offered_sg ? 1 : 0, is_offered_ks ? 1 : 0,
+                                    nullptr != hint ? 1 : 0);
+                        dbs.println("     original supported_groups:");
+                        protection_context.for_each_supported_groups([&](tls_group_t candidate, bool*) -> void {
+                            dbs.println("       0x%04x %s", static_cast<uint16>(candidate), tlsadvisor->nameof_group(candidate).c_str());
+                        });
+                        dbs.println("     original key_share groups:");
+                        protection_context.for_each_keyshare_groups([&](tls_group_t candidate, bool*) -> void {
+                            dbs.println("       0x%04x %s", static_cast<uint16>(candidate), tlsadvisor->nameof_group(candidate).c_str());
+                        });
+                    });
+                }
+#endif
                 if (false == is_offered_sg || is_offered_ks || (nullptr == hint)) {
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
                     session->reset_session_status();
@@ -600,45 +619,94 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
         auto session = get_handshake()->get_session();
         auto& protection = session->get_tls_protection();
         auto& tlskey = protection.get_key();
+        auto& protection_context = protection.get_protection_context();
         uint16 group_enforced = session->get_keyvalue().get(session_conf_enforce_key_share_group);
         t_enum_type<tls_group_t> etgroup_enforced(group_enforced);
-        auto group = (etgroup_enforced != tls_group_t::unknown) ? etgroup_enforced : protection.get_protection_context().get0_supported_group();
+        auto supported_group = protection_context.get0_supported_group();
+        auto group = (etgroup_enforced != tls_group_t::unknown) ? etgroup_enforced : supported_group;
         auto hint_group = advisor->hintof_tls_group(group);
         bool correct_group = true;
         bool iskindof_mlkem = false;
+        bool client_key_present = false;
+        bool server_key_present = false;
+        uint32 client_key_nid = 0;
+        uint32 server_key_nid = 0;
         if (hint_group) {
             iskindof_mlkem = (tls_flag_pqc & hint_group->flags);
         } else {
             correct_group = false;
         }
 
+        // A ServerHello key_share is valid only for a group actually present
+        // in the ClientHello key_share vector. Key material may exist even
+        // when that group was not offered in the current ClientHello.
+        bool offered_key_share = false;
+        protection.get_protection_context().for_each_keyshare_groups([&](tls_group_t offered, bool* stop) -> void {
+            if (offered == group) {
+                offered_key_share = true;
+                *stop = true;
+            }
+        });
+        if (false == offered_key_share) {
+            correct_group = false;
+        }
+
         if (iskindof_mlkem) {
             auto pkey_cli = tlskey.find_group(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC, group);
-            if (nullptr == pkey_cli) {
+            client_key_present = (nullptr != pkey_cli);
+            if (false == client_key_present) {
                 correct_group = false;
             }
         } else {
             auto pkey_svr = tlskey.find_group(get_kid().c_str(), group);
             auto pkey_cli = protection.get_key().find_group(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC, group);
+            client_key_present = (nullptr != pkey_cli);
+            server_key_present = (nullptr != pkey_svr);
 
-            if (nullptr == pkey_svr) {
+            if (false == server_key_present) {
                 correct_group = false;
             } else {
                 // RFC 8446 2.1.  Incorrect DHE Share
                 // do HRR
 
-                uint32 nid_pkey_cli = 0;
-                uint32 nid_pkey_svr = 0;
-                nidof_evp_pkey(pkey_cli, nid_pkey_cli);
-                nidof_evp_pkey(pkey_svr, nid_pkey_svr);
+                nidof_evp_pkey(pkey_cli, client_key_nid);
+                nidof_evp_pkey(pkey_svr, server_key_nid);
 
-                if (nid_pkey_cli && nid_pkey_svr && (nid_pkey_svr == nid_pkey_cli)) {
+                if (client_key_nid && server_key_nid && (server_key_nid == client_key_nid)) {
                     // do nothing
                 } else {
                     correct_group = false;
                 }
             }
         }
+
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_extension, [&](basic_stream& dbs) -> void {
+                auto tlsadvisor = tls_advisor::get_instance();
+                t_enum_type<tls_group_t> etgroup(group);
+                t_enum_type<tls_group_t> etgroup_supported(supported_group);
+                dbs.println("   > ServerHello key_share negotiation");
+                dbs.println("     selected_group=0x%04x (%s), source=%s, enforced=0x%04x", static_cast<uint16>(group), tlsadvisor->nameof_group(etgroup).c_str(),
+                            (etgroup_enforced != tls_group_t::unknown) ? "enforced" : "supported_groups[0]", group_enforced);
+                dbs.println("     supported_groups[0]=0x%04x (%s), hint=%s, pqc=%u", static_cast<uint16>(supported_group),
+                            tlsadvisor->nameof_group(etgroup_supported).c_str(), (nullptr != hint_group) ? hint_group->name : "unknown", iskindof_mlkem ? 1 : 0);
+                dbs.println("     offered_key_share=%u client_key=%u server_key=%u client_nid=0x%08x server_nid=0x%08x correct_group=%u action=%s",
+                            offered_key_share ? 1 : 0, client_key_present ? 1 : 0, server_key_present ? 1 : 0, client_key_nid, server_key_nid, correct_group ? 1 : 0,
+                            correct_group ? "ServerHello" : "HelloRetryRequest");
+                dbs.println("     ClientHello supported_groups:");
+                protection_context.for_each_supported_groups([&](tls_group_t offered, bool*) -> void {
+                    t_enum_type<tls_group_t> etoffered(offered);
+                    dbs.println("       0x%04x (%s)", static_cast<uint16>(offered), tlsadvisor->nameof_group(etoffered).c_str());
+                });
+                dbs.println("     ClientHello key_share:");
+                protection_context.for_each_keyshare_groups([&](tls_group_t offered, bool*) -> void {
+                    t_enum_type<tls_group_t> etoffered(offered);
+                    dbs.println("       0x%04x (%s)", static_cast<uint16>(offered), tlsadvisor->nameof_group(etoffered).c_str());
+                });
+            });
+        }
+#endif
 
         binary_t pubkey;
         // uint16 pubkeylen = 0;

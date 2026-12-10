@@ -436,17 +436,17 @@ class my_isolated_task {
     }
 
    private:
-    hotplace::pooled::map<hotplace::pooled::string, hotplace::pooled::string> _map;
-    hotplace::pooled::vector<hotplace::pooled::string> _vector;
+    pooled::map<pooled::string, pooled::string> _map;
+    pooled::vector<pooled::string> _vector;
 };
 
 void test_scoped_allocator() {
     // 1. Create a unique Memory Pool (64KB Fixed or Expandable)
-    hotplace::builtinpool local_pool(nullptr, 64 * 1024, hotplace::builtinpool_policy::expandable);
+    builtinpool local_pool(nullptr, 64 * 1024, builtinpool_policy::expandable);
 
     {
         // 2. entering scope (raii): all pooled:: containers within this block use local_pool
-        hotplace::pooled::scope isolated_scope(&local_pool);
+        pooled::scope isolated_scope(&local_pool);
 
         my_isolated_task task;
         task.execute();  // safely allocate memory within the local_pool
@@ -459,7 +459,7 @@ void test_scoped_allocator() {
     // 4. When created outside the Scope: Since scope::get_current_pool() is nullptr
 
     // Create its own independent 1MB pool according to the default behavior of builtinpool_allocator
-    hotplace::pooled::vector<int> fallback_vec;
+    pooled::vector<int> fallback_vec;
     fallback_vec.push_back(100);
 }
 

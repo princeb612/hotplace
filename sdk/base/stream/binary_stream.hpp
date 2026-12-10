@@ -37,8 +37,8 @@ class HOTPLACE_BASE_API binary_stream {
     template <typename T, typename std::enable_if<custom::is_integral<T>::value && false == std::is_enum<T>::value && false == std::is_same<T, bool>::value &&
                                                       (sizeof(T) <= sizeof(uint64)),
                                                   int>::type = 0>
-    binary_stream& insert(T value, size_t pos = 0) {
-        if (pos < _bin.size()) {
+    binary_stream& insert(size_t pos, T value) {
+        if (pos <= _bin.size()) {
             reserve(pos + sizeof(value));
             binary_t temp;
             using unsigned_type = typename custom::make_unsigned<T>::type;
@@ -48,9 +48,33 @@ class HOTPLACE_BASE_API binary_stream {
         return *this;
     }
 
-    binary_stream& insert24(uint32 value, size_t pos = 0);
-    binary_stream& insert48(uint64 value, size_t pos = 0);
-    binary_stream& insert(const binary_t& value, size_t pos = 0);
+    template <typename T, typename std::enable_if<custom::is_integral<T>::value && false == std::is_enum<T>::value && false == std::is_same<T, bool>::value &&
+                                                      (sizeof(T) <= sizeof(uint64)),
+                                                  int>::type = 0>
+    return_t read(size_t& pos, T& value) const {
+        if (pos > _bin.size() || sizeof(T) > (_bin.size() - pos)) {
+            return errorcode_t::out_of_range;
+        }
+
+        using unsigned_type = typename custom::make_unsigned<T>::type;
+        unsigned_type raw = 0;
+        memcpy(&raw, _bin.data() + pos, sizeof(T));
+        if (_bigendian) {
+            raw = convert_endian<unsigned_type>(raw);
+        }
+        memcpy(&value, &raw, sizeof(T));
+        pos += sizeof(T);
+        return errorcode_t::success;
+    }
+
+    return_t read24(size_t& pos, uint32& value) const;
+    return_t read48(size_t& pos, uint64& value) const;
+    return_t read(size_t& pos, size_t n, binary_t& value) const;
+    return_t read(size_t& pos, size_t n, byte_t* value, size_t size) const;
+
+    binary_stream& insert24(size_t pos, uint32 value);
+    binary_stream& insert48(size_t pos, uint64 value);
+    binary_stream& insert(size_t pos, const binary_t& value);
 
     template <typename T, typename std::enable_if<custom::is_integral<T>::value && false == std::is_enum<T>::value && false == std::is_same<T, bool>::value &&
                                                       (sizeof(T) <= sizeof(uint64)),
@@ -67,7 +91,7 @@ class HOTPLACE_BASE_API binary_stream {
     binary_stream& append(const std::string& value);
     binary_stream& append(const binary_t& value);
 
-    binary_stream& insert_n(size_t n, byte_t val, size_t pos = 0);
+    binary_stream& insert_n(size_t pos, size_t n, byte_t val);
     binary_stream& append_n(size_t n, byte_t val);
 
     void clear();

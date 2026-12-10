@@ -48,8 +48,81 @@ bool binary_stream::reserve(size_t boundary) {
     return ret;
 }
 
-binary_stream& binary_stream::insert24(uint32 value, size_t pos) {
-    if (pos < _bin.size()) {
+return_t binary_stream::read24(size_t& pos, uint32& value) const {
+    if (pos > _bin.size() || 3 > (_bin.size() - pos)) {
+        return errorcode_t::out_of_range;
+    }
+
+    uint24_t raw;
+    memcpy(raw.data, _bin.data() + pos, sizeof(raw.data));
+    if (!_bigendian) {
+        byte_t first = raw.data[0];
+        raw.data[0] = raw.data[2];
+        raw.data[2] = first;
+    }
+
+    value = static_cast<uint32>(raw);
+    pos += 3;
+    return errorcode_t::success;
+}
+
+return_t binary_stream::read48(size_t& pos, uint64& value) const {
+    if (pos > _bin.size() || 6 > (_bin.size() - pos)) {
+        return errorcode_t::out_of_range;
+    }
+
+    uint48_t raw;
+    memcpy(raw.data, _bin.data() + pos, sizeof(raw.data));
+    if (!_bigendian) {
+        for (size_t i = 0; i < 3; ++i) {
+            byte_t byte = raw.data[i];
+            raw.data[i] = raw.data[5 - i];
+            raw.data[5 - i] = byte;
+        }
+    }
+
+    value = static_cast<uint64>(raw);
+    pos += 6;
+    return errorcode_t::success;
+}
+
+return_t binary_stream::read(size_t& pos, size_t n, binary_t& value) const {
+    if (pos > _bin.size() || n > (_bin.size() - pos)) {
+        return errorcode_t::out_of_range;
+    }
+    if (&value == &_bin) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    binary_t result;
+    if (0 != n) {
+        result.assign(_bin.begin() + pos, _bin.begin() + pos + n);
+    }
+    value.swap(result);
+    pos += n;
+    return errorcode_t::success;
+}
+
+return_t binary_stream::read(size_t& pos, size_t n, byte_t* value, size_t size) const {
+    if (n > size) {
+        return errorcode_t::insufficient_buffer;
+    }
+    if (0 != n && nullptr == value) {
+        return errorcode_t::invalid_pointer;
+    }
+    if (pos > _bin.size() || n > (_bin.size() - pos)) {
+        return errorcode_t::out_of_range;
+    }
+
+    if (0 != n) {
+        memmove(value, _bin.data() + pos, n);
+    }
+    pos += n;
+    return errorcode_t::success;
+}
+
+binary_stream& binary_stream::insert24(size_t pos, uint32 value) {
+    if (pos <= _bin.size()) {
         reserve(pos + 3);
         binary_t temp;
         binary_append24(temp, value, _bigendian ? convert_endian<uint32> : nullptr);
@@ -58,8 +131,8 @@ binary_stream& binary_stream::insert24(uint32 value, size_t pos) {
     return *this;
 }
 
-binary_stream& binary_stream::insert48(uint64 value, size_t pos) {
-    if (pos < _bin.size()) {
+binary_stream& binary_stream::insert48(size_t pos, uint64 value) {
+    if (pos <= _bin.size()) {
         reserve(pos + 6);
         binary_t temp;
         binary_append48(temp, value, _bigendian ? convert_endian<uint64> : nullptr);
@@ -68,10 +141,15 @@ binary_stream& binary_stream::insert48(uint64 value, size_t pos) {
     return *this;
 }
 
-binary_stream& binary_stream::insert(const binary_t& value, size_t pos) {
-    if (pos < _bin.size()) {
+binary_stream& binary_stream::insert(size_t pos, const binary_t& value) {
+    if (pos <= _bin.size()) {
         reserve(pos + value.size());
-        _bin.insert(_bin.begin() + pos, value.begin(), value.end());
+        if (&value == &_bin) {
+            binary_t temp(value);
+            _bin.insert(_bin.begin() + pos, temp.begin(), temp.end());
+        } else {
+            _bin.insert(_bin.begin() + pos, value.begin(), value.end());
+        }
     }
     return *this;
 }
@@ -101,8 +179,8 @@ binary_stream& binary_stream::append(const binary_t& value) {
     return *this;
 }
 
-binary_stream& binary_stream::insert_n(size_t n, byte_t val, size_t pos) {
-    if (pos < _bin.size()) {
+binary_stream& binary_stream::insert_n(size_t pos, size_t n, byte_t val) {
+    if (pos <= _bin.size()) {
         reserve(pos + n);
         _bin.insert(_bin.begin() + pos, n, val);
     }

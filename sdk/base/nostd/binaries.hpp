@@ -182,6 +182,27 @@ class t_binaries {
     }
 
     /**
+     * @brief Erase an entry after overwriting its active bytes.
+     * @details Use for key material that must not remain in the released vector storage.
+     */
+    void erase_secure(T id) {
+        critical_section_guard guard(_lock);
+        auto iter = _map.find(id);
+        if (_map.end() != iter) {
+            auto& entry = iter->second;
+            volatile byte_t* data = entry.bin.data();
+            for (size_t i = 0; i < entry.bin.size(); ++i) {
+                data[i] = 0;
+            }
+            if (bin_keep_entry & entry.flags) {
+                entry.clear();
+            } else {
+                _map.erase(iter);
+            }
+        }
+    }
+
+    /**
      * @brief   move an entry from one id to another
      * @param   T from [in]
      * @param   T to [in]

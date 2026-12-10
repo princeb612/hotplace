@@ -4,11 +4,11 @@ The capture folders preserve selected protocol exchanges together with client/se
 
 ## Capture groups
 
-- [TLS 1.2](tls12/README.md) — cipher-suite variants, CBC protection arrangements, and renegotiation/no-renegotiation examples.
-- [TLS 1.3](tls13/README.md) — AEAD suites, key-exchange variants including ML-KEM combinations, and a handshake-failure case.
-- [DTLS 1.2](dtls12/README.md) — datagram handshake traces, named cipher suites, and MTU/network-client experiments.
-- [HTTP over TLS](http/README.md) — HTTP/1.1 and HTTP/2 traffic, including regular and trial server paths.
-- [Linux-specific capture](linux/README.md) — a historical Ubuntu 20 loopback experiment with OpenSSL and the project netclient.
+- [TLS 1.2](pcap/tls12/README.md) — cipher-suite variants, CBC protection arrangements, and renegotiation/no-renegotiation examples.
+- [TLS 1.3](pcap/tls13/README.md) — AEAD suites, key-exchange variants including ML-KEM combinations, and a handshake-failure case.
+- [DTLS 1.2](pcap/dtls12/README.md) — datagram handshake traces, named cipher suites, and MTU/network-client experiments.
+- [HTTP over TLS](pcap/http/README.md) — HTTP/1.1 and HTTP/2 traffic, including regular and trial server paths.
+- [Linux-specific capture](pcap/linux/README.md) — a historical Ubuntu 20 loopback experiment with OpenSSL and the project netclient.
 
 Each folder's README pairs a capture filename with the available client/server notes. The note files often contain verbose OpenSSL or hotplace diagnostics; use them to inspect the exact observed message order, record bytes, negotiated parameters, and errors rather than treating the filename as a complete description.
 

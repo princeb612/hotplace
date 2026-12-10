@@ -28,15 +28,21 @@ trial_tls_server_socket::trial_tls_server_socket(tls_version_t minspec, tls_vers
     : naive_tcp_server_socket(),
       _minspec(minspec),
       _maxspec(maxspec),
-      _tls13_ticket_store(std::make_shared<tls_resumption_ticket_store>()),
-      _tls12_ticket_store(std::make_shared<tls1_2_resumption_ticket_store>()) {}
+      _tls13_ticket_store(std::make_shared<tls13_resumption_ticket_store>()),
+      _tls12_ticket_store(std::make_shared<tls12_resumption_ticket_store>()),
+      _lightweight_session(false) {}
 
 trial_tls_server_socket::~trial_tls_server_socket() {}
+
+void trial_tls_server_socket::set_lightweight_session(bool enabled) { _lightweight_session = enabled; }
 
 return_t trial_tls_server_socket::tls_accept(socket_context_t** handle, socket_t cli_socket) {
     return_t ret = errorcode_t::success;
     __try2 {
         auto session = new tls_session(session_type_t::tls);
+        if (_lightweight_session) {
+            session->get_keyvalue().set(session_conf_lightweight_session, 1);
+        }
         session->set_tls13_resumption_ticket_store(_tls13_ticket_store);
         session->set_tls1_2_resumption_ticket_store(_tls12_ticket_store);
         auto context = new socket_context_t(cli_socket);
@@ -107,7 +113,10 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
 
         const bool tls_stream = (session_type_t::tls == session->get_type());
         const bool tls12_stream = tls_stream && session->get_tls_protection().is_kindof_tls1_2();
-        const bool tls13_stream = tls_stream && session->get_tls_protection().is_kindof_tls1_3();
+        // The initial ClientHello is parsed before the negotiated TLS version
+        // is committed to tls_protection. Keep the configured TLS 1.3 ceiling
+        // so fatal alerts from early TLS 1.3 parsing failures can still be sent.
+        const bool tls13_candidate = tls_stream && (tls1_3 == _maxspec);
         auto read_and_produce = [&]() -> return_t {
             return_t read_ret = errorcode_t::success;
             if (read_socket_recv & mode) {
@@ -131,6 +140,8 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
                 // iocp & epoll, handshake, alert. The status hook may compose
                 // and send the server's next handshake flight synchronously.
                 read_ret = session->get_secure_prosumer()->produce(session, from_client, (byte_t*)ptr_data, ptr_size);
+                const tls_version_t negotiated_version = session->get_tls_protection().get_tls_version();
+                const bool tls13_stream = tls_stream && (tls1_3 == negotiated_version || (tls13_candidate && (tls1_0 == negotiated_version)));
                 // A TLS 1.3 parser or protocol-state failure can queue a fatal alert
                 // with bad_format/handshake_failure as well as verification_failure.
                 // Flush every locally generated fatal alert before retiring the session.

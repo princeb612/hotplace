@@ -61,7 +61,7 @@ class HOTPLACE_NET_API trial_tls_client_socket : public secure_client_socket {
     return_t retire_transport();
 
     critical_section _send_lock;
-    std::shared_ptr<tls1_2_resumption_ticket_store> _tls12_ticket_store;
+    std::shared_ptr<tls12_resumption_ticket_store> _tls12_ticket_store;
 };
 
 }  // namespace net

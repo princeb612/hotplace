@@ -36,8 +36,9 @@ tls_session::tls_session()
       _dtls_record_arrange(nullptr),
       _quic_session(nullptr) {
     _shared.make_share(this);
-    _tls13_ticket_store = std::make_shared<tls_resumption_ticket_store>();
-    _tls12_ticket_store = std::make_shared<tls1_2_resumption_ticket_store>();
+    _tls13_external_psk_store = std::make_shared<tls_external_psk_store>();
+    _tls13_ticket_store = std::make_shared<tls13_resumption_ticket_store>();
+    _tls12_ticket_store = std::make_shared<tls12_resumption_ticket_store>();
     _tls_protection.set_session(this);
 }
 
@@ -51,8 +52,9 @@ tls_session::tls_session(session_type_t type)
       _dtls_record_arrange(nullptr),
       _quic_session(nullptr) {
     _shared.make_share(this);
-    _tls13_ticket_store = std::make_shared<tls_resumption_ticket_store>();
-    _tls12_ticket_store = std::make_shared<tls1_2_resumption_ticket_store>();
+    _tls13_external_psk_store = std::make_shared<tls_external_psk_store>();
+    _tls13_ticket_store = std::make_shared<tls13_resumption_ticket_store>();
+    _tls12_ticket_store = std::make_shared<tls12_resumption_ticket_store>();
     set_type(type);
 }
 
@@ -148,46 +150,8 @@ void tls_session::set_type(session_type_t type) {
 
 session_type_t tls_session::get_type() const { return _type; }
 
-void tls_resumption_ticket_store::store(const tls_resumption_ticket& ticket) {
-    critical_section_guard guard(_lock);
-    for (auto& active : _tickets) {
-        if (active.identity == ticket.identity) {
-            active = ticket;
-            return;
-        }
-    }
-    _tickets.emplace_back(ticket);
-}
-
-std::vector<tls_resumption_ticket> tls_resumption_ticket_store::get() {
-    critical_section_guard guard(_lock);
-    return _tickets;
-}
-
-bool tls_resumption_ticket_store::find(const binary_t& identity, tls_resumption_ticket& ticket) {
-    critical_section_guard guard(_lock);
-    for (const auto& entry : _tickets) {
-        if (entry.identity == identity) {
-            ticket = entry;
-            return true;
-        }
-    }
-    return false;
-}
-
-void tls_resumption_ticket_store::remove(const binary_t& identity) {
-    critical_section_guard guard(_lock);
-    for (auto it = _tickets.begin(); it != _tickets.end();) {
-        if (it->identity == identity) {
-            it = _tickets.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
-
-void tls_session::store_resumption_ticket(const tls_resumption_ticket& ticket) {
-    std::shared_ptr<tls_resumption_ticket_store> store;
+void tls_session::store_resumption_ticket(const tls13_resumption_ticket& ticket) {
+    std::shared_ptr<tls13_resumption_ticket_store> store;
     {
         critical_section_guard guard(_lock);
         store = _tls13_ticket_store;
@@ -197,17 +161,17 @@ void tls_session::store_resumption_ticket(const tls_resumption_ticket& ticket) {
     }
 }
 
-std::vector<tls_resumption_ticket> tls_session::get_resumption_tickets() const {
-    std::shared_ptr<tls_resumption_ticket_store> store;
+std::vector<tls13_resumption_ticket> tls_session::get_resumption_tickets() const {
+    std::shared_ptr<tls13_resumption_ticket_store> store;
     {
         critical_section_guard guard(_lock);
         store = _tls13_ticket_store;
     }
-    return store ? store->get() : std::vector<tls_resumption_ticket>();
+    return store ? store->get() : std::vector<tls13_resumption_ticket>();
 }
 
-bool tls_session::find_resumption_ticket(const binary_t& identity, tls_resumption_ticket& ticket) {
-    std::shared_ptr<tls_resumption_ticket_store> store;
+bool tls_session::find_resumption_ticket(const binary_t& identity, tls13_resumption_ticket& ticket) {
+    std::shared_ptr<tls13_resumption_ticket_store> store;
     {
         critical_section_guard guard(_lock);
         store = _tls13_ticket_store;
@@ -216,7 +180,7 @@ bool tls_session::find_resumption_ticket(const binary_t& identity, tls_resumptio
 }
 
 void tls_session::remove_resumption_ticket(const binary_t& identity) {
-    std::shared_ptr<tls_resumption_ticket_store> store;
+    std::shared_ptr<tls13_resumption_ticket_store> store;
     {
         critical_section_guard guard(_lock);
         store = _tls13_ticket_store;
@@ -226,7 +190,48 @@ void tls_session::remove_resumption_ticket(const binary_t& identity) {
     }
 }
 
-void tls_session::stage_tls13_resumption_ticket(const tls_resumption_ticket& ticket) {
+return_t tls_session::store_external_psk(const tls_external_psk& psk) {
+    std::shared_ptr<tls_external_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_external_psk_store;
+    }
+    if (nullptr == store) {
+        return errorcode_t::invalid_parameter;
+    }
+    return store->store(psk);
+}
+
+std::vector<tls_external_psk> tls_session::get_external_psks() const {
+    std::shared_ptr<tls_external_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_external_psk_store;
+    }
+    return store ? store->get() : std::vector<tls_external_psk>();
+}
+
+bool tls_session::find_external_psk(const binary_t& identity, tls_external_psk& psk) {
+    std::shared_ptr<tls_external_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_external_psk_store;
+    }
+    return store ? store->find(identity, psk) : false;
+}
+
+void tls_session::remove_external_psk(const binary_t& identity) {
+    std::shared_ptr<tls_external_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _tls13_external_psk_store;
+    }
+    if (store) {
+        store->remove(identity);
+    }
+}
+
+void tls_session::stage_tls13_resumption_ticket(const tls13_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
     for (auto& pending : _pending_tls13_resumption_tickets) {
         if (pending.identity == ticket.identity) {
@@ -237,7 +242,7 @@ void tls_session::stage_tls13_resumption_ticket(const tls_resumption_ticket& tic
     _pending_tls13_resumption_tickets.emplace_back(ticket);
 }
 
-std::vector<tls_resumption_ticket> tls_session::get_pending_tls13_resumption_tickets() const {
+std::vector<tls13_resumption_ticket> tls_session::get_pending_tls13_resumption_tickets() const {
     critical_section_guard guard(_lock);
     return _pending_tls13_resumption_tickets;
 }
@@ -247,83 +252,54 @@ void tls_session::discard_all_pending_tls13_resumption_tickets() {
     _pending_tls13_resumption_tickets.clear();
 }
 
-void tls1_2_resumption_ticket_store::store(const tls1_2_resumption_ticket& ticket) {
-    critical_section_guard guard(_lock);
-    for (auto& active : _tickets) {
-        if (active.identity == ticket.identity) {
-            active = ticket;
-            return;
-        }
-    }
-    _tickets.emplace_back(ticket);
-}
-
-std::vector<tls1_2_resumption_ticket> tls1_2_resumption_ticket_store::get() {
-    critical_section_guard guard(_lock);
-    return _tickets;
-}
-
-bool tls1_2_resumption_ticket_store::find(const binary_t& identity, tls1_2_resumption_ticket& ticket) {
-    critical_section_guard guard(_lock);
-    for (const auto& entry : _tickets) {
-        if (entry.identity == identity) {
-            ticket = entry;
-            return true;
-        }
-    }
-    return false;
-}
-
-void tls1_2_resumption_ticket_store::remove(const binary_t& identity) {
-    critical_section_guard guard(_lock);
-    for (auto it = _tickets.begin(); it != _tickets.end();) {
-        if (it->identity == identity) {
-            it = _tickets.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
-
-void tls_session::set_tls13_resumption_ticket_store(const std::shared_ptr<tls_resumption_ticket_store>& store) {
-    std::shared_ptr<tls_resumption_ticket_store> selected = store;
+void tls_session::set_tls13_resumption_ticket_store(const std::shared_ptr<tls13_resumption_ticket_store>& store) {
+    std::shared_ptr<tls13_resumption_ticket_store> selected = store;
     if (nullptr == selected) {
-        selected = std::make_shared<tls_resumption_ticket_store>();
+        selected = std::make_shared<tls13_resumption_ticket_store>();
     }
     critical_section_guard guard(_lock);
     _tls13_ticket_store = selected;
 }
 
-void tls_session::set_tls1_2_resumption_ticket_store(const std::shared_ptr<tls1_2_resumption_ticket_store>& store) {
-    std::shared_ptr<tls1_2_resumption_ticket_store> selected = store;
+void tls_session::set_tls13_external_psk_store(const std::shared_ptr<tls_external_psk_store>& store) {
+    std::shared_ptr<tls_external_psk_store> selected = store;
     if (nullptr == selected) {
-        selected = std::make_shared<tls1_2_resumption_ticket_store>();
+        selected = std::make_shared<tls_external_psk_store>();
+    }
+    critical_section_guard guard(_lock);
+    _tls13_external_psk_store = selected;
+}
+
+void tls_session::set_tls1_2_resumption_ticket_store(const std::shared_ptr<tls12_resumption_ticket_store>& store) {
+    std::shared_ptr<tls12_resumption_ticket_store> selected = store;
+    if (nullptr == selected) {
+        selected = std::make_shared<tls12_resumption_ticket_store>();
     }
     critical_section_guard guard(_lock);
     _tls12_ticket_store = selected;
 }
 
-void tls_session::stage_tls1_2_resumption_ticket(const tls1_2_resumption_ticket& ticket) {
+void tls_session::stage_tls1_2_resumption_ticket(const tls12_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
-    for (auto& pending : _pending_tls1_2_resumption_tickets) {
+    for (auto& pending : _pending_tls12_resumption_tickets) {
         if (pending.identity == ticket.identity) {
             pending = ticket;
             return;
         }
     }
-    _pending_tls1_2_resumption_tickets.emplace_back(ticket);
+    _pending_tls12_resumption_tickets.emplace_back(ticket);
 }
 
 bool tls_session::confirm_tls1_2_resumption_ticket(const binary_t& identity) {
-    tls1_2_resumption_ticket confirmed;
-    std::shared_ptr<tls1_2_resumption_ticket_store> store;
+    tls12_resumption_ticket confirmed;
+    std::shared_ptr<tls12_resumption_ticket_store> store;
     bool found = false;
     {
         critical_section_guard guard(_lock);
-        for (auto it = _pending_tls1_2_resumption_tickets.begin(); it != _pending_tls1_2_resumption_tickets.end(); ++it) {
+        for (auto it = _pending_tls12_resumption_tickets.begin(); it != _pending_tls12_resumption_tickets.end(); ++it) {
             if (it->identity == identity) {
                 confirmed = *it;
-                _pending_tls1_2_resumption_tickets.erase(it);
+                _pending_tls12_resumption_tickets.erase(it);
                 store = _tls12_ticket_store;
                 found = true;
                 break;
@@ -339,9 +315,9 @@ bool tls_session::confirm_tls1_2_resumption_ticket(const binary_t& identity) {
 
 void tls_session::discard_tls12_pending_resumption_ticket(const binary_t& identity) {
     critical_section_guard guard(_lock);
-    for (auto it = _pending_tls1_2_resumption_tickets.begin(); it != _pending_tls1_2_resumption_tickets.end();) {
+    for (auto it = _pending_tls12_resumption_tickets.begin(); it != _pending_tls12_resumption_tickets.end();) {
         if (it->identity == identity) {
-            it = _pending_tls1_2_resumption_tickets.erase(it);
+            it = _pending_tls12_resumption_tickets.erase(it);
         } else {
             ++it;
         }
@@ -350,25 +326,25 @@ void tls_session::discard_tls12_pending_resumption_ticket(const binary_t& identi
 
 void tls_session::discard_all_pending_tls1_2_resumption_tickets() {
     critical_section_guard guard(_lock);
-    _pending_tls1_2_resumption_tickets.clear();
+    _pending_tls12_resumption_tickets.clear();
 }
 
-std::vector<tls1_2_resumption_ticket> tls_session::get_tls1_2_resumption_tickets() {
-    std::shared_ptr<tls1_2_resumption_ticket_store> store;
+std::vector<tls12_resumption_ticket> tls_session::get_tls1_2_resumption_tickets() {
+    std::shared_ptr<tls12_resumption_ticket_store> store;
     {
         critical_section_guard guard(_lock);
         store = _tls12_ticket_store;
     }
-    return store ? store->get() : std::vector<tls1_2_resumption_ticket>();
+    return store ? store->get() : std::vector<tls12_resumption_ticket>();
 }
 
-std::vector<tls1_2_resumption_ticket> tls_session::get_pending_tls1_2_resumption_tickets() {
+std::vector<tls12_resumption_ticket> tls_session::get_pending_tls1_2_resumption_tickets() {
     critical_section_guard guard(_lock);
-    return _pending_tls1_2_resumption_tickets;
+    return _pending_tls12_resumption_tickets;
 }
 
-bool tls_session::find_tls1_2_resumption_ticket(const binary_t& identity, tls1_2_resumption_ticket& ticket) {
-    std::shared_ptr<tls1_2_resumption_ticket_store> store;
+bool tls_session::find_tls1_2_resumption_ticket(const binary_t& identity, tls12_resumption_ticket& ticket) {
+    std::shared_ptr<tls12_resumption_ticket_store> store;
     {
         critical_section_guard guard(_lock);
         store = _tls12_ticket_store;
@@ -377,7 +353,7 @@ bool tls_session::find_tls1_2_resumption_ticket(const binary_t& identity, tls1_2
 }
 
 void tls_session::remove_tls1_2_resumption_ticket(const binary_t& identity) {
-    std::shared_ptr<tls1_2_resumption_ticket_store> store;
+    std::shared_ptr<tls12_resumption_ticket_store> store;
     {
         critical_section_guard guard(_lock);
         store = _tls12_ticket_store;
@@ -387,29 +363,49 @@ void tls_session::remove_tls1_2_resumption_ticket(const binary_t& identity) {
     }
 }
 
-void tls_session::set_offered_resumption_tickets(const std::vector<tls_resumption_ticket>& tickets) {
+void tls_session::set_offered_resumption_tickets(const std::vector<tls13_resumption_ticket>& tickets) {
     critical_section_guard guard(_lock);
     _offered_resumption_tickets = tickets;
 }
 
-std::vector<tls_resumption_ticket> tls_session::get_offered_resumption_tickets() {
+std::vector<tls13_resumption_ticket> tls_session::get_offered_resumption_tickets() {
     critical_section_guard guard(_lock);
     return _offered_resumption_tickets;
 }
 
-void tls_session::set_early_data_ticket(const tls_resumption_ticket& ticket) {
+void tls_session::set_offered_external_psks(const std::vector<tls_external_psk>& psks) {
+    critical_section_guard guard(_lock);
+    _offered_external_psks = psks;
+}
+
+std::vector<tls_external_psk> tls_session::get_offered_external_psks() {
+    critical_section_guard guard(_lock);
+    return _offered_external_psks;
+}
+
+void tls_session::set_offered_psks(const std::vector<tls13_offered_psk>& psks) {
+    critical_section_guard guard(_lock);
+    _offered_psks = psks;
+}
+
+std::vector<tls13_offered_psk> tls_session::get_offered_psks() {
+    critical_section_guard guard(_lock);
+    return _offered_psks;
+}
+
+void tls_session::set_early_data_ticket(const tls13_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
     _early_data_ticket = ticket;
 }
 
-tls_resumption_ticket tls_session::get_early_data_ticket() {
+tls13_resumption_ticket tls_session::get_early_data_ticket() {
     critical_section_guard guard(_lock);
     return _early_data_ticket;
 }
 
 void tls_session::clear_early_data_ticket() {
     critical_section_guard guard(_lock);
-    _early_data_ticket = tls_resumption_ticket();
+    _early_data_ticket = tls13_resumption_ticket();
 }
 
 void tls_session::set_early_data_discard_limit(uint64 limit) {
@@ -466,21 +462,32 @@ return_t tls_session::generate_ticket_nonce(binary_t& nonce) {
     return errorcode_t::success;
 }
 
-return_t tls_session::update_session_status(session_status_t status) {
+return_t tls_session::update_session_status(session_status_t status) { return update_session_statuses(static_cast<uint32>(status)); }
+
+return_t tls_session::update_session_statuses(uint32 statuses) {
     return_t ret = errorcode_t::success;
-    _status.fetch_or(status, std::memory_order_release);
+    _status.fetch_or(statuses, std::memory_order_release);
     _sem.signal();
     if (_change_status_hook) {
-        ret = _change_status_hook(this, status);
+        ret = _change_status_hook(this, statuses);
+    }
+
+    // Compact only after the status hook has completed the final handshake work.
+    // Full sessions retain the complete calculation history (the default).
+    const uint32 required_finished_status = session_status_server_finished | session_status_client_finished;
+    const uint32 status_after_hook = _status.load(std::memory_order_acquire);
+    if ((errorcode_t::success == ret) && (0 != _kv.get(session_conf_lightweight_session)) && (0 != (statuses & required_finished_status)) &&
+        (required_finished_status == (status_after_hook & required_finished_status))) {
+        _tls_protection.compact_secrets();
     }
 #if defined DEBUG
     if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
         trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
             tls_advisor* tlsadvisor = tls_advisor::get_instance();
             const uint32 current_status = _status.load(std::memory_order_acquire);
-            dbs.println(ANSI_ESCAPE "1;34msession status %08x (update %08x)" ANSI_ESCAPE "0m", current_status, status);
-            dbs.println("> update status 0x%08x", status);
-            tlsadvisor->enum_session_status_string(status, [&](const char* desc) -> void { dbs.println("  %s", desc); });
+            dbs.println(ANSI_ESCAPE "1;34msession status %08x (update %08x)" ANSI_ESCAPE "0m", current_status, statuses);
+            dbs.println("> update status 0x%08x", statuses);
+            tlsadvisor->enum_session_status_string(statuses, [&](const char* desc) -> void { dbs.println("  %s", desc); });
             dbs.println("> session status 0x%08x", current_status);
             tlsadvisor->enum_session_status_string(current_status, [&](const char* desc) -> void { dbs.println("  %s", desc); });
         });
@@ -523,6 +530,8 @@ void tls_session::reset_session_status() {
     _status.store(0, std::memory_order_release);
     _sem.signal();
     discard_pending_handshake_state();
+    set_offered_external_psks(std::vector<tls_external_psk>());
+    set_offered_psks(std::vector<tls13_offered_psk>());
     reset_certificate_request_contexts();
     // A fatal handshake reset must not expose the previous ClientHello's
     // extension offer to a subsequent handshake on this session object.
@@ -651,6 +660,7 @@ void tls_session::reset_recordno(tls_direction_t dir, protection_space_t space) 
 }
 
 void tls_session::set_recordno(tls_direction_t dir, uint64 recno, protection_space_t space) { get_session_info(dir).set_recordno(recno, space); }
+
 bool tls_session::register_certificate_request_context(const binary_t& context, bool pending) {
     critical_section_guard guard(_certificate_request_context_lock);
     for (const auto& registered : _certificate_request_contexts) {
@@ -840,142 +850,6 @@ void tls_session::reset_certificate_request_contexts() {
 void tls_session::addref() { _shared.addref(); }
 
 void tls_session::release() { _shared.delref(); }
-
-tls_session::session_info::session_info() : _hstype(tls_handshake_type_t::client_hello), _protection(false), _active_cipher_suite(0) {}
-
-void tls_session::session_info::set_status(tls_handshake_type_t type) { _hstype.store(type, std::memory_order_release); }
-
-tls_handshake_type_t tls_session::session_info::get_status() const { return _hstype.load(std::memory_order_acquire); }
-
-void tls_session::session_info::begin_protection() { _protection = true; }
-
-bool tls_session::session_info::apply_protection() const { return _protection; }
-
-void tls_session::session_info::reset_protection() { _protection = false; }
-
-void tls_session::session_info::set_active_cipher_suite(uint16 ciphersuite) { _active_cipher_suite = ciphersuite; }
-
-uint16 tls_session::session_info::get_active_cipher_suite() const { return _active_cipher_suite; }
-
-uint64 tls_session::session_info::get_recordno(protection_space_t space) const {
-    auto iter = _recordno_spaces.find(space);
-    return (_recordno_spaces.end() != iter) ? iter->second : 0;
-}
-
-void tls_session::session_info::inc_recordno(protection_space_t space) { ++_recordno_spaces[space]; }
-
-void tls_session::session_info::reset_recordno(protection_space_t space) {
-    _recordno_spaces[space] = 0;
-    if (protection_space_t::tls == space) {
-        _kv.set(session_tls13_key_usage_bytes, 0);
-    }
-}
-
-void tls_session::session_info::set_recordno(uint64 recordno, protection_space_t space) { _recordno_spaces[space] = recordno; }
-
-void tls_session::session_info::push_alert(tls_alertlevel_t level, tls_alertdesc_t desc) {
-    critical_section_guard guard(_info_lock);
-    _alerts.push_back(alert(level, desc));
-#if defined DEBUG
-    tls_advisor* tlsadvisor = tls_advisor::get_instance();
-    if (istraceable(trace_category_t::trace_category_net)) {
-        trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
-            dbs.println(ANSI_ESCAPE "1;31malert level:%s desc:%s" ANSI_ESCAPE "0m", tlsadvisor->nameof_tls_alert_level(level).c_str(),
-                        tlsadvisor->nameof_tls_alert_desc(desc).c_str());
-        });
-    }
-#endif
-}
-
-void tls_session::session_info::get_alert(std::function<void(tls_alertlevel_t, tls_alertdesc_t)> func, uint8 flags) {
-    critical_section_guard guard(_info_lock);
-    for (auto iter = _alerts.begin(); iter != _alerts.end(); iter++) {
-        const auto& item = *iter;
-        func(item.level, item.desc);
-    }
-    if (0 == (session_alert_peek & flags)) {
-        _alerts.clear();
-    }
-}
-
-bool tls_session::session_info::has_alert(tls_alertlevel_t level) {
-    bool ret = false;
-    critical_section_guard guard(_info_lock);
-    for (auto iter = _alerts.begin(); iter != _alerts.end(); iter++) {
-        const auto& item = *iter;
-        if (item.level == level) {
-            ret = true;
-            break;
-        }
-    }
-    return ret;
-}
-
-t_key_value<uint8, uint64>& tls_session::session_info::get_keyvalue() { return _kv; }
-
-binary_t tls_session::session_info::get_handshake_fragment() {
-    critical_section_guard guard(_info_lock);
-    return _handshake_fragment;
-}
-
-void tls_session::session_info::set_handshake_fragment(const binary_t& fragment) {
-    critical_section_guard guard(_info_lock);
-    _handshake_fragment = fragment;
-}
-
-void tls_session::session_info::clear_handshake_fragment() {
-    critical_section_guard guard(_info_lock);
-    _handshake_fragment.clear();
-}
-
-void tls_session::session_info::request_key_update_response() {
-    critical_section_guard guard(_info_lock);
-    _key_update_response_state |= 0x01;
-}
-
-bool tls_session::session_info::has_pending_key_update_response() {
-    critical_section_guard guard(_info_lock);
-    return (0 != _key_update_response_state);
-}
-
-bool tls_session::session_info::take_pending_key_update_response() {
-    critical_section_guard guard(_info_lock);
-    if (0 == (_key_update_response_state & 0x01)) {
-        return false;
-    }
-    _key_update_response_state = static_cast<uint8>((_key_update_response_state & ~0x01) | 0x02);
-    return true;
-}
-
-void tls_session::session_info::complete_key_update_response() {
-    critical_section_guard guard(_info_lock);
-    _key_update_response_state = static_cast<uint8>(_key_update_response_state & ~0x02);
-}
-
-void tls_session::session_info::restore_key_update_response() {
-    critical_section_guard guard(_info_lock);
-    _key_update_response_state = static_cast<uint8>((_key_update_response_state | 0x01) & ~0x02);
-}
-
-void tls_session::session_info::clear_key_update_response() {
-    critical_section_guard guard(_info_lock);
-    _key_update_response_state = 0;
-}
-
-void tls_session::session_info::mark_key_update_request_outstanding() {
-    critical_section_guard guard(_info_lock);
-    _key_update_request_outstanding = true;
-}
-
-bool tls_session::session_info::has_outstanding_key_update_request() {
-    critical_section_guard guard(_info_lock);
-    return _key_update_request_outstanding;
-}
-
-void tls_session::session_info::clear_key_update_request() {
-    critical_section_guard guard(_info_lock);
-    _key_update_request_outstanding = false;
-}
 
 void tls_session::schedule(tls_handshake* handshake) {
     if (handshake) {

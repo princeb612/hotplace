@@ -10,6 +10,283 @@
 
 #include <hotplace/test/testcase/base/sample.hpp>
 
+void test_stream_binary_stream() {
+    _test_case.begin("stream");
+    return_t ret = errorcode_t::success;
+
+    // Big-endian length-prefixed integer fields.
+    binary_stream stream;
+    stream.set_endian(true).append(static_cast<uint32>(0x12345678)).insert(0, static_cast<uint16>(4));
+    const binary_t expect_wire = {0x00, 0x04, 0x12, 0x34, 0x56, 0x78};
+    _test_case.assert(stream.get() == expect_wire, __FUNCTION__, "big-endian wire layout");
+
+    size_t pos = 0;
+    uint16 len = 0;
+    uint32 data = 0;
+    ret = stream.read(pos, len);
+    _test_case.test(ret, __FUNCTION__, "read uint16 length");
+    ret = stream.read(pos, data);
+    _test_case.test(ret, __FUNCTION__, "read uint32 data");
+    _test_case.assert(4 == len, __FUNCTION__, "length == 4");
+    _test_case.assert(0x12345678 == data, __FUNCTION__, "data == 0x12345678");
+    _test_case.assert(stream.size() == pos, __FUNCTION__, "cursor reaches exact end");
+
+    // Signed integer bit patterns and native-endian conversion.
+    binary_stream native;
+    native.set_endian(false).append(static_cast<int16>(-2)).append(static_cast<uint32>(0x12345678));
+    pos = 0;
+    int16 signed_value = 0;
+    uint32 unsigned_value = 0;
+    ret = native.read(pos, signed_value);
+    _test_case.test(ret, __FUNCTION__, "read native-endian int16");
+    ret = native.read(pos, unsigned_value);
+    _test_case.test(ret, __FUNCTION__, "read native-endian uint32");
+    _test_case.assert(-2 == signed_value, __FUNCTION__, "signed value round-trip");
+    _test_case.assert(0x12345678 == unsigned_value, __FUNCTION__, "native-endian uint32 round-trip");
+
+    binary_stream integer_widths;
+    integer_widths.set_endian(true)
+        .append(static_cast<int8>(-8))
+        .append(static_cast<int32>(-32))
+        .append(static_cast<int64>(-64))
+        .append(static_cast<uint8>(8))
+        .append(static_cast<uint64>(64));
+    pos = 0;
+    int8 signed8 = 0;
+    int32 signed32 = 0;
+    int64 signed64 = 0;
+    uint8 unsigned8 = 0;
+    uint64 unsigned64 = 0;
+    ret = integer_widths.read(pos, signed8);
+    _test_case.test(ret, __FUNCTION__, "read int8");
+    ret = integer_widths.read(pos, signed32);
+    _test_case.test(ret, __FUNCTION__, "read int32");
+    ret = integer_widths.read(pos, signed64);
+    _test_case.test(ret, __FUNCTION__, "read int64");
+    ret = integer_widths.read(pos, unsigned8);
+    _test_case.test(ret, __FUNCTION__, "read uint8");
+    ret = integer_widths.read(pos, unsigned64);
+    _test_case.test(ret, __FUNCTION__, "read uint64");
+    _test_case.assert(-8 == signed8 && -32 == signed32 && -64 == signed64, __FUNCTION__, "signed integer widths");
+    _test_case.assert(8 == unsigned8 && 64 == unsigned64, __FUNCTION__, "unsigned integer widths");
+
+    // Read 24-bit and 48-bit integers using the configured byte order.
+    binary_stream wide_reads;
+    wide_reads.set_endian(true)
+        .append(static_cast<uint8>(0xaa))
+        .append(static_cast<uint8>(0x12))
+        .append(static_cast<uint8>(0x34))
+        .append(static_cast<uint8>(0x56))
+        .append(static_cast<uint8>(0xbb))
+        .append(static_cast<uint8>(0x01))
+        .append(static_cast<uint8>(0x23))
+        .append(static_cast<uint8>(0x45))
+        .append(static_cast<uint8>(0x67))
+        .append(static_cast<uint8>(0x89))
+        .append(static_cast<uint8>(0xab));
+    pos = 1;
+    uint32 value24 = 0;
+    uint64 value48 = 0;
+    ret = wide_reads.read24(pos, value24);
+    _test_case.test(ret, __FUNCTION__, "read big-endian uint24");
+    ++pos;  // Skip the separator byte between the 24-bit and 48-bit fields.
+    ret = wide_reads.read48(pos, value48);
+    _test_case.test(ret, __FUNCTION__, "read big-endian uint48");
+    _test_case.assert(0x123456 == value24, __FUNCTION__, "uint24 value");
+    _test_case.assert(0x0123456789abULL == value48, __FUNCTION__, "uint48 value");
+    _test_case.assert(11 == pos, __FUNCTION__, "24/48-bit reads advance cursor by exact widths");
+
+    binary_stream little_wide_reads;
+    little_wide_reads.set_endian(false)
+        .append(static_cast<uint8>(0x56))
+        .append(static_cast<uint8>(0x34))
+        .append(static_cast<uint8>(0x12))
+        .append(static_cast<uint8>(0xab))
+        .append(static_cast<uint8>(0x89))
+        .append(static_cast<uint8>(0x67))
+        .append(static_cast<uint8>(0x45))
+        .append(static_cast<uint8>(0x23))
+        .append(static_cast<uint8>(0x01));
+    pos = 0;
+    ret = little_wide_reads.read24(pos, value24);
+    _test_case.test(ret, __FUNCTION__, "read little-endian uint24");
+    ret = little_wide_reads.read48(pos, value48);
+    _test_case.test(ret, __FUNCTION__, "read little-endian uint48");
+    _test_case.assert(0x123456 == value24, __FUNCTION__, "little-endian uint24 value");
+    _test_case.assert(0x0123456789abULL == value48, __FUNCTION__, "little-endian uint48 value");
+    _test_case.assert(little_wide_reads.size() == pos, __FUNCTION__, "little-endian reads reach exact end");
+
+    // Truncated wide integers and invalid cursors preserve both cursor and output.
+    binary_stream short_wide;
+    short_wide.append(static_cast<uint8>(0x12))
+        .append(static_cast<uint8>(0x34))
+        .append(static_cast<uint8>(0x56))
+        .append(static_cast<uint8>(0x78))
+        .append(static_cast<uint8>(0x9a));
+    pos = 0;
+    value24 = 0xaabbcc;
+    ret = short_wide.read24(pos, value24);
+    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "24-bit read accepts exact available width");
+    _test_case.assert(0x123456 == value24 && 3 == pos, __FUNCTION__, "successful 24-bit read updates output and cursor");
+    value48 = 0x112233445566ULL;
+    ret = short_wide.read48(pos, value48);
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "truncated 48-bit read is rejected");
+    _test_case.assert(3 == pos, __FUNCTION__, "failed 48-bit read preserves cursor");
+    _test_case.assert(0x112233445566ULL == value48, __FUNCTION__, "failed 48-bit read preserves output");
+
+    pos = 3;
+    value24 = 0xaabbcc;
+    ret = short_wide.read24(pos, value24);
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "truncated 24-bit read is rejected");
+    _test_case.assert(3 == pos && 0xaabbcc == value24, __FUNCTION__, "failed 24-bit read preserves cursor and output");
+
+    pos = static_cast<size_t>(-1);
+    ret = short_wide.read48(pos, value48);
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "maximum cursor is rejected for 48-bit read");
+    _test_case.assert(static_cast<size_t>(-1) == pos, __FUNCTION__, "invalid 48-bit cursor is preserved");
+
+    // Read byte sequences into an owned binary_t and a caller buffer.
+    binary_t bytes;
+    bytes.push_back(0xff);
+    pos = 0;
+    ret = stream.read(pos, 2, bytes);
+    _test_case.test(ret, __FUNCTION__, "read binary_t");
+    _test_case.assert((binary_t{0x00, 0x04} == bytes), __FUNCTION__, "binary_t output is replaced");
+    byte_t copied[4] = {};
+    ret = stream.read(pos, 4, copied, sizeof(copied));
+    _test_case.test(ret, __FUNCTION__, "read byte buffer");
+    _test_case.assert((0x12 == copied[0]) && (0x34 == copied[1]) && (0x56 == copied[2]) && (0x78 == copied[3]), __FUNCTION__, "byte buffer contents");
+
+    // Zero-length reads are valid at the end of the input.
+    binary_t empty;
+    pos = stream.size();
+    ret = stream.read(pos, 0, empty);
+    _test_case.test(ret, __FUNCTION__, "zero-length read at end");
+    _test_case.assert(stream.size() == pos, __FUNCTION__, "zero-length read does not advance");
+    ret = stream.read(pos, 0, nullptr, 0);
+    _test_case.test(ret, __FUNCTION__, "zero-length read accepts null destination");
+
+    // Failed reads leave the cursor and output value unchanged.
+    binary_stream short_stream;
+    short_stream.append(static_cast<uint8>(0x12));
+    pos = 0;
+    uint16 unchanged = 0xabcd;
+    ret = short_stream.read(pos, unchanged);
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "truncated integer is rejected");
+    _test_case.assert(error_category_t::error_category_severe == ret.category(), __FUNCTION__, "truncated integer is severe");
+    _test_case.assert(0 == pos, __FUNCTION__, "failed integer read preserves cursor");
+    _test_case.assert(0xabcd == unchanged, __FUNCTION__, "failed integer read preserves output");
+
+    pos = 2;
+    uint8 byte = 0x7f;
+    ret = short_stream.read(pos, byte);
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "cursor beyond end is rejected");
+    _test_case.assert(2 == pos, __FUNCTION__, "out-of-range cursor is preserved");
+    _test_case.assert(0x7f == byte, __FUNCTION__, "out-of-range output is preserved");
+
+    pos = static_cast<size_t>(-1);
+    ret = short_stream.read(pos, byte);
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "maximum cursor is rejected without overflow");
+    _test_case.assert(static_cast<size_t>(-1) == pos, __FUNCTION__, "maximum cursor is preserved");
+    _test_case.assert(0x7f == byte, __FUNCTION__, "maximum cursor preserves output");
+
+    pos = 0;
+    const byte_t copied_before[4] = {copied[0], copied[1], copied[2], copied[3]};
+    ret = short_stream.read(pos, 2, copied, sizeof(copied));
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "byte read past end is rejected");
+    _test_case.assert(0 == pos, __FUNCTION__, "failed byte read preserves cursor");
+    _test_case.assert((copied[0] == copied_before[0]) && (copied[1] == copied_before[1]) && (copied[2] == copied_before[2]) && (copied[3] == copied_before[3]),
+                      __FUNCTION__, "failed byte read preserves output");
+
+    bytes.assign(1, 0xee);
+    ret = short_stream.read(pos, 2, bytes);
+    _test_case.assert(errorcode_t::out_of_range == ret, __FUNCTION__, "binary_t read past end is rejected");
+    _test_case.assert(0 == pos, __FUNCTION__, "failed binary_t read preserves cursor");
+    _test_case.assert((binary_t{0xee} == bytes), __FUNCTION__, "failed binary_t read preserves output");
+
+    ret = short_stream.read(pos, 2, copied, 1);
+    _test_case.assert(errorcode_t::insufficient_buffer == ret, __FUNCTION__, "small destination is rejected");
+    _test_case.assert(0 == pos, __FUNCTION__, "small destination preserves cursor");
+
+    ret = short_stream.read(pos, 1, nullptr, 1);
+    _test_case.assert(errorcode_t::invalid_pointer == ret, __FUNCTION__, "null destination is rejected");
+    _test_case.assert(0 == pos, __FUNCTION__, "null destination preserves cursor");
+}
+
+void test_stream_binary_stream_insert() {
+    _test_case.begin("stream");
+
+    // Integer insertion at the beginning, middle, and exact end.
+    binary_stream integers;
+    integers.set_endian(true).append(static_cast<uint16>(0x1122)).append(static_cast<uint16>(0x5566));
+    integers.insert(2, static_cast<uint16>(0x3344));
+    integers.insert(0, static_cast<uint16>(0x7788));
+    integers.insert(integers.size(), static_cast<uint16>(0x99aa));
+    const binary_t expect_integers = {0x77, 0x88, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x99, 0xaa};
+    _test_case.assert(expect_integers == integers.get(), __FUNCTION__, "integer insert at beginning, middle, and end");
+
+    // Insertion into an empty stream at offset zero.
+    binary_stream empty;
+    empty.set_endian(true).insert(0, static_cast<uint32>(0x01020304));
+    _test_case.assert((binary_t{0x01, 0x02, 0x03, 0x04} == empty.get()), __FUNCTION__, "integer insert into empty stream");
+
+    // 24-bit and 48-bit integer insertion use the configured byte order.
+    binary_stream wide;
+    wide.set_endian(true).append(static_cast<uint8>(0xaa)).append(static_cast<uint8>(0xbb));
+    wide.insert24(1, 0x123456);
+    wide.insert48(wide.size(), 0x0123456789ab);
+    const binary_t expect_wide = {0xaa, 0x12, 0x34, 0x56, 0xbb, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab};
+    _test_case.assert(expect_wide == wide.get(), __FUNCTION__, "24-bit middle and 48-bit end insertion");
+
+    binary_stream wide_empty;
+    wide_empty.set_endian(true).insert24(0, 0xabcdef).insert48(3, 0x0123456789ab);
+    const binary_t expect_wide_empty = {0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab};
+    _test_case.assert(expect_wide_empty == wide_empty.get(), __FUNCTION__, "24/48-bit insertion into empty stream");
+
+    // Raw binary_t insertion at a middle position and at the end.
+    binary_stream blocks;
+    blocks.append(static_cast<uint8>(0x10)).append(static_cast<uint8>(0x40));
+    const binary_t payload = {0x20, 0x30};
+    blocks.insert(1, payload).insert(blocks.size(), payload);
+    const binary_t expect_blocks = {0x10, 0x20, 0x30, 0x40, 0x20, 0x30};
+    _test_case.assert(expect_blocks == blocks.get(), __FUNCTION__, "binary_t insertion at middle and end");
+
+    binary_stream blocks_empty;
+    blocks_empty.insert(0, payload);
+    _test_case.assert(payload == blocks_empty.get(), __FUNCTION__, "binary_t insertion into empty stream");
+
+    // Inserting the stream's own buffer must use a stable snapshot.
+    binary_stream self;
+    self.append(static_cast<uint8>(1)).append(static_cast<uint8>(2)).append(static_cast<uint8>(3));
+    self.insert(1, self.get());
+    const binary_t expect_self = {1, 1, 2, 3, 2, 3};
+    _test_case.assert(expect_self == self.get(), __FUNCTION__, "self insertion");
+
+    // insert_n supports the end position and an initially empty stream.
+    binary_stream repeated;
+    repeated.append(static_cast<uint8>(0x11)).append(static_cast<uint8>(0x22));
+    repeated.insert_n(1, 2, 0xee).insert_n(repeated.size(), 2, 0xaa);
+    const binary_t expect_repeated = {0x11, 0xee, 0xee, 0x22, 0xaa, 0xaa};
+    _test_case.assert(expect_repeated == repeated.get(), __FUNCTION__, "insert_n in middle and at end");
+
+    binary_stream repeated_empty;
+    repeated_empty.insert_n(0, 3, 0x5a);
+    _test_case.assert((binary_t{0x5a, 0x5a, 0x5a} == repeated_empty.get()), __FUNCTION__, "insert_n into empty stream");
+
+    // Positions beyond the current end are rejected as no-ops.
+    const binary_t before_invalid = integers.get();
+    integers.insert(integers.size() + 1, static_cast<uint16>(0xffff));
+    _test_case.assert(before_invalid == integers.get(), __FUNCTION__, "integer insert beyond end is unchanged");
+    integers.insert24(integers.size() + 1, 0xffffff);
+    _test_case.assert(before_invalid == integers.get(), __FUNCTION__, "insert24 beyond end is unchanged");
+    integers.insert48(integers.size() + 1, 0xffffffffffff);
+    _test_case.assert(before_invalid == integers.get(), __FUNCTION__, "insert48 beyond end is unchanged");
+    integers.insert(integers.size() + 1, payload);
+    _test_case.assert(before_invalid == integers.get(), __FUNCTION__, "binary_t insert beyond end is unchanged");
+    integers.insert_n(integers.size() + 1, 2, 0xff);
+    _test_case.assert(before_invalid == integers.get(), __FUNCTION__, "insert_n beyond end is unchanged");
+}
+
 void test_stream_i128() {
     _test_case.begin("stream");
 #ifdef __SIZEOF_INT128__
@@ -417,6 +694,8 @@ void test_stream_split3() {
 }
 
 void testcase_stream() {
+    test_stream_binary_stream();
+    test_stream_binary_stream_insert();
     test_stream_basic_stream();
     test_stream_i128();
     test_stream_getline();

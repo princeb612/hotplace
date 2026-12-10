@@ -91,6 +91,8 @@ return_t tls_handshake_certificate::do_postprocess(tls_direction_t dir, tls_io_o
                 if (post_handshake_auth) {
                     session->set_pha_certificate_response(_request_context, _certificate_present);
                     session->mark_pha_certificate_response_certificate();
+                } else if (protection.is_kindof_tls1_3() && (0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request))) {
+                    session->get_keyvalue().set(session_tls13_main_handshake_client_certificate_present, _certificate_present ? 1 : 0);
                 }
             }
         }
@@ -135,6 +137,13 @@ return_t tls_handshake_certificate::do_read_body(tls_direction_t dir, const byte
         uint32 session_status = session->get_session_status();
         const bool post_handshake_auth =
             is_tls13 && (from_client == dir) && (0 != (session_status_server_finished & session_status)) && (0 != (session_status_client_finished & session_status));
+        const bool main_handshake_client_certificate = is_tls13 && (from_client == dir) && (false == post_handshake_auth);
+        if (main_handshake_client_certificate && (0 == session->get_keyvalue().get(session_tls13_main_handshake_certificate_request))) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            session->reset_session_status();
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
         const auto reset_session_status_on_failure = [&]() -> void {
             if (false == post_handshake_auth) {
                 session->reset_session_status();
@@ -367,11 +376,17 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
         bool is_tls13 = tlsadvisor->is_kindof_tls1_3(tls_version);
         uint32 session_status = session->get_session_status();
         bool post_handshake_auth = is_tls13 && (0 != (session_status_server_finished & session_status)) && (0 != (session_status_client_finished & session_status));
+        bool main_handshake_client_certificate =
+            is_tls13 && (from_client == dir) && (false == post_handshake_auth) && (0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request));
+        if (is_tls13 && (from_client == dir) && (false == post_handshake_auth) && (false == main_handshake_client_certificate)) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
         if (_request_context.size() > 255) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
-        if (_empty_certificate && ((false == is_tls13) || (from_client != dir) || (false == post_handshake_auth))) {
+        if (_empty_certificate && ((false == is_tls13) || (from_client != dir) || ((false == post_handshake_auth) && (false == main_handshake_client_certificate)))) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }

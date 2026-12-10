@@ -34,12 +34,65 @@ return_t protection_context::negotiate(tls_session* session, tls_version_t minsp
         auto& prot_context = protection.get_protection_context();
         auto nego_context = protection.get_protection_context();  // copy
 
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net)) {
+            auto tlsadvisor = tls_advisor::get_instance();
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
+                dbs.println(
+                    " > negotiate begin session=%p type=%u version-range=0x%04x..0x%04x offers: versions=%u cipher_suites=%u groups=%u key_shares=%u "
+                    "signature_algorithms=%u",
+                    static_cast<void*>(session), static_cast<uint32>(session->get_type()), static_cast<uint16>(minspec), static_cast<uint16>(maxspec),
+                    static_cast<uint32>(nego_context._supported_versions.size()), static_cast<uint32>(nego_context._cipher_suites.size()),
+                    static_cast<uint32>(nego_context._supported_groups.size()), static_cast<uint32>(nego_context._keyshare_groups.size()),
+                    static_cast<uint32>(nego_context._signature_algorithms.size()));
+                for (const auto& version : nego_context._supported_versions) {
+                    dbs.println("   offered supported_version=0x%04x", static_cast<uint16>(version));
+                }
+                for (const auto& cipher_suite : nego_context._cipher_suites) {
+                    auto hint = tlsadvisor->hintof_cipher_suite(cipher_suite);
+                    dbs.println("   offered cipher_suite=0x%04x(%u) %s", cipher_suite, cipher_suite, hint ? hint->name_iana : "unknown");
+                }
+                for (const auto& group : nego_context._supported_groups) {
+                    dbs.println("   offered supported_group=0x%04x(%u) %s", static_cast<uint16>(group), static_cast<uint16>(group),
+                                tlsadvisor->nameof_group(group).c_str());
+                }
+                for (const auto& group : nego_context._keyshare_groups) {
+                    dbs.println("   offered key_share=0x%04x(%u) %s", static_cast<uint16>(group), static_cast<uint16>(group), tlsadvisor->nameof_group(group).c_str());
+                }
+            });
+        }
+#endif
+
         ret = prot_context.select_from(nego_context, session, minspec, maxspec);
 
         cs = prot_context.get0_cipher_suite();
         tlsver = prot_context.get0_supported_version();
+
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net)) {
+            auto tlsadvisor = tls_advisor::get_instance();
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
+                dbs.println(" < negotiate end ret=0x%08x cipher_suite=0x%04x(%u) version=0x%04x selected: cipher_suites=%u groups=%u key_shares=%u",
+                            static_cast<uint32>(ret), cs, cs, static_cast<uint16>(tlsver), static_cast<uint32>(prot_context._cipher_suites.size()),
+                            static_cast<uint32>(prot_context._supported_groups.size()), static_cast<uint32>(prot_context._keyshare_groups.size()));
+                for (const auto& group : prot_context._supported_groups) {
+                    dbs.println("   selected supported_group=0x%04x(%u) %s", static_cast<uint16>(group), static_cast<uint16>(group),
+                                tlsadvisor->nameof_group(group).c_str());
+                }
+                for (const auto& group : prot_context._keyshare_groups) {
+                    dbs.println("   selected key_share=0x%04x(%u) %s", static_cast<uint16>(group), static_cast<uint16>(group), tlsadvisor->nameof_group(group).c_str());
+                }
+            });
+        }
+#endif
     } else {
         ret = errorcode_t::invalid_parameter;
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection,
+                              [&](basic_stream& dbs) -> void { dbs.println(" < negotiate end ret=0x%08x invalid session", static_cast<uint32>(ret)); });
+        }
+#endif
     }
     return ret;
 }
@@ -389,34 +442,70 @@ return_t protection_context::select_from(const protection_context& other, tls_se
 
         tls_version_t spec = unknown;
         {
-            auto lambda_select_cs = [this, &tlsadvisor, &cs_map, &clispecs, &spec](tls_version_t ver) -> bool {
-                bool ret_value = false;
-                for (const auto& cs : cs_map[ver]) {
+            // A verified external PSK carries a hash constraint before the
+            // connection cipher suite is negotiated. Prefer the first
+            // ClientHello-offered, locally enabled TLS 1.3 suite recorded for
+            // that PSK. Ticket resumption and ordinary handshakes retain the
+            // normal peer-offer order; HRR has already fixed the suite.
+            const auto& session_keyvalue = session->get_keyvalue();
+            const bool external_psk_selected =
+                (0xffff != session_keyvalue.get(session_server_psk_selected_identity)) && (0 == session_keyvalue.get(session_server_psk_is_resumption));
+            const uint16 external_psk_cipher_suite = t_narrow_cast<uint16>(session_keyvalue.get(session_server_psk_cipher_suite));
+            const bool after_hrr = (tls_flow_t::hello_retry_request == session->get_tls_protection().get_flow());
+
+            auto lambda_select_cs = [this, &tlsadvisor, &cs_map, &clispecs, &spec, external_psk_selected, external_psk_cipher_suite,
+                                     after_hrr](tls_version_t ver) -> bool {
+                auto select_suite = [this, &tlsadvisor, &clispecs, &spec, ver](uint16 cs) -> bool {
+                    auto hint = tlsadvisor->hintof_cipher_suite(cs);
                     spec = ver;
+                    bool supported_version = false;
                     for (const auto& t : clispecs) {
-                        // based on the spec, rather than the version. for example is_kindof(tls1_3, dtls1_3) return true
+                        // based on the spec, rather than the version. for example is_kindof(tls1_3, dtls1_3)
                         if (tlsadvisor->is_kindof(t, ver)) {
-                            // RFC 8446 4.2.1.  Supported Versions
+                            // RFC 8446 4.2.1. Supported Versions
                             add_supported_version(t);
-                            ret_value = true;
+                            supported_version = true;
                             break;
                         }
                     }
-                    if (false == ret_value) continue;
+                    if (false == supported_version) {
+                        return false;
+                    }
+
                     add_cipher_suite(cs);
                     set_cipher_suite(cs);
 #if defined DEBUG
                     if (istraceable(trace_category_t::trace_category_net)) {
-                        auto hint = tlsadvisor->hintof_cipher_suite(cs);
                         trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
                             dbs.println(" ! " ANSI_ESCAPE "1;33m#supported version 0x%04x" ANSI_ESCAPE "0m", ver);
                             dbs.println(" ! " ANSI_ESCAPE "1;33m#ciphersuite 0x%04x(%04u) %s" ANSI_ESCAPE "0m", cs, cs, hint->name_iana);
                         });
                     }
 #endif
-                    break;
+                    return true;
+                };
+
+                if ((tls1_3 == ver) && external_psk_selected && (false == after_hrr)) {
+                    bool selected_preferred_suite = false;
+                    for (const auto& cs : cs_map[ver]) {
+                        if (cs == external_psk_cipher_suite) {
+                            selected_preferred_suite = select_suite(cs);
+                            break;
+                        }
+                    }
+                    if (selected_preferred_suite) {
+                        return true;
+                    }
                 }
-                return ret_value;
+
+                bool selected_suite = false;
+                for (const auto& cs : cs_map[ver]) {
+                    selected_suite = select_suite(cs);
+                    if (selected_suite) {
+                        break;
+                    }
+                }
+                return selected_suite;
             };
 
             bool test = false;
@@ -518,6 +607,15 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         _certificate_request_signature_algorithms = certificate_request_signature_algorithms;
     }
     __finally2 {}
+#if defined DEBUG
+    if (istraceable(trace_category_t::trace_category_net)) {
+        trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
+            dbs.println(" < select_from end ret=0x%08x version=0x%04x cipher_suite=0x%04x(%u) groups=%u key_shares=%u", static_cast<uint32>(ret),
+                        static_cast<uint16>(get0_supported_version()), get0_cipher_suite(), get0_cipher_suite(), static_cast<uint32>(_supported_groups.size()),
+                        static_cast<uint32>(_keyshare_groups.size()));
+        });
+    }
+#endif
     return ret;
 }
 

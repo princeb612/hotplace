@@ -41,13 +41,20 @@ return_t tls_handshake_certificate_verify::do_preprocess(tls_direction_t dir, tl
     __try2 {
         auto session = get_session();
         auto& protection = session->get_tls_protection();
+        auto session_status = session->get_session_status();
+        if (protection.is_kindof_tls1_3() && (from_client == dir) && (0 == (session_status_client_finished & session_status)) &&
+            (0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request)) &&
+            (0 == session->get_keyvalue().get(session_tls13_main_handshake_client_certificate_present))) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
         if (protection.is_kindof_tls1_3() && (from_client == dir) && session->is_pha_certificate_response_active() &&
             (false == session->pha_certificate_response_has_certificate())) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
             ret = errorcode_t::handshake_failure;
             __leave2_trace(ret);
         }
-        auto session_status = session->get_session_status();
         uint32 session_status_prerequisite = 0;
         if (from_client == dir) {
             session_status_prerequisite = session_status_client_cert;

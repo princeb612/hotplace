@@ -211,6 +211,8 @@ class HOTPLACE_NET_API tls_protection {
 
     /** Access the secret collection used by the active key schedule and record layer. */
     t_binaries<tls_secret_t>& get_secrets();
+    /** Securely discard key-schedule intermediates after a completed lightweight session handshake. */
+    void compact_secrets();
     /** Derive the next generation's directional TLS 1.3 application traffic material without activating it. */
     return_t derive_next_application_traffic_material(tls_session* session, tls_direction_t dir, binary_t& traffic_secret, binary_t& key, binary_t& iv);
     /** Activate the next generation for one direction and reset that direction's record epoch. */
@@ -240,6 +242,8 @@ class HOTPLACE_NET_API tls_protection {
      *          }
      */
     transcript_hash* get_transcript_hash();
+    /** Access or initialize the transcript using a PSK-associated hash before suite negotiation. */
+    transcript_hash* get_transcript_hash(hash_algorithm_t alg);
     /**
      * transcript hash
      *  update - full message
@@ -369,11 +373,14 @@ class HOTPLACE_NET_API tls_protection {
      */
     return_t calc(tls_session* session, tls_handshake_type_t type, tls_direction_t dir);
     return_t calc_keyblock(hash_algorithm_t hmac_alg, const binary_t& master_secret, const binary_t& client_hello_random, const binary_t& server_hello_random, uint16 cs);
-    return_t calc_psk_binder(tls_session* session, const binary_t& binder_hash, binary_t& psk_binder);
-    return_t calc_psk(tls_session* session, const binary_t& binder_hash, const binary_t& psk_binder);
+    return_t calc_psk_binder(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk = false);
+    return_t calc_psk_binder(tls_session* session, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk = false);
+    return_t calc_psk(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk = false);
+    return_t calc_psk(tls_session* session, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk = false);
     /** Derive the resumption master secret using the predictable client Finished when no client authentication was requested. */
     return_t calc_resumption_master_secret_after_server_finished(tls_session* session);
     return_t calc_resumption_ticket_psk(const binary_t& ticket_nonce, binary_t& ticket_psk);
+    return_t calc_resumption_early_secret(const binary_t& psk, hash_algorithm_t psk_hash, binary_t& early_secret);
     return_t calc_resumption_early_secret(const binary_t& psk, binary_t& early_secret);
     return_t calc_resumption_psk(const binary_t& ticket_nonce);
     return_t calc_resumption_psk(const binary_t& ticket_nonce, binary_t& resumption_psk);
@@ -404,8 +411,10 @@ class HOTPLACE_NET_API tls_protection {
     std::atomic<tls_flow_t> _flow;      // TLS flow
     uint16 _ciphersuite;                // cipher suite negotiated
     tls_version_t _version;             // negotiated version
-    transcript_hash* _transcript_hash;  // transcript hash
-    critical_section _lock;             // lock
+    transcript_hash* _transcript_hash;  //
+    hash_algorithm_t _transcript_hash_algorithm;
+    bool _transcript_hash_algorithm_valid;  // transcript hash
+    critical_section _lock;                 // lock
     critical_section _client_record_protection_lock;
     critical_section _server_record_protection_lock;
     crypto_key _key;                    // key

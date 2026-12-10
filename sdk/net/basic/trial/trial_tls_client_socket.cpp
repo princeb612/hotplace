@@ -20,7 +20,7 @@ namespace hotplace {
 namespace net {
 
 trial_tls_client_socket::trial_tls_client_socket(tls_version_t spec)
-    : secure_client_socket(spec), _tls12_ticket_store(std::make_shared<tls1_2_resumption_ticket_store>()) {
+    : secure_client_socket(spec), _tls12_ticket_store(std::make_shared<tls12_resumption_ticket_store>()) {
     auto session = get_session();
     session->set_type(session_type_t::tls);
     session->set_tls1_2_resumption_ticket_store(_tls12_ticket_store);
@@ -29,7 +29,7 @@ trial_tls_client_socket::trial_tls_client_socket(tls_version_t spec)
 
 trial_tls_client_socket::trial_tls_client_socket(const tls_session& resumption_source, tls_version_t spec)
     : secure_client_socket(spec, tls_session_ptr(resumption_source.duplicate(tls_session_copy_t::resumption))),
-      _tls12_ticket_store(std::make_shared<tls1_2_resumption_ticket_store>()) {
+      _tls12_ticket_store(std::make_shared<tls12_resumption_ticket_store>()) {
     auto session = get_session();
     if (session_type_t::tls != session->get_type()) {
         throw exception(errorcode_t::bad_request);

@@ -872,71 +872,96 @@ return_t tls_advisor::set_tls_groups(const char* groups) {
             __leave2;
         }
 
-        critical_section_guard guard(_lock);
-
-        _groups.clear();
-
+        std::set<tls_group_t> selected_groups;
+        bool invalid_group = false;
         auto advisor = crypto_advisor::get_instance();
-        auto lambda = [this, &advisor](const std::string& item) -> void {
+        auto lambda = [&](const std::string& item) -> void {
             auto hint = advisor->hintof_tls_group(item);
-            if (hint && (tls_flag_support & hint->flags)) {
-                auto code = hint->group;
-                _groups.insert(code);
-                if (tls_flag_hybrid & hint->flags) {
-                    // if SecP384r1MLKEM1024, also add SecP384r1, MLKEM1024
-                    if (hint->first.group != tls_group_t::unknown) {
-                        _groups.insert(hint->first.group);
-                    }
-                    if (hint->second.group != tls_group_t::unknown) {
-                        _groups.insert(hint->second.group);
-                    }
-                }
-#if defined DEBUG
-                if (istraceable(trace_category_t::trace_category_net)) {
-                    trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection,
-                                      [&](basic_stream& dbs) -> void { dbs.println(" > 0x%02x %s", hint->group, hint->name); });
-                }
-#endif
+            if ((nullptr == hint) || (0 == (tls_flag_support & hint->flags))) {
+                invalid_group = true;
+                return;
             }
+
+            selected_groups.insert(hint->group);
+            if (tls_flag_hybrid & hint->flags) {
+                if (hint->first.group != tls_group_t::unknown) {
+                    selected_groups.insert(hint->first.group);
+                }
+                if (hint->second.group != tls_group_t::unknown) {
+                    selected_groups.insert(hint->second.group);
+                }
+            }
+#if defined DEBUG
+            if (istraceable(trace_category_t::trace_category_net)) {
+                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection,
+                                  [&](basic_stream& dbs) -> void { dbs.println(" > 0x%02x %s", hint->group, hint->name); });
+            }
+#endif
         };
 
-        split_context_t* context = nullptr;
-        split_begin(&context, groups, ":");
-        split_foreach(context, lambda);
-        split_end(context);
-
-        // An explicitly configured list with no supported entries must not
-        // collapse into the unrestricted default represented by an empty set.
-        if (_groups.empty()) {
-            _groups.insert(tls_group_t::unknown);
+        if ('\0' != groups[0]) {
+            split_context_t* context = nullptr;
+            split_begin(&context, groups, ":");
+            split_foreach(context, lambda);
+            split_end(context);
         }
+
+        if (invalid_group) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        critical_section_guard guard(_lock);
+        if (selected_groups.empty() && (tls_group_policy_t::restricted == _group_policy)) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        _groups.swap(selected_groups);
     }
     __finally2 {}
     return ret;
 }
 
-return_t tls_advisor::set_default_tls_groups() {
+return_t tls_advisor::set_tls_group_policy(tls_group_policy_t policy) {
     return_t ret = errorcode_t::success;
     critical_section_guard guard(_lock);
-    _groups.clear();
+    switch (policy) {
+        case tls_group_policy_t::unrestricted:
+        case tls_group_policy_t::deny_all: {
+            _groups.clear();
+            _group_policy = policy;
+        } break;
+        case tls_group_policy_t::restricted: {
+            if (_groups.empty()) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                _group_policy = policy;
+            }
+        } break;
+        default: {
+            ret = errorcode_t::invalid_parameter;
+        } break;
+    }
     return ret;
 }
 
+return_t tls_advisor::set_default_tls_groups() { return set_tls_group_policy(tls_group_policy_t::unrestricted); }
+
 bool tls_advisor::test_tls_group(tls_group_t group) {
-    bool ret = false;
     critical_section_guard guard(_lock);
     if (tls_group_t::unknown == group) {
-        return ret;
+        return false;
     }
-    if (_groups.empty()) {
-        ret = true;
-    } else {
-        auto iter = _groups.find(group);
-        if (_groups.end() != iter) {
-            ret = true;
-        }
+
+    switch (_group_policy) {
+        case tls_group_policy_t::unrestricted:
+            return true;
+        case tls_group_policy_t::restricted:
+            return _groups.end() != _groups.find(group);
+        case tls_group_policy_t::deny_all:
+            return false;
     }
-    return ret;
+    return false;
 }
 
 return_t tls_advisor::enable_alpn(const char* prot) {

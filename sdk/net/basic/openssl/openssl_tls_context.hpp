@@ -96,7 +96,13 @@ class HOTPLACE_NET_API openssl_tls_context {
      */
     openssl_tls_context& set_cipher_list(const char* list);
     /**
-     * SSL_CTX_set1_groups_list
+     * @brief Apply an OpenSSL group list and report invalid names or unsupported groups.
+     * @details The builder uses this checked form so an invalid list cannot silently fall
+     *          back to OpenSSL defaults.
+     */
+    return_t set_group_list_checked(const char* list);
+    /**
+     * @brief Chainable compatibility wrapper; it does not expose the checked result.
      */
     openssl_tls_context& set_group_list(const char* list);
     /**

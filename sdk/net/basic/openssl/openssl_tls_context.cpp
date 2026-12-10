@@ -70,16 +70,27 @@ openssl_tls_context& openssl_tls_context::set_cipher_list(const char* list) {
     return *this;
 }
 
-openssl_tls_context& openssl_tls_context::set_group_list(const char* list) {
-    if (list) {
-        if (_ctx) {
-            // IMPORTANT check len
-            auto len = strlen(list);
-            if (len) {
-                SSL_CTX_set1_groups_list(_ctx, list);
+return_t openssl_tls_context::set_group_list_checked(const char* list) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        if ((nullptr == list) || (nullptr == _ctx)) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if ('\0' != list[0]) {
+            if (1 != SSL_CTX_set1_groups_list(_ctx, list)) {
+                ret = errorcode_t::invalid_parameter;
+                __leave2;
             }
         }
     }
+    __finally2 {}
+    return ret;
+}
+
+openssl_tls_context& openssl_tls_context::set_group_list(const char* list) {
+    const return_t ignored = set_group_list_checked(list);
+    (void)ignored;
     return *this;
 }
 

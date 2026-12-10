@@ -87,6 +87,12 @@ return_t tls_handshake_finished::do_preprocess(tls_direction_t dir, tls_io_opera
                 }
                 if (from_client == dir) {
                     session_status_prerequisite |= session_status_server_finished;
+                    if (0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request)) {
+                        session_status_prerequisite |= session_status_client_cert;
+                        if (0 != session->get_keyvalue().get(session_tls13_main_handshake_client_certificate_present)) {
+                            session_status_prerequisite |= session_status_client_cert_verified;
+                        }
+                    }
                 }
             } else if ((false == pha_finished) && (tls_flow_t::zero_rtt == flow)) {
                 session_status_prerequisite = session_status_client_hello | session_status_server_hello | session_status_encrypted_extensions;
@@ -221,7 +227,7 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
                         if ((tls_io_operation_t::read == opdir) && protection.is_kindof_tls1_2()) {
                             const binary_t& master_secret = secrets.get(tls_secret_t::master);
                             if ((false == pending_ticket.empty()) && (48 == master_secret.size())) {
-                                tls1_2_resumption_ticket ticket;
+                                tls12_resumption_ticket ticket;
                                 ticket.identity = pending_ticket;
                                 ticket.master_secret = master_secret;
                                 ticket.server_name = session->get_client_server_name();
@@ -277,7 +283,7 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
                             continue;
                         }
 
-                        tls_resumption_ticket ticket = pending_ticket;
+                        tls13_resumption_ticket ticket = pending_ticket;
                         ticket.psk = std::move(resumption_psk);
                         session->store_resumption_ticket(ticket);
 

@@ -30,6 +30,8 @@ void testcase_gpt_early_data_buffer();
 void testcase_gpt_renegotiation();
 void testcase_gpt_secure_prosumer();
 void testcase_gpt_loopback_tcp();
+void testcase_gpt_openssl_external_psk();
+void testcase_gpt_openssl_type33();
 void testcase_gpt_loopback_tcp_tls12();
 
 void testcase_gpt() {
@@ -72,5 +74,9 @@ void testcase_gpt() {
     // Local queue lifecycle, then live transport integration.
     testcase_gpt_secure_prosumer();
     testcase_gpt_loopback_tcp();
+    // Independent OpenSSL TLS 1.3 external-PSK interoperability (ordinary PSK and certificate fallback).
+    testcase_gpt_openssl_external_psk();
+    // Retained RFC 9973 type-33 diagnostic; stock OpenSSL 4.0.3 is recorded as an unsupported peer.
+    testcase_gpt_openssl_type33();
     testcase_gpt_loopback_tcp_tls12();
 }

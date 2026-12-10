@@ -192,6 +192,23 @@ void tls_client2() {
     __try2 {
         openssl_startup();
 
+        if (false == option.psk_hex.empty()) {
+            tls_external_psk external_psk;
+            external_psk.identity.assign(option.psk_identity.begin(), option.psk_identity.end());
+            ret = resolve_external_psk_hash(option.cs, external_psk.hash);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ret = parse_external_psk_hex(option.psk_hex, external_psk.psk);
+            if (errorcode_t::success == ret) {
+                ret = cli.get_session()->store_external_psk(external_psk);
+            }
+            _test_case.test(ret, __FUNCTION__, "provision the TLS 1.3 external PSK before connect");
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        }
+
         cli.set_wto(option.wto);
 
         ret = cli.connect(option.address.c_str(), option.port, option.wto / 1000);

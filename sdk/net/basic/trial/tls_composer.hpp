@@ -21,6 +21,7 @@
 namespace hotplace {
 namespace net {
 
+class tls_handshake;
 class tls_handshake_certificate_request;
 
 /**
@@ -44,6 +45,12 @@ class HOTPLACE_NET_API tls_composer {
         typename std::enable_if<std::is_same<decltype(func(std::declval<tls_session*>(), std::declval<binary_t&>())), return_t>::value, return_t>::type {
         return handshake(dir, wto, std::function<return_t(tls_session*, binary_t&)>(std::forward<F>(func)));
     }
+    // Configure a main-handshake TLS 1.3 CertificateRequest before the peer ClientHello is processed.
+    // The callback must add the required signature_algorithms extension. The request is emitted only
+    // when the negotiated handshake permits certificate authentication.
+    return_t set_main_handshake_certificate_request(std::function<return_t(tls_handshake_certificate_request*)> configure);
+    // Configure optional ClientHello extensions before the PSK extension is appended. The callback also runs for ClientHello2 after HRR.
+    return_t set_client_hello_configure(std::function<return_t(tls_handshake*, tls_direction_t)> configure);
     // TLS 1.3 post-handshake authentication (server -> client)
     // The caller supplies a unique, unpredictable request_context and configures the CertificateRequest extensions.
     return_t request_post_handshake_auth(const binary_t& request_context, std::function<return_t(tls_handshake_certificate_request*)> configure,
@@ -76,6 +83,7 @@ class HOTPLACE_NET_API tls_composer {
      * TLS handshake
      */
     return_t do_tls_client_handshake(unsigned wto, std::function<return_t(tls_session*, binary_t&)> func);
+    return_t do_tls_client_handshake_flight(unsigned wto, bool tls12_renegotiation, std::function<return_t(tls_session*, binary_t&)> func);
     return_t do_tls_server_handshake(unsigned wto, std::function<return_t(tls_session*, binary_t&)> func);
     return_t do_tls_client_hello(std::function<return_t(tls_session*, binary_t&)> func);
     return_t do_tls_server_handshake_phase1(std::function<return_t(tls_session*, binary_t&)> func);
@@ -108,6 +116,8 @@ class HOTPLACE_NET_API tls_composer {
     return_t do_quic_server_handshake(std::function<void(tls_session*, binary_t&)> func);
 
     tls_session* _session;
+    std::function<return_t(tls_handshake_certificate_request*)> _main_handshake_certificate_request_configure;
+    std::function<return_t(tls_handshake*, tls_direction_t)> _client_hello_configure;
     tls_version_t _minspec;
     tls_version_t _maxspec;
 };

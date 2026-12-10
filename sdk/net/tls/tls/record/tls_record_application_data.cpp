@@ -146,6 +146,46 @@ static return_t validate_tls13_finished_message_order(const byte_t* stream, size
     return errorcode_t::success;
 }
 
+static uint32 tls_application_data_session_status_prerequisite(tls_session* session, tls_direction_t dir) {
+    auto& protection = session->get_tls_protection();
+    auto flow = protection.get_flow();
+    auto session_status = session->get_session_status();
+    uint32 prerequisite = 0;
+
+    if (tls_flow_t::one_rtt == flow) {
+        if (protection.is_kindof_tls1_3()) {
+            prerequisite = session_status_server_hello;
+            const auto& early_state = session->get_session_info(from_server).get_keyvalue();
+            if ((from_client == dir) && ((0 != early_state.get(session_early_data_offered_initial)) || (0 != early_state.get(session_early_data_offered))) &&
+                (0 == early_state.get(session_early_data_accepted)) && (0 == (session_status_server_hello & session_status))) {
+                // Rejected 0-RTT records may arrive before ServerHello. They
+                // still require the original ClientHello state for trial decryption.
+                prerequisite = session_status_client_hello;
+            }
+        }
+    } else if (tls_flow_t::zero_rtt == flow) {
+        prerequisite = session_status_client_hello;
+    } else if ((tls_flow_t::hello_retry_request == flow) && (from_client == dir)) {
+        const auto& early_state = session->get_session_info(from_server).get_keyvalue();
+        if (((0 != early_state.get(session_early_data_offered_initial)) || (0 != early_state.get(session_early_data_offered))) &&
+            (0 == early_state.get(session_early_data_accepted))) {
+            prerequisite = session_status_hello_retry_request;
+        }
+    }
+    return prerequisite;
+}
+
+static return_t validate_tls_application_data_session_status(tls_session* session, tls_direction_t dir) {
+    auto prerequisite = tls_application_data_session_status_prerequisite(session, dir);
+    auto session_status = session->get_session_status();
+    if ((0 != prerequisite) && (0 == (prerequisite & session_status))) {
+        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+        session->reset_session_status();
+        return errorcode_t::handshake_failure;
+    }
+    return errorcode_t::success;
+}
+
 tls_record_application_data::tls_record_application_data(tls_session* session)
     : tls_record(tls_content_type_t::application_data, session),
       _key_update_transition_pending(false),
@@ -203,43 +243,16 @@ return_t tls_record_application_data::do_preprocess(tls_direction_t dir) {
     return_t ret = errorcode_t::success;
     auto session = get_session();
     auto& protection = session->get_tls_protection();
-    auto flow = protection.get_flow();
-    auto session_status = session->get_session_status();
-    uint32 session_status_prerequisite = 0;
 
-    if (tls_flow_t::one_rtt == flow) {
-        if (protection.is_kindof_tls1_3()) {
-            session_status_prerequisite = session_status_server_hello;
-            if ((from_client == dir) &&
-                ((0 != session->get_session_info(from_server).get_keyvalue().get(session_early_data_offered_initial)) ||
-                 (0 != session->get_session_info(from_server).get_keyvalue().get(session_early_data_offered))) &&
-                (0 == session->get_session_info(from_server).get_keyvalue().get(session_early_data_accepted)) && (0 == (session_status_server_hello & session_status))) {
-                // Rejected 0-RTT records can arrive before ServerHello. Allow
-                // the trial-decryption path to discard them while no handshake
-                // traffic keys are available yet.
-                session_status_prerequisite = session_status_client_hello;
-            }
-        } else {
-            session_status_prerequisite = session_status_server_finished;
-        }
-    } else if (tls_flow_t::zero_rtt == flow) {
-        // RFC 8448 4.  Resumed 0-RTT Handshake
-        session_status_prerequisite = session_status_client_hello;
-    } else if ((tls_flow_t::hello_retry_request == flow) && (from_client == dir)) {
-        const auto& early_state = session->get_session_info(from_server).get_keyvalue();
-        if (((0 != early_state.get(session_early_data_offered_initial)) || (0 != early_state.get(session_early_data_offered))) &&
-            (0 == early_state.get(session_early_data_accepted))) {
-            // RFC 9846 4.3.10: after HRR the server skips any already-in-flight
-            // 0-RTT records before processing ClientHello2.
-            session_status_prerequisite = session_status_hello_retry_request;
-        }
-    }
-    if ((0 != session_status_prerequisite) && (0 == (session_status_prerequisite & session_status))) {
+    // TLS 1.2 application_data has its own outer content type, so its
+    // Finished prerequisite is unambiguous at preprocess time. TLS 1.3 uses
+    // the same outer type for Alert and Handshake; its checks are deferred
+    // until the inner content is classified.
+    if (protection.is_kindof_tls1_2() && (tls_flow_t::one_rtt == protection.get_flow()) && (0 == (session_status_server_finished & session->get_session_status()))) {
         session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
         session->reset_session_status();
         ret = errorcode_t::handshake_failure;
     }
-
     // RFC 5246 §6.1: stop ordinary TLS 1.2 stream application data while
     // the fixed per-direction sequence reserve is still available for control
     // traffic and renegotiation. The next record number is checked before
@@ -344,6 +357,10 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
             if (tls_flow_t::hello_retry_request == flow) {
                 // RFC 9846 4.3.10: HRR rejects 0-RTT; skip in-flight records
                 // with an external application_data content type.
+                ret = validate_tls_application_data_session_status(session, dir);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
                 ret = discard_rejected_early_data();
                 if (errorcode_t::success == ret) {
                     __leave2;
@@ -354,6 +371,10 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
                 // The server did not select identity zero or the ticket did
                 // not permit early data. These records cannot be authenticated
                 // with the selected PSK's early traffic secret.
+                ret = validate_tls_application_data_session_status(session, dir);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
                 ret = discard_rejected_early_data();
                 if (errorcode_t::success == ret) {
                     __leave2;
@@ -364,6 +385,8 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
                 // RFC 9846 4.3.10: after rejecting 0-RTT, trial-decrypt with
                 // handshake traffic keys. Failed records are discarded; the
                 // first successful record begins the client's second flight.
+                // Do not apply an Application Data prerequisite before the
+                // decrypted inner content distinguishes Alert/Handshake/Data.
                 trial_decrypt_rejected_early_data = true;
             }
         }
@@ -489,6 +512,10 @@ return_t tls_record_application_data::do_read_body(tls_direction_t dir, const by
                     }
                     handshake_state.set_handshake_fragment(pending_fragment);
                 } else if (tls_content_type_t::application_data == ettype) {
+                    ret = validate_tls_application_data_session_status(session, dir);
+                    if (errorcode_t::success != ret) {
+                        __leave2_trace(ret);
+                    }
                     auto& handshake_state = session->get_session_info(dir);
                     bool handshake_fragment_pending = false == handshake_state.get_handshake_fragment().empty();
                     if (protection.is_kindof_tls1_3() && (handshake_fragment_pending || ((from_client == dir) && session->is_pha_certificate_response_active()))) {
@@ -764,6 +791,12 @@ return_t tls_record_application_data::do_write_body(tls_direction_t dir, binary_
     }
     auto& protection = session->get_tls_protection();
     auto is_tls13 = protection.is_kindof_tls1_3() || protection.is_kindof_tls1_3_early_data(session);
+    if (contains_application_data) {
+        ret = validate_tls_application_data_session_status(session, dir);
+        if (errorcode_t::success != ret) {
+            return ret;
+        }
+    }
     if (handshakes.size()) {
         if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3()) {
             // Protected TLS 1.3 Handshake messages are carried by this

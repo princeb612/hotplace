@@ -43,14 +43,16 @@ bool tls13_pha_server_authentication_is_eligible(tls_session* session) {
     const bool selected_psk = (0 != offered_psk_count) && (selected_psk_identity < offered_psk_count);
     const bool selected_ticket_resumption = (0 != session_values.get(session_server_psk_is_resumption));
 
-    // A selected PSK is eligible only when the client-side ServerHello parser
-    // confirmed that the selected identity came from an offered resumption
-    // ticket. A selected external PSK must not authorize PHA.
-    if (selected_psk != selected_ticket_resumption) {
-        return false;
-    }
+    const bool external_psk_certificate_authentication = (0 != session_values.get(session_client_cert_with_extern_psk_negotiated));
+
+    // RFC 9846 permits ticket-resumption PHA. RFC 9973 also permits PHA after
+    // external-PSK authentication when the type-33 profile was negotiated.
     if (selected_psk) {
-        return true;
+        return (selected_ticket_resumption && (false == external_psk_certificate_authentication)) ||
+               ((false == selected_ticket_resumption) && external_psk_certificate_authentication);
+    }
+    if (selected_ticket_resumption || external_psk_certificate_authentication) {
+        return false;
     }
 
     return (0 != (session_status_server_cert_verified & current_status));
@@ -77,6 +79,50 @@ tls_composer::tls_composer(tls_session* session) : _session(session), _minspec(t
 }
 
 tls_composer::~tls_composer() {}
+
+return_t tls_composer::set_main_handshake_certificate_request(std::function<return_t(tls_handshake_certificate_request*)> configure) {
+    if (nullptr == configure) {
+        return errorcode_t::invalid_parameter;
+    }
+    auto session = get_session();
+    if (nullptr == session) {
+        return errorcode_t::invalid_context;
+    }
+    if (session_type_t::tls != session->get_type()) {
+        return errorcode_t::not_supported;
+    }
+    critical_section_guard io_guard(session->get_tls_io_lock());
+    if (session->is_terminal()) {
+        return errorcode_t::disconnect;
+    }
+    if (0 != session->get_session_status()) {
+        return errorcode_t::bad_request;
+    }
+    _main_handshake_certificate_request_configure = std::move(configure);
+    return errorcode_t::success;
+}
+
+return_t tls_composer::set_client_hello_configure(std::function<return_t(tls_handshake*, tls_direction_t)> configure) {
+    if (nullptr == configure) {
+        return errorcode_t::invalid_parameter;
+    }
+    auto session = get_session();
+    if (nullptr == session) {
+        return errorcode_t::invalid_context;
+    }
+    if (session_type_t::tls != session->get_type()) {
+        return errorcode_t::not_supported;
+    }
+    critical_section_guard io_guard(session->get_tls_io_lock());
+    if (session->is_terminal()) {
+        return errorcode_t::disconnect;
+    }
+    if (0 != session->get_session_status()) {
+        return errorcode_t::bad_request;
+    }
+    _client_hello_configure = std::move(configure);
+    return errorcode_t::success;
+}
 
 return_t tls_composer::handshake(tls_direction_t dir, unsigned wto, std::function<void(tls_session*, binary_t&)> func) {
     if (nullptr == func) {
@@ -142,15 +188,18 @@ return_t tls_composer::request_post_handshake_auth(const binary_t& request_conte
 
         critical_section_guard io_guard(session->get_tls_io_lock());
 
-        // A selected PSK is eligible for PHA only when the server-side parser
-        // positively recorded that the validated identity came from a resumption ticket.
-        // This deliberately fails closed for external PSKs and inconsistent session state.
+        // Preserve the RFC 9846 ticket-resumption path and permit external-PSK
+        // PHA only after successful RFC 9973 type-33 negotiation.
         const auto& session_values = session->get_keyvalue();
         const uint16 offered_psk_count = session_values.get(session_client_psk_identity_count);
         const uint16 selected_psk_identity = session_values.get(session_server_psk_selected_identity);
         const bool selected_psk = (0 != offered_psk_count) && (selected_psk_identity < offered_psk_count);
         const bool selected_ticket_resumption = (0 != session_values.get(session_server_psk_is_resumption));
-        if (selected_psk != selected_ticket_resumption) {
+        const bool external_psk_certificate_authentication = (0 != session_values.get(session_client_cert_with_extern_psk_negotiated));
+        const bool psk_authentication_eligible = selected_psk ? ((selected_ticket_resumption && (false == external_psk_certificate_authentication)) ||
+                                                                 ((false == selected_ticket_resumption) && external_psk_certificate_authentication))
+                                                              : ((false == selected_ticket_resumption) && (false == external_psk_certificate_authentication));
+        if (false == psk_authentication_eligible) {
             ret = errorcode_t::not_supported;
             __leave2_trace(ret);
         }

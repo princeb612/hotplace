@@ -46,7 +46,7 @@ void testcase_rfc8448_4(tls_session* rfc8448_session) {
 
     bool copied_ticket = false;
     if (false == previous_tickets.empty()) {
-        tls_resumption_ticket copied;
+        tls13_resumption_ticket copied;
         copied_ticket = resumed_session->find_resumption_ticket(previous_tickets.front().identity, copied) && (copied.psk == previous_tickets.front().psk);
     }
     _test_case.assert(copied_ticket, __FUNCTION__, "copy the Section 3 resumption ticket into a fresh session");
@@ -125,7 +125,7 @@ void testcase_rfc8448_4(tls_session* rfc8448_session) {
         // verify PSK binder == finished
         binary_t bin_record = base16_decode_rfc(record);
         dump_record("client_hello", rfc8448_session, from_client, bin_record);
-        tls_resumption_ticket early_data_ticket = rfc8448_session->get_early_data_ticket();
+        tls13_resumption_ticket early_data_ticket = rfc8448_session->get_early_data_ticket();
         _test_case.assert(tls1_0 == protection.get_tls_version(), __FUNCTION__, "keep the fresh connection's negotiated version unset");
         _test_case.assert(static_cast<uint16>(tls1_3) == early_data_ticket.version, __FUNCTION__, "take the early-data version from the selected PSK ticket");
         _test_case.assert(0x1301 == early_data_ticket.cipher_suite, __FUNCTION__, "take the early-data cipher suite from the selected PSK ticket");

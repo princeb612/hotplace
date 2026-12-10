@@ -194,14 +194,35 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
 
         auto session_type = session->get_type();
         auto flow = get_flow();
-        tls_resumption_ticket early_data_ticket = session->get_early_data_ticket();
-        bool use_early_data_ticket_parameters = (tls_flow_t::zero_rtt == flow) && (false == early_data_ticket.identity.empty()) &&
-                                                (early_data_ticket.version == static_cast<uint16>(tls1_3)) && (0 != early_data_ticket.cipher_suite) &&
-                                                (0 != early_data_ticket.max_early_data_size);
+        tls13_resumption_ticket early_data_ticket = session->get_early_data_ticket();
+        bool use_early_data_ticket_parameters = (tls_handshake_type_t::client_hello == type) && (tls_flow_t::zero_rtt == flow) &&
+                                                (false == early_data_ticket.identity.empty()) && (early_data_ticket.version == static_cast<uint16>(tls1_3)) &&
+                                                (0 != early_data_ticket.cipher_suite) && (0 != early_data_ticket.max_early_data_size);
         // A fresh connection has no negotiated version yet. Early traffic
         // keys use the version and cipher suite bound to identity zero's PSK;
         // do not write those provisional parameters into _version.
         uint16 cipher_suite = use_early_data_ticket_parameters ? early_data_ticket.cipher_suite : get_cipher_suite();
+        if ((tls_handshake_type_t::client_hello == type) && (tls_flow_t::zero_rtt == flow) && (false == use_early_data_ticket_parameters)) {
+            // A PSK handshake can enter the early-secret schedule before the
+            // connection suite is negotiated. The server records the suite
+            // associated with its validated identity; the client retains the
+            // exact identity-zero ticket in its ClientHello offer snapshot.
+            uint16 psk_cipher_suite = static_cast<uint16>(session->get_keyvalue().get(session_server_psk_cipher_suite));
+            if (0 == psk_cipher_suite) {
+                const auto offered_psks = session->get_offered_psks();
+                if ((false == offered_psks.empty()) && (false == offered_psks.front().external)) {
+                    const auto& first_ticket = offered_psks.front().ticket;
+                    if ((first_ticket.version == static_cast<uint16>(tls1_3)) && (0 != first_ticket.cipher_suite)) {
+                        psk_cipher_suite = first_ticket.cipher_suite;
+                    }
+                }
+            }
+            if (0 != psk_cipher_suite) {
+                // Use this only as the PSK key-schedule parameter. Do not
+                // write it into the connection's negotiated cipher-suite state.
+                cipher_suite = psk_cipher_suite;
+            }
+        }
         bool tls13_key_schedule = is_kindof_tls1_3() || use_early_data_ticket_parameters;
 
         crypto_advisor* advisor = crypto_advisor::get_instance();
@@ -251,14 +272,15 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
         openssl_kdf kdf;
         binary_t empty;      // empty
         binary_t empty_ikm;  // dlen 00..
+        // The empty-string hash is specific to the active TLS 1.3
+        // cipher-suite hash. A provisional PSK/early-data key-schedule pass may have populated this
+        // cache with another hash before ServerHello selects the final suite.
+        // Recompute it here rather than reusing an algorithm-agnostic secret.
         binary_t empty_hash;
-        empty_hash = get_secrets().get(tls_secret_t::empty_hash);
-        if (empty_hash.empty()) {
-            openssl_digest dgst;
-            ret = dgst.digest(hashalg, empty, empty_hash);
-            if (errorcode_t::success != ret) {
-                __leave2_trace(ret);
-            }
+        openssl_digest dgst;
+        ret = dgst.digest(hashalg, empty, empty_hash);
+        if (errorcode_t::success != ret) {
+            __leave2_trace(ret);
         }
         empty_ikm.resize(dlen);
 

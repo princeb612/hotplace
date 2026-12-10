@@ -83,6 +83,13 @@ return_t tls_record::read(tls_direction_t dir, const byte_t* stream, size_t size
 
         size_t tpos = pos;
         ret = do_read_body(dir, stream, size, tpos);
+        if (errorcode_t::warn_retry == ret) {
+            // The handshake body may be fully consumed before postprocessing
+            // requests a retry (for example, when ClientHello triggers HRR).
+            // Preserve that cursor so the caller can discard the complete record.
+            pos = tpos;
+            __leave2_trace(ret);
+        }
         if (errorcode_t::success != ret) {
             __leave2_trace(ret);
         }

@@ -95,7 +95,7 @@ return_t tls_handshake_new_session_ticket::do_postprocess(tls_direction_t dir, t
             const binary_t& identity = secrets.get(tls_secret_t::new_session_ticket);
             const binary_t& master_secret = secrets.get(tls_secret_t::master);
             if ((false == identity.empty()) && (48 == master_secret.size())) {
-                tls1_2_resumption_ticket ticket;
+                tls12_resumption_ticket ticket;
                 ticket.identity = identity;
                 ticket.master_secret = master_secret;
                 ticket.server_name = session->get_client_server_name();
@@ -300,7 +300,7 @@ return_t tls_handshake_new_session_ticket::do_read_body(tls_direction_t dir, con
                 ticket_kv.set(session_ticket_max_early_data_size, 0);
             }
         } else {
-            tls_resumption_ticket ticket;
+            tls13_resumption_ticket ticket;
             ticket.identity = session_ticket;
             ticket.server_name = session->get_client_server_name();
             ticket.nonce = ticket_nonce;
@@ -459,7 +459,7 @@ return_t tls_handshake_new_session_ticket::do_write_body(tls_direction_t dir, bi
                 if (errorcode_t::success != ret) {
                     break;
                 }
-                tls_resumption_ticket existing_ticket;
+                tls13_resumption_ticket existing_ticket;
                 if (false == session->find_resumption_ticket(session_ticket, existing_ticket)) {
                     unique_identity = true;
                     break;
@@ -509,7 +509,7 @@ return_t tls_handshake_new_session_ticket::do_write_body(tls_direction_t dir, bi
         // Retain every issued ticket independently on the server side as
         // well. A later ClientHello may select any ticket from this connection;
         // the singleton secret fields are only a compatibility view.
-        tls_resumption_ticket issued_ticket;
+        tls13_resumption_ticket issued_ticket;
         issued_ticket.identity = session_ticket;
         issued_ticket.nonce = ticket_nonce;
         issued_ticket.psk = std::move(ticket_psk);

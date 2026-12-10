@@ -591,8 +591,8 @@ void test_case::report_cases(basic_stream& stream) {
             console_colored_stream << _concolor.set_fgcolor(hint_pass->color);
         }
 
-        stream.printf("%4i %4i %4i %4i %4i %s\n", status._test_stat._count_success, status._test_stat._count_expect_failure, status._test_stat._count_fail,
-                      status._test_stat._count_not_supported, status._test_stat._count_trivial, testcase.c_str());
+        stream.println("%4i %4i %4i %4i %4i %s", status._test_stat._count_success, status._test_stat._count_expect_failure, status._test_stat._count_fail,
+                       status._test_stat._count_not_supported, status._test_stat._count_trivial, testcase.c_str());
 
         console_colored_stream << _concolor.set_fgcolor(console_color_t::white);
     }
@@ -609,38 +609,61 @@ void test_case::report_failed(basic_stream& stream) {
     error_advisor* advisor = error_advisor::get_instance();
     critical_section_guard guard(_lock);
 
-    unittest_list_t array;
+    if (_total._count_fail) {
+        unittest_list_t array;
 
-    console_colored_stream << _concolor.turnon().set_style(console_style_t::bold);
+        console_colored_stream << _concolor.turnon().set_style(console_style_t::bold);
 
-    for (const auto& pair : _test_map) {
-        for (const auto& item : pair.second._test_list) {
-            auto category = advisor->categoryof(item._result);
-            if (error_category_t::error_category_severe == category) {
-                array.push_back(item);
+        auto hint_pass = advisor->hintof(error_category_t::error_category_success);
+        auto hint_expt = advisor->hintof(error_category_t::error_category_expect_failure);
+        auto hint_fail = advisor->hintof(error_category_t::error_category_severe);
+        auto hint_skip = advisor->hintof(error_category_t::error_category_not_supported);
+        auto hint_triv = advisor->hintof(error_category_t::error_category_trivial);  // error_category_low_security, error_category_warn
+
+        constexpr char constexpr_case[] = "case";
+
+        for (const auto& pair : _test_map) {
+            for (const auto& item : pair.second._test_list) {
+                auto category = advisor->categoryof(item._result);
+                if (error_category_t::error_category_severe == category) {
+                    array.push_back(item);
+                }
             }
         }
-    }
 
-    // dump
-    if (array.size()) {
-        constexpr char constexpr_failed[] = " case";
-        stream << array.size() << constexpr_failed;
-        if (array.size() > 1) {
-            stream << "s";
+        // dump
+        if (array.size()) {
+            constexpr char constexpr_failed[] = " case";
+            stream << array.size() << constexpr_failed;
+            if (array.size() > 1) {
+                stream << "s";
+            }
+            stream << " failed\n";
+
+            stream << hint_pass->testname << " " << hint_expt->testname << " " << hint_fail->testname << " " << hint_skip->testname << " " << hint_triv->testname << " "
+                   << constexpr_case << "\n";
+
+            for (const auto& testcase : _test_list) {
+                auto map_iter = _test_map.find(testcase);
+                const test_status_t& status = map_iter->second;
+
+                if (status._test_stat._count_fail) {
+                    stream.println("%4i %4i %4i %4i %4i %s", status._test_stat._count_success, status._test_stat._count_expect_failure, status._test_stat._count_fail,
+                                   status._test_stat._count_not_supported, status._test_stat._count_trivial, testcase.c_str());
+                }
+            }
+
+            // stream.fill(80, '-');
+            // stream << "\n";
+
+            dump_list_into_stream(array, stream, testcase_dump_t::testcase_dump_error);
+
+            stream.fill(80, '-');
+            stream << "\n";
         }
-        stream << " failed\n";
 
-        // stream.fill(80, '-');
-        // stream << "\n";
-
-        dump_list_into_stream(array, stream, testcase_dump_t::testcase_dump_error);
-
-        stream.fill(80, '-');
-        stream << "\n";
+        console_colored_stream << _concolor.turnoff();
     }
-
-    console_colored_stream << _concolor.turnoff();
 }
 
 void test_case::report_testtime(basic_stream& stream, uint32 top_count) {

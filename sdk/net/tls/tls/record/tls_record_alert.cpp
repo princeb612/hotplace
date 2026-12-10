@@ -90,7 +90,7 @@ return_t tls_record_alert::do_postprocess(tls_direction_t dir) {
                 session->get_session_info(from_client).set_status(tls_handshake_type_t::finished);
                 session->get_session_info(from_server).set_status(tls_handshake_type_t::finished);
                 protection.set_flow(tls_flow_t::one_rtt);
-                session->update_session_status(static_cast<session_status_t>(session_status_client_finished | session_status_server_finished));
+                session->update_session_statuses(session_status_client_finished | session_status_server_finished);
             }
         }
     }

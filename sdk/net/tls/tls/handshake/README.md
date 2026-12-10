@@ -4,8 +4,8 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
+│ Source base : Revision 1145                  │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1132                  │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
@@ -48,7 +48,7 @@ The object retains a `tls_session*` association, and the public API exposes refe
 
 ## 3. Behavior Model
 
-### Quick map: message object lifecycle
+### Message object lifecycle
 
 ```text
 RECEIVE                                      SEND
@@ -72,13 +72,12 @@ QUIC supplies handshake bytes from CRYPTO data
 
 Parsing or serializing a message is not the same as completing a handshake transition. The surrounding session path decides when to validate the message, update transcript state, change directional status, and schedule follow-up work.
 
-
 ### Parse path
 
 1. The caller provides a byte range, direction, session, and mutable position to `tls_handshake::read(session, dir, stream, size, pos)`.
 2. The handshake type is used to construct the appropriate concrete message representation; the selected object reads its header and declared body.
 3. Header and body parsing proceed through the base read path and overridable `do_read_header()` / `do_read_body()` methods. Message-specific readers decode their own fields and nested extensions where present.
-4. Pre/post-processing hooks allow the message path to check message flow and perform state-related work, including transcript/key-calculation responsibilities where implemented.
+4. Pre/post-processing hooks perform operation-specific checks and state work. Depending on the message, this can include message-order validation, transcript processing, key-schedule work, and session-state updates.
 5. The parsed object is returned to the caller. Parsing alone is not equivalent to completing the protocol transition: the caller/session still owns sequencing, negotiation decisions, and protection-state changes.
 
 The mutable position is significant: a handshake parser operates on a byte range that may contain subsequent protocol data, rather than assuming that one input buffer equals exactly one message.
@@ -87,15 +86,48 @@ The mutable position is significant: a handshake parser operates on a byte range
 
 1. The caller constructs a concrete handshake object and fills its typed fields and extension collection.
 2. The base write path invokes message-specific body serialization and writes the handshake header using the resulting body size.
-3. The resulting handshake bytes are handed to the selected transport path: ordinary TLS record construction, DTLS fragment/record publication, or QUIC CRYPTO-frame integration.
-4. Protection and output framing occur at their respective layers; the handshake writer itself does not send bytes over a socket or assemble a QUIC packet.
+3. Operation-specific hooks validate the outgoing message and may update state or transcript data where required.
+4. The resulting handshake bytes are handed to the selected transport path: ordinary TLS record construction, DTLS fragment/record publication, or QUIC CRYPTO-frame integration.
 
-### State and protocol boundaries
+The handshake writer itself does not send bytes over a socket or assemble a QUIC packet.
+
+### Handshake state is separate from message representation
+
+The implementation uses the message object to encode/decode a protocol unit, while the session and protection layers coordinate whether that unit is valid at the current point in the connection. The following is a conceptual TLS 1.3 full-handshake sequence; optional CertificateRequest and client-authentication messages are shown as conditional steps.
+
+```text
+Client                                      Server
+  |                                           |
+  | ClientHello                               |
+  |------------------------------------------>|
+  |                         ServerHello       |
+  |                         EncryptedExtensions
+  |                         [CertificateRequest]
+  |                         [Certificate]
+  |                         [CertificateVerify]
+  |                         Finished           |
+  |<------------------------------------------|
+  |                                           |
+  | [Certificate]                             |
+  | [CertificateVerify]                       |
+  | Finished                                  |
+  |------------------------------------------>|
+  |                                           |
+  |          Application traffic              |
+```
+
+For a PSK-authenticated handshake, the certificate-authentication messages can be absent. The Finished checks therefore depend on the negotiated authentication path rather than imposing one fixed sequence on every TLS 1.3 handshake.
+
+### Protocol and transport boundaries
 
 - TLS 1.2 and TLS 1.3 use different handshake sequences and protection transitions; a shared message type model does not imply one shared state machine.
 - A record boundary need not equal a handshake-message boundary.
-- DTLS adds message fragmentation and ordering/reassembly concerns.
-- QUIC carries TLS handshake bytes in CRYPTO frames and uses QUIC packet-number spaces and packet protection.
+- DTLS adds message fragmentation, sequence, and reassembly concerns.
+- QUIC carries TLS handshake bytes in CRYPTO frames and uses QUIC packet-number spaces and packet protection; it does not use TLS records.
+
+## 4. Cross-message protocol behavior
+
+The following behaviors changed or became more explicit in the source after the earlier documentation baseline. They are grouped here by protocol concern rather than by individual C++ class.
 
 ### TLS 1.3 PSK, HelloRetryRequest, and early-data boundaries
 
@@ -105,12 +137,110 @@ The PSK handshake path has state that cannot be inferred from the extension obje
 - A server's ServerHello PSK selection must reference an identity present in the latest ClientHello, use a compatible TLS 1.3 cipher-suite hash, and satisfy the offered PSK key-exchange mode/key_share combination. HelloRetryRequest cannot contain a PSK selection.
 - After HRR, ClientHello2 remains in the HRR transcript flow. It can carry a PSK offer with a newly computed binder, but it must not repeat the `early_data` extension.
 - The server's EncryptedExtensions `early_data` extension is the acceptance signal. The implementation checks that the client offered early data, the selected PSK identity is zero, and the ticket's version, cipher suite, ALPN, and early-data allowance match before recording acceptance.
+- If the server declines the offered PSK and selects a full handshake, provisional resumption/early-data state must not leak into the full-handshake key schedule.
+
+```text
+ClientHello 1
+  |-- PSK identities + binder
+  |-- psk_key_exchange_modes
+  |-- [early_data]
+  |
+  +---- ServerHello --------------------> PSK selected
+  |          or
+  +---- HelloRetryRequest
+                |
+                v
+          ClientHello 2
+            |-- updated transcript binder
+            |-- no early_data extension
+                |
+                v
+          ServerHello
+                |
+                v
+          EncryptedExtensions
+            |-- early_data present: accepted
+            |-- absent: not accepted
+```
 
 The source-level coverage is split across `testcase_gpt_psk.cpp`, `testcase_gpt_psk_offer.cpp`, and `testcase_gpt_early_data.cpp`. These exercise ticket-PSK derivation, binder generation/validation, selected-identity bounds, ticket-age handling, HRR restrictions, and early-data offer/accept/reject cases. The cases are focused implementation tests, not proof of complete TLS 1.3 conformance.
 
-### Real-code example: one handshake object, several output boundaries
+### Post-handshake authentication (PHA)
 
-The TLS server integration in `test/applet/tlsserver/run_server.cpp` selects a backend and starts a session; handshake objects are processed beneath its `consumer_routine`. To study an isolated handshake/record relationship, compare the captured-record assertions in `test/testcase/tls/testcase_tls12_aead.cpp` with this message lifecycle diagram.
+TLS 1.3 post-handshake authentication reuses CertificateRequest, Certificate, CertificateVerify, and Finished after the main handshake has completed. It is not a second initial handshake: it operates in the existing application traffic epoch and has its own request context and response lifecycle.
+
+```text
+Server                                      Client
+  |                                           |
+  | CertificateRequest (post-handshake)       |
+  |------------------------------------------>|
+  |                                           |
+  | Certificate                               |
+  | [CertificateVerify]                       |
+  | Finished                                  |
+  |<------------------------------------------|
+  |                                           |
+  | Verify response and retire request        |
+  |                                           |
+```
+
+The implementation distinguishes the main-handshake CertificateRequest from PHA requests, tracks request contexts, and checks the authentication policy against the negotiated PSK type. Ticket-resumption PSKs and external PSKs do not have identical CertificateRequest/PHA rules; external-PSK certificate authentication is conditional on the negotiated profile. PHA Finished processing is also distinct from the initial client Finished: it authenticates the PHA transcript and must not reset the initial handshake's application record sequence or Finished status.
+
+### KeyUpdate
+
+KeyUpdate is a TLS 1.3 post-handshake message. It changes traffic secrets for one direction at a time and is not part of the handshake transcript. The sender advances its write traffic keys; the peer advances its corresponding read traffic keys after authenticating the message.
+
+```text
+Sender                                      Receiver
+  |                                           |
+  | KeyUpdate (current write keys)            |
+  |------------------------------------------>|
+  |                                           | Authenticate with current
+  |                                           | read keys; derive next secret
+  |                                           | install next read keys
+  |                                           |
+  | Derive next write secret                  |
+  | install next write keys                   |
+  |                                           |
+  |       [response KeyUpdate, if requested]  |
+  |<------------------------------------------|
+```
+
+The implementation requires the sender's Finished to have completed, validates the request value, tracks outstanding requested updates and response work, and applies the sender-side generation limit. It also enforces the message's record-boundary requirement. This KeyUpdate lifecycle is implemented for TLS over streams; DTLS requires ACK-gated epoch transitions and old-epoch key retention, while QUIC uses its own transport-level key update and must not carry the TLS KeyUpdate message.
+
+### Finished and handshake completion
+
+Finished is not just another parsed message: it authenticates the transcript and is a key point for advancing handshake state. The required preceding messages differ by protocol version and authentication mode.
+
+- In TLS 1.3, a certificate-authenticated server flight requires the relevant certificate verification before server Finished. A PSK-authenticated flight can omit the certificate messages.
+- If a main-handshake CertificateRequest was sent, the client-authentication response affects the prerequisites for the server's completion checks.
+- In TLS 1.2, full and abbreviated ticket-resumption handshakes have different Finished ordering. The implementation handles the abbreviated order separately.
+- For PHA, the client Finished is validated against the PHA transcript context and does not replace the initial handshake's Finished state.
+
+### NewSessionTicket and resumption state
+
+NewSessionTicket has version-specific behavior and timing:
+
+- TLS 1.3 NewSessionTicket is post-handshake and is excluded from the main-handshake transcript. The implementation checks when a ticket may be received, including the main-handshake CertificateRequest case and the stricter completion boundary for non-stream transports such as QUIC.
+- TLS 1.2 RFC 5077 tickets use the legacy ticket representation and transcript position. Resumption state is staged from the completed ticket and the TLS 1.2 master secret; it is not treated as a TLS 1.3 resumption PSK.
+- TLS 1.3 ticket issuance also considers whether the client advertised a usable PSK key-exchange mode.
+
+These distinctions matter when studying ticket storage: the handshake message carries ticket data, but eligibility, secret derivation, transcript rules, and persistence are coordinated with protection and session state.
+
+### TLS 1.2 abbreviated-handshake and ClientHello validation
+
+The shared handshake reader also applies additional flow checks outside TLS 1.3:
+
+- In a resumed TLS 1.2 abbreviated handshake, messages that belong only to a full handshake are rejected after the ServerHello.
+- ClientHello processing checks the encoded extension structure and duplicate extension types before relying on extension offers.
+- ServerHello validation checks that the selected cipher suite was offered, while preserving the special legacy-fixture path where no ClientHello offer was observed.
+- TLS 1.3 downgrade-sentinel checks are applied when the ClientHello indicates support for modern version negotiation.
+
+These checks are protocol-flow validation around the typed message model, not merely field serialization rules.
+
+## 5. Real-code example: one handshake object, several output boundaries
+
+The TLS server integration in `test/applet/tlsserver/run_server.cpp` selects a backend and starts a session; handshake objects are processed beneath its `consumer_routine`. To study an isolated handshake/record relationship, compare the captured-record assertions in `test/testcase/tls/testcase_tls12_aead.cpp` with the message lifecycle diagram.
 
 ```text
 typed handshake message
@@ -122,7 +252,7 @@ typed handshake message
 
 The same handshake semantics do not imply the same transport encoding. The applet shows the live caller boundary; the focused testcase is for cryptographic record behavior, not a complete handshake transcript.
 
-## 4. Relationships
+## 6. Relationships
 - Parent module: [TLS implementation](../../README.md).
 - [TLS records](../record/README.md) — record framing and content dispatch.
 - [Extensions](../extension/README.md) — nested typed extension payloads.
@@ -132,7 +262,9 @@ The same handshake semantics do not imply the same transport encoding. The apple
 - [Trial TLS composer](../../../basic/trial-socket-composer.md) — source example for constructing and publishing handshake flights.
 - [QUIC](../../quic/README.md) — TLS handshake bytes carried by CRYPTO frames.
 
-## 5. References
+## 7. References
 - [RFC 5246 — TLS 1.2](https://www.rfc-editor.org/rfc/rfc5246)
 - [RFC 8446 — TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446)
 - [RFC 9147 — DTLS 1.3](https://www.rfc-editor.org/rfc/rfc9147)
+- [RFC 9846 — TLS 1.3 KeyUpdate and post-handshake behavior](https://www.rfc-editor.org/rfc/rfc9846)
+- [RFC 9973 — External PSK certificate authentication profile](https://www.rfc-editor.org/rfc/rfc9973)
