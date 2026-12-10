@@ -529,7 +529,7 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
                 hrr_retry_group_enforced = true;
             }
 
-            return_t compose_ret = session->get_tls_composer()->session_status_changed(status, from_server, 1000, [&](tls_session*, binary_t& wire) -> return_t {
+            return_t compose_ret = session->get_tls_composer()->session_status_changed(status, from_server, 1000, [&](tls_session* callback_session, binary_t& wire) -> return_t {
                 trace.add("server.send.begin", status, wire.size());
                 trace.add("server.send.record", wire.empty() ? 0 : wire[0], wire.size());
                 size_t sent = 0;
@@ -550,8 +550,8 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
                     ++final_server_hello_sent_count;
                     trace.add("server.final_server_hello.sent", static_cast<uint32>(send_ret), wire.size());
                 }
-                trace.add("server.recordno.tx", static_cast<uint32>(server_session->get_recordno(from_server)),
-                          static_cast<size_t>(server_session->get_recordno(from_client)));
+                trace.add("server.recordno.tx", static_cast<uint32>(callback_session->get_recordno(from_server)),
+                          static_cast<size_t>(callback_session->get_recordno(from_client)));
                 return errorcode_t::success;
             });
             trace.add("server.status.return", static_cast<uint32>(compose_ret), status);

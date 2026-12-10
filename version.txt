@@ -5,4 +5,4 @@ set (VERSION_MAJOR 1)
 set (VERSION_MINOR 151)
 set (VERSION_PATCH 12)
 # working svn revision
-set (VERSION_BUILD 1145)
+set (VERSION_BUILD 1146)
