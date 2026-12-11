@@ -77,12 +77,12 @@ void test_timescope(test_case& tc) {
         msleep(10);
     }
 
-    tc.begin("timescope_group.parent");
+    tc.begin("gpt.timescope_group.parent");
     {
         timescope scope(tc, "parent_scope");
         msleep(1);
     }
-    tc.begin("timescope_group.parent.child");
+    tc.begin("gpt.timescope_group.parent.child");
     {
         timescope scope(tc, "child_scope");
         msleep(1);
