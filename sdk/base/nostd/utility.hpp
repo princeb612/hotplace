@@ -249,8 +249,8 @@ enum seek_t {
 /**
  * @remarks
  *          where  0 seek_begin, 1 seek_set, 2 seek_end
- * @param   const container_t& c
- * @param   typename std::function<void(typename container_t::const_iterator, int)>
+ * @param[in] c - (const container_t&) Container to traverse.
+ * @param[in] f - (callback_t) Callback invoked with each const iterator and its position marker.
  */
 
 template <typename container_t, typename callback_t>
@@ -266,8 +266,8 @@ void for_each_const(const container_t& c, callback_t f) {
 }
 
 /**
- * @param container_t& c
- * @param typename std::function<void(typename container_t::iterator, int)> f
+ * @param[in] c - (container_t&) Container to traverse.
+ * @param[in] f - (callback_t) Callback invoked with each mutable iterator and its position marker.
  */
 template <typename container_t, typename callback_t>
 void for_each(container_t& c, callback_t f) {

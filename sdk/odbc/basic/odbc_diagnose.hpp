@@ -34,9 +34,9 @@ class HOTPLACE_ODBC_API odbc_diagnose {
 
     /**
      * @brief
-     * @param   INT     handle_type [IN]
-     * @param   HANDLE  handle      [IN]
-     * @return
+     * @param[in] handle_type - (INT)
+     * @param[in] handle - (HANDLE)
+
      * @sa
      * @remarks
      */
@@ -50,8 +50,7 @@ class HOTPLACE_ODBC_API odbc_diagnose {
    protected:
     /**
      * @brief   constructor
-     * @param
-     * @return
+
      * @sa
      * @remarks
      */

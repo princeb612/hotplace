@@ -1,7 +1,7 @@
-# HTTP/3 — Study Boundary & Current State
+# HTTP/3 — Frame Model and Integration Boundary
 
-> Edition 1 · Revision 1132
-> Source base : Revision 1132
+> Edition 1 · Revision 1149
+> Source base : Revision 1149
 
 ## Context
 
@@ -35,15 +35,17 @@ and QPACK. The HTTP server builder can select a QUIC service and `h3` ALPN, but 
 current `http_server::consume()` path dispatches HTTP/1.1 and HTTP/2 requests; it does
 not yet provide an equivalent HTTP/3 request-consumption path.
 
-## History
+## Learning Path
 
-HTTP/3 appears naturally after the study of HTTP/2, HPACK, QUIC, and QPACK. The
-project's current history records QUIC study around RFC 9001/9369 and HTTP/2 study
-around RFC 7541/7540/9113. The HTTP/3 area is therefore treated as a connected
-study/implementation area rather than as evidence of a completed HTTP/3 stack.
+HTTP/3 is easiest to approach after the HTTP/2 frame model, HPACK, and QUIC
+streams are understood. Start with the HTTP/3 frame boundary, then follow
+HEADERS into QPACK and DATA into the message body. Next, connect those frames
+to QUIC streams and distinguish them from QUIC packets and TLS handshake
+CRYPTO frames.
 
-No additional chronology is inferred here where the available record does not
-establish it.
+The HTTP/3 area is a connected study and implementation area; the presence
+of frame and QPACK components should not be read as a completed HTTP/3 server
+stack.
 
 ## Conceptual
 
@@ -202,14 +204,11 @@ UDP
 This flow is useful for keeping ownership clear: packetization and protection
 belong to QUIC/TLS documentation; HTTP message framing belongs here.
 
-## Study & Verification
+## Study Path
 
-The current HTTP/3 source should be read together with the surrounding study areas.
+### Compare HPACK and QPACK
 
-### HPACK and QPACK as a reading bridge
-
-The easiest way to connect the HTTP/2 and HTTP/3 documents is to keep the
-problem constant while changing the surrounding protocol model:
+Keep the HTTP header problem constant while changing the surrounding protocol:
 
 ```text
 HTTP/2 frame
@@ -224,105 +223,102 @@ Field Section
     ↓
 QPACK
     ↓
-QUIC stream / multiplexing
+QUIC stream
 ```
 
-This comparison explains why QPACK appears in the HTTP/3 story without making
-HPACK and QPACK one implementation layer.
+HPACK and QPACK solve related representation problems, but they belong to
+different protocol contexts and have different compression-state rules.
 
-### Related studies
+### Follow the surrounding layers
 
-- HTTP/2 frame study: `test/testcase/net/http/testcase_http2_frame.cpp`
+Useful study anchors:
+
+- HTTP/2 frame model: `test/testcase/net/http/testcase_http2_frame.cpp`
 - HTTP/2 vectors: `test/testcase/net/http/testvector_http2.cpp`
-- HPACK study: `test/testcase/net/hpack/`
-- QUIC packet/frame study: `sdk/net/tls/quic/`
-- HTTP/3 frame source: `sdk/net/http/http3/`
-- Active capture replay: `test/testcase/quic/testvector_pcap.cpp` + `testvector_pcap_http3.yml` (QUIC packet/stream processing only)
-- Inactive construction walkthrough: `test/testcase/quic/testcase_construct_quic.cpp` (its call is commented out in `sample.cpp`)
+- HPACK examples: `test/testcase/net/hpack/`
+- QUIC packet and stream model: `sdk/net/tls/quic/`
+- HTTP/3 frame model: `sdk/net/http/http3/`
+- QUIC capture replay: `test/testcase/quic/testvector_pcap.cpp` and
+  `testvector_pcap_http3.yml`
 
-The existing HTTP/3 source therefore provides useful implementation material, but
-the available project record does not justify describing the complete HTTP/3
-protocol stack as implemented and verified.
+The QUIC capture example is useful for following the packets and streams that
+carried HTTP/3 data. The broader construction walkthrough in
+`testcase_construct_quic.cpp` is source material, but its invocation is
+commented out in the normal QUIC testcase dispatcher.
 
-A useful future study path is:
-
-```text
-HTTP/2 Frame
-    │
-    ├── Header Block → HPACK
-    │
-    ▼
-HTTP/3 Frame
-    │
-    ├── Header Field Section → QPACK
-    │
-    ▼
-QUIC Stream
-    │
-    ▼
-QUIC Packet
-```
-
-This keeps HTTP/3 as a bridge between the already-studied HTTP/2/HPACK world and
-the QUIC/QPACK implementation areas without overstating project completion.
-
-## Cross-Topic Verification
-
-HTTP/3 verification must be read as a layered path because the current project does not claim a complete HTTP/3 stack. Existing QUIC capture replay demonstrates the lower transport boundary, while HTTP/3 frame/QPACK source provides protocol-specific study material; the replay handler does not invoke the HTTP/3 frame parser or QPACK decoder.
+## Cross-Topic Study
 
 ```text
-real HTTP/3 traffic
-        │
-      PCAPNG
-        │
-   QUIC packet replay
-        │
-   QUIC streams
-        │
- HTTP/3 frame study
-        │
-      QPACK
+HTTP/3 application semantics
+          │
+          ▼
+HTTP/3 frames
+          │
+          ├── HEADERS → QPACK field section
+          └── DATA    → body bytes
+          │
+          ▼
+QUIC stream reassembly
+          │
+          ▼
+QUIC frames / packets
+          │
+          ▼
+UDP transport
+
+TLS 1.3 handshake bytes
+          │
+          ▼
+QUIC CRYPTO frames
+          │
+          ▼
+QUIC packet protection
 ```
 
-This is a verification relationship, not a claim of end-to-end HTTP/3 server support. The current status boundary remains explicit in this document.
+This separates the application framing from the transport and security
+mechanisms. TLS provides handshake semantics and key-schedule material;
+QUIC carries those handshake bytes and owns packet protection; HTTP/3
+interprets the resulting QUIC stream bytes.
 
-## Capture-replay boundary
+## Following a Captured Exchange
 
-The active HTTP/3 capture-vector path is narrower than HTTP/3 frame verification. `testcase_testvector_pcap()` calls `play_yaml_pcap_http3()`, whose handler passes QUIC packet items to `quic_packets::read()` and therefore exercises QUIC packet/CRYPTO/STREAM processing and stream state. It does not call `http3_frame::read()` or QPACK decoding. The separate raw `TLS 1.3` items in that YAML handler currently return `errorcode_t::do_nothing`. This is QUIC replay for a capture containing HTTP/3 traffic, not HTTP/3 frame/QPACK end-to-end verification.
+The current HTTP/3 capture replay path reads QUIC packet items through
+`quic_packets::read()`. It follows QUIC packet protection, CRYPTO/STREAM
+processing, and stream state, but does not call `http3_frame::read()` or
+decode QPACK field sections. The TLS 1.3 item handler in that capture path
+does not feed ordinary TLS records into the TLS record parser.
 
 ```text
 HTTP/3 capture
       ↓
+PCAPNG / key log
+      ↓
 QUIC packet replay
       ↓
-QUIC / TLS state
+QUIC CRYPTO / STREAM state
       ↓
-HTTP/3 stream data
+HTTP/3 stream bytes
+      X
+HTTP/3 frame / QPACK decoding
 ```
 
-This keeps two questions separate: **can the implementation parse the captured QUIC packets and maintain the stream data that carried HTTP/3?** and **does it parse HTTP/3 frames/QPACK and connect the result to application request dispatch?** The active replay covers the former QUIC transport boundary only; HTTP/3 frame/QPACK parsing and server dispatch remain unverified integration work.
+The distinction is between reconstructing the QUIC transport that carried
+HTTP/3 and interpreting the HTTP/3 frames and QPACK data carried by its
+streams. The current replay path demonstrates the former, not the latter.
 
-## Status
+## Current Integration Boundary
 
-| Area | Current state |
-|---|---|
-| HTTP/3 frame source | Present |
-| Frame construction | Present |
-| QUIC relationship | Studied / implemented on QUIC side |
-| QPACK relationship | Connected study area |
-| Complete HTTP/3 stack | Not claimed |
-| HTTP/3 server integration | Not claimed |
-| HTTP/3 end-to-end verification | Not claimed |
+The source contains HTTP/3 frame representations and QPACK components, but
+the common HTTP server path is not an end-to-end HTTP/3 request path.
+`http_server_builder` can request a Trial QUIC listener and `h3` ALPN;
+`http_server::startup_server()` registers HTTP/1.1 and optional HTTP/2
+protocol handlers, and `http_server::consume()` dispatches HTTP/1.1 and
+HTTP/2 only. HTTP/3 frame parsing, QPACK decoding, and application request
+dispatch are not connected through that server path.
 
-The active capture-vector handler processes QUIC packet items through `quic_packets::read()` but does not call `http3_frame::read()` or QPACK decoding. `testcase_construct_quic()` contains an HTTP/3 stream/frame/QPACK construction walkthrough, but its call is commented out in the normal QUIC testcase dispatcher. The separately active QPACK tests are not direct HTTP/3 frame or server tests.
-
-The important status statement for Edition 1 is:
-
-> **HTTP/3 is a connected study and source area, not a completed project
-> implementation.**
-
-That distinction should remain visible until the implementation and verification
-actually progress.
+HTTP/3 is therefore a meaningful study and source area, but the presence of
+frame classes, a QUIC listener option, or QUIC capture replay should not be
+read as a completed HTTP/3 server implementation.
 
 ## Related Documents
 
@@ -347,7 +343,7 @@ HTTP/3 ──► QPACK
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1090            │
+│ Edition 1 · Revision 1149            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

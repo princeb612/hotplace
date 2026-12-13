@@ -2,7 +2,8 @@
 /**
  * @file   trial_server_socket_adapter.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Trial implementation of the server socket adapter for supported Trial
+ *         TLS, DTLS, QUIC, and QUIC2 socket schemes.
  *
  * Revision History
  * Date         Name                Description
@@ -30,8 +31,10 @@ class HOTPLACE_NET_API trial_server_socket_adapter : public server_socket_adapte
     trial_server_socket_adapter();
     virtual ~trial_server_socket_adapter();
 
+    /** @brief Map a secure server scheme to the corresponding Trial socket implementation. */
     virtual uint32 get_adapter_scheme(uint32 scheme, return_t& retcode);
 
+    /** @brief Register an ALPN protocol with the TLS advisor used by Trial sessions. */
     virtual return_t enable_alpn(const char* prot);
 
    protected:

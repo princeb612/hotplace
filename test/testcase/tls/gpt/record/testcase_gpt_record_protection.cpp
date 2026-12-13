@@ -540,8 +540,8 @@ static void test_tls13_inner_plaintext_padding_and_content_type() {
 }
 
 static void test_tls13_rejects_truncated_aead_record_before_tag_extraction() {
-    // Action: Action: feed protected TLS 1.3 records shorter than the AEAD authentication tag.
     // Scenario under test: TLS 1.3 rejects truncated AEAD records before extracting the tag.
+    // Action: feed protected TLS 1.3 records shorter than the AEAD authentication tag.
     // Expected: return bad_data when the record is shorter than its AEAD tag.
     _test_case.begin("TLS 1.3 rejects truncated AEAD records before extracting the tag");
 
@@ -599,8 +599,8 @@ static void test_tls13_rejects_truncated_aead_record_before_tag_extraction() {
 }
 
 static void test_tls12_rejects_truncated_aead_explicit_nonce() {
-    // Action: Action: feed protected TLS 1.2 records shorter than the explicit nonce field.
     // Scenario under test: TLS 1.2 rejects truncated AEAD explicit nonces before reading them.
+    // Action: feed protected TLS 1.2 records shorter than the explicit nonce field.
     // Expected: reject ciphertext shorter than the TLS 1.2 explicit nonce.
     _test_case.begin("TLS 1.2 rejects truncated AEAD explicit nonces before reading them");
 
@@ -625,9 +625,9 @@ static void test_tls12_rejects_truncated_aead_explicit_nonce() {
 }
 
 static void test_tls13_early_data_limit_excludes_padding() {
-    // Action: Action: compare padded TLSInnerPlaintext records with their application-data byte counts.
     // Scenario under test: the NewSessionTicket early-data limit counts
     // Application Data plaintext, excluding TLSInnerPlaintext type and padding.
+    // Action: compare padded TLSInnerPlaintext records with their application-data byte counts.
     // Expected: padded records consume only their application content bytes.
     _test_case.begin("TLS 1.3 early-data limit excludes TLSInnerPlaintext padding");
 

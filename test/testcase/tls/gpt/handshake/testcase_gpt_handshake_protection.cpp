@@ -15,6 +15,8 @@ static void test_tls13_handshake_protection_duplicate_server_hello_guards() {
     // Scenario under test: TLS 1.3 rejects duplicate or out-of-phase ServerHello messages.
     // Action: exercise the plaintext reader, writer, and phase-validation paths.
     // Expected: reject duplicate ServerHello messages and roll back partial record output.
+
+    _test_case.begin("TLS 1.3 rejects duplicate or out-of-phase ServerHello messages");
     {
         tls_session writer;
         writer.set_type(session_type_t::tls);
@@ -236,6 +238,8 @@ static void test_tls13_handshake_protection_server_hello_scheduling() {
     // Scenario under test: TLS 1.3 ServerHello scheduling changes record protection and sequence numbers.
     // Action: run the initial ServerHello, early-data, and HelloRetryRequest scheduling paths.
     // Expected: activate only the appropriate handshake protection and preserve early-data state.
+
+    _test_case.begin("TLS 1.3 ServerHello scheduling changes record protection and sequence numbers");
     {
         tls_session session;
         session.get_tls_protection().set_tls_version(tls1_3);
@@ -302,6 +306,8 @@ static void test_tls13_post_server_hello_fatal_reset_and_reuse(const char* funct
     // Scenario under test: TLS 1.3 fatal plaintext-handshake errors reset handshake cursors without disabling protection.
     // Action: reject plaintext EncryptedExtensions after ServerHello, then process a fatal alert and a new connection ClientHello.
     // Expected: reset aggregate and directional handshake state, retain active protection, and allow a fresh connection.
+
+    _test_case.begin("TLS 1.3 fatal plaintext-handshake errors reset handshake cursors without disabling protection");
     {
         tls_session reader;
         reader.set_type(session_type_t::tls);
@@ -371,6 +377,8 @@ static void test_tls13_post_server_hello_rejects_plaintext_handshake_records(con
     // Scenario under test: TLS 1.3 plaintext ClientHello and ServerHello are rejected after the final ServerHello.
     // Action: parse out-of-phase plaintext ClientHello and duplicate ServerHello records in both directions.
     // Expected: reject each record with one fatal unexpected_message while preserving active protection.
+
+    _test_case.begin("TLS 1.3 plaintext ClientHello and ServerHello are rejected after the final ServerHello");
     auto verify_rejected_plaintext = [&](tls_direction_t dir, const binary_t& record, const char* message) -> void {
         tls_session reader;
         reader.set_type(session_type_t::tls);
@@ -435,6 +443,7 @@ static void test_tls13_hrr_plaintext_window_and_duplicate_server_hello_guards(co
     // Action: reject duplicate post-HRR ServerHello, test its writer guard, and allow valid resumed or retry plaintext messages.
     // Expected: keep valid retry transitions available and reject duplicate plaintext ServerHello.
 
+    _test_case.begin("HelloRetryRequest preserves the ClientHello2 plaintext window but closes it after the final ServerHello");
     {
         tls_session writer;
         writer.set_type(session_type_t::tls);
@@ -516,6 +525,8 @@ static void test_tls13_rejects_second_hrr_after_retry_client_hello(const char* f
     // Scenario under test: TLS 1.3 server rejects a second HelloRetryRequest.
     // Action: execute ServerHello post-processing once for the initial HRR and again after the retry ClientHello.
     // Expected: terminate the handshake with one fatal unexpected_message on the second HRR.
+
+    _test_case.begin("TLS 1.3 server rejects a second HelloRetryRequest");
     {
         // Exercise the production ServerHello postprocess branch that handles
         // a second HelloRetryRequest. With no negotiated key-share group,
@@ -566,11 +577,8 @@ static void test_tls13_handshake_protection_post_server_hello_plaintext_guards()
 }
 
 static void test_tls13_handshake_protection_transition() {
-    // Scenario under test: TLS 1.3 handshake protection transition.
-    // Action: run the focused duplicate-message, scheduling, and post-ServerHello guards.
-    // Expected: enforce the plaintext-to-protected handshake transition in both directions.
-    _test_case.begin("TLS 1.3 handshake protection transition");
-
+    // Ordered dispatcher: duplicate-message guards, ServerHello scheduling,
+    // then post-ServerHello and HRR plaintext-window validation.
     test_tls13_handshake_protection_duplicate_server_hello_guards();
     test_tls13_handshake_protection_server_hello_scheduling();
     test_tls13_handshake_protection_post_server_hello_plaintext_guards();

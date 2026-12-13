@@ -2,7 +2,8 @@
 /**
  * @file   qpack_dynamic_table.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Per-connection QPACK dynamic table, including insertion acknowledgement
+ *         and eviction state shared by HTTP/3 header compression.
  *
  * Revision History
  * Date         Name                Description
@@ -16,6 +17,11 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief QPACK dynamic table state for an HTTP/3 connection.
+ * @details Maintains entries and acknowledgement state used by QPACK field sections
+ *          and its encoder/decoder instruction streams. Keep state scoped to a connection.
+ */
 class HOTPLACE_NET_API qpack_dynamic_table : public http_dynamic_table {
    public:
     qpack_dynamic_table();
@@ -25,12 +31,12 @@ class HOTPLACE_NET_API qpack_dynamic_table : public http_dynamic_table {
     virtual void dump(const std::string& desc, std::function<void(const char*, size_t)> f) const;
 
     /**
-     * @brief   QPACK query function
-     * @param   int cmd [in] see header_compression_cmd_t
-     * @param   void* req [in]
-     * @param   size_t reqsize [in]
-     * @param   void* resp [out]
-     * @param   size_t& respsize [inout]
+     * @brief   Process a QPACK-specific dynamic-table query command.
+     * @param[in] cmd - (int) see header_compression_cmd_t
+     * @param[in] req - (void*)
+     * @param[in] reqsize - (size_t)
+     * @param[out] resp - (void*)
+     * @param[in,out] respsize - (size_t&)
      * @return  error code (see error.hpp)
      */
     virtual return_t query(int cmd, void* req, size_t reqsize, void* resp, size_t& respsize) const;

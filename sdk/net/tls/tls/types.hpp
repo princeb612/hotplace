@@ -2,7 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Forward declarations for TLS/DTLS record, handshake, and extension
+ *         implementations, keeping the TLS public type dependencies lightweight.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,7 @@
 namespace hotplace {
 namespace net {
 
-// record
+// Record classes and their collection/builder interfaces.
 class dtls13_ciphertext;
 class tls_record;
 class tls_record_ack;
@@ -29,7 +30,7 @@ class tls_record_handshake;
 class tls_record_unknown;
 class tls_records;
 
-// handshake
+// Handshake message classes and their collection/builder interfaces.
 class dtls_handshake_fragmented;
 class tls_handshake;
 class tls_handshake_builder;
@@ -48,7 +49,7 @@ class tls_handshake_server_key_exchange;
 class tls_handshake_unknown;
 class tls_handshakes;
 
-// extension
+// Handshake extension classes and their collection/builder interfaces.
 class tls_extension;
 class tls_extension_alpn;
 class tls_extension_alps;

@@ -91,13 +91,13 @@ class HOTPLACE_IO_API lalr1_parser : public parser_t {
 
     /**
      * @remarks perform dynamically generated table-based parsing
-     * @param   const std::vector<parser_token>& tokens [in]
-     * @param   parse_tree* pt [outopt] generate parse tree if necessary
+     * @param[in] tokens - (const std::vector<parser_token>&)
+     * @param[out] pt - (parse_tree* optional) generate parse tree if necessary
      */
     virtual return_t parse(const std::vector<parser_token>& tokens, parse_tree* pt = nullptr);
     /**
      * @brief   action and goto table
-     * @param   binary_parsing_table* table [in]
+     * @param[in] table - (binary_parsing_table*)
      */
     virtual return_t build(binary_parsing_table* table);
 

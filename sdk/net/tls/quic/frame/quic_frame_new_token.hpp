@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_new_token.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC NEW_TOKEN frame codec for delivering a token that a client may
+ *         present in a subsequent Initial packet.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,13 @@
 namespace hotplace {
 namespace net {
 
-// RFC 9000 19.7.  NEW_TOKEN Frames
+/**
+ * @brief QUIC NEW_TOKEN frame.
+ * @details Carries a length-prefixed token from the server to the client for use in a
+ *          later connection attempt. The current declaration exposes the frame codec
+ *          through the inherited read/write interface.
+ * @see RFC 9000 §19.7 NEW_TOKEN Frames
+ */
 class HOTPLACE_NET_API quic_frame_new_token : public quic_frame {
    public:
     quic_frame_new_token(tls_session* session);

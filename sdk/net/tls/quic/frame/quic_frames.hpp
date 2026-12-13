@@ -2,7 +2,8 @@
 /**
  * @file   quic_frames.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Ordered collection and batch codec for QUIC frames carried in one packet
+ *         payload, with helpers for constructing ordinary and HTTP/3 stream frames.
  *
  * Revision History
  * Date         Name                Description
@@ -14,10 +15,6 @@
  *
  * RFC 9000 QUIC: A UDP-Based Multiplexed and Secure Transport
  * RFC 9001 Using TLS to Secure QUIC
- *
- * OpenSSL 3.2 and later features support for the QUIC transport protocol.
- * Currently, only client connectivity is supported.
- * This man page describes the usage of QUIC client functionality for both existing and new applications.
  *
  */
 
@@ -32,6 +29,17 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Collection and codec for QUIC frames in one packet payload.
+ * @details read()/write() parse or serialize frames in wire order. The collection can
+ *          construct frame types directly or select HTTP/3-aware STREAM frames through
+ *          add_h3(). Its underlying TLS container provides reference management and a
+ *          distinct-type policy that callers can inspect or adjust through get_container().
+ * @example
+ *          quic_frames frames(session);
+ *          frames.add(quic_frame_type_ping, session);
+ *          frames.write(from_client, payload);
+ */
 class HOTPLACE_NET_API quic_frames {
    public:
     /**
@@ -43,8 +51,10 @@ class HOTPLACE_NET_API quic_frames {
      */
     quic_frames(tls_session* session);
 
+    /** @brief Parse consecutive QUIC frames from a packet payload. */
     return_t read(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
     return_t read(tls_direction_t dir, const binary_t& bin);
+    /** @brief Serialize the stored frames in insertion order. */
     return_t write(tls_direction_t dir, binary_t& bin);
 
     /**
@@ -52,6 +62,7 @@ class HOTPLACE_NET_API quic_frames {
      */
     return_t add(quic_frame* frame, bool upref = false);
     quic_frames& add(quic_frame_t type, tls_session* session, std::function<return_t(quic_frame*)> func = nullptr, bool upref = false);
+    /** @brief Construct and append an HTTP/3-aware frame for the selected stream context. */
     quic_frames& add_h3(quic_frame_t type, tls_session* session, std::function<return_t(quic_frame*)> func = nullptr, bool upref = false);
     quic_frames& operator<<(quic_frame* frame);
     return_t for_each(std::function<return_t(quic_frame*)> func);
@@ -67,6 +78,7 @@ class HOTPLACE_NET_API quic_frames {
     /**
      * return true if there is any frame other than ACK, PADDING
      */
+    /** @brief Return true when the collection contains a frame other than ACK or PADDING. */
     bool is_significant();
 
     t_tls_distinct_container<quic_frame*, uint64>& get_container();

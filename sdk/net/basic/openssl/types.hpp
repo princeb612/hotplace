@@ -2,8 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
- *
+ * @desc   OpenSSL backend type include boundary for the shared basic socket layer.
+ *         Backend-specific public declarations are included by their owning headers.
  * Revision History
  * Date         Name                Description
  */

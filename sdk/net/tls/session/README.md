@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -91,11 +91,16 @@ This prevents an unauthenticated ticket received in an incomplete handshake from
 
 A TLS 1.3 resumption ticket is a per-identity record. It binds the ticket identity and PSK to the issuing connection's SNI, negotiated ALPN, TLS version, cipher suite/hash, lifetime, issuance timestamp, ticket age_add, nonce, and max_early_data_size. Several tickets from one connection can therefore have different eligibility and 0-RTT limits.
 
-The session keeps three distinct credential stores:
+The session keeps four distinct credential stores:
 
 - TLS 1.3 resumption-ticket store: ticket identity and per-ticket metadata.
 - TLS 1.2 resumption-ticket store: the TLS 1.2 session-ticket representation.
-- External PSK store: configured external identities/PSKs, separate from tickets issued by a previous TLS session.
+- External PSK store: configured ordinary external identities/PSKs, separate from tickets issued by a previous TLS session.
+- Imported PSK store: RFC 9258 ImportedIdentity records and diversified IPSKs, with their target protocol/KDF and configured SNI/ALPN scope.
+
+Imported PSKs are provisioned through the session's imported-PSK store and are not merged into the ordinary external-PSK store. The resumption-only duplicate operation copies only TLS 1.3 resumption-ticket entries; it does not copy the TLS 1.2 ticket store, ordinary external PSKs, or imported PSKs. A new connection must receive its own application provisioning for those credential classes.
+
+The stores clear PSK bytes when credentials are replaced, removed, or destroyed. Lookup APIs also clear a caller-reused output record before returning a new match or a miss. Separately, the handshake path clears transient offer copies and provisional Early Secret/binder values on mismatch, parse failure, rollback, and credential-collision retry. Store lifetime and handshake-temporary lifetime are different ownership boundaries.
 
 A resumption-only duplicate is intentionally a fresh session. tls_session::duplicate(tls_session_copy_t::resumption) creates a new session of the same transport type and copies the TLS 1.3 resumption-ticket entries by value. It does not copy the old handshake status, record counters, traffic secrets, active protection state, TLS 1.2 ticket store, or external PSK store.
 
@@ -219,6 +224,8 @@ UDP datagram + peer address
 ```
 
 The peer cookie isolates each sender's ordering state. The pool orders records that have arrived; it does not reconstruct missing records or replace handshake-flight retransmission. The bounded pool also prevents out-of-order arrivals from accumulating without limit. Record sequence ordering is distinct from the DTLS handshake message sequence.
+
+The current per-peer pool holds at most 100 queued records. A duplicate (epoch, sequence) key keeps the first queued record; stale records are discarded. When the pool is full, the exact next expected record is still admitted so a full window cannot block progress, while other out-of-order arrivals are dropped. consume() returns only the next expected record; if a later record is queued while the expected one is missing, it returns not_ready rather than skipping the gap. A ChangeCipherSpec record advances the expected epoch and resets the record sequence to zero.
 
 ### DTLS record publication
 

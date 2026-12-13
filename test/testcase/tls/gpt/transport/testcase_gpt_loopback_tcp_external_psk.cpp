@@ -20,7 +20,8 @@
 
 void test_tls13_external_psk_bad_binder_loopback_tcp();
 
-static return_t test_tls13_send_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_context, tls_session* session, tls_session* client_session, unsigned timeout) {
+static return_t test_tls13_send_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_context, tls_session* session,
+                                                      tls_session* client_session, unsigned timeout) {
     if ((nullptr == server_context) || (nullptr == session) || (nullptr == client_session)) {
         return errorcode_t::invalid_parameter;
     }
@@ -577,31 +578,32 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
                 hrr_retry_group_enforced = true;
             }
 
-            return_t compose_ret = session->get_tls_composer()->session_status_changed(status, from_server, 1000, [&](tls_session* callback_session, binary_t& wire) -> return_t {
-                trace.add("server.send.begin", status, wire.size());
-                trace.add("server.send.record", wire.empty() ? 0 : wire[0], wire.size());
-                size_t sent = 0;
-                return_t send_ret = server_socket.naive_tcp_server_socket::send(server_context, reinterpret_cast<const char*>(wire.data()), wire.size(), &sent);
-                trace.add("server.send", static_cast<uint32>(send_ret), sent);
-                if (errorcode_t::success != send_ret) {
-                    return send_ret;
-                }
-                if (sent != wire.size()) {
-                    trace.add("server.send.partial", static_cast<uint32>(errorcode_t::send_failure), sent);
-                    return errorcode_t::send_failure;
-                }
-                if (test_tls13_wire_is_hello_retry_request(wire)) {
-                    hrr_sent = true;
-                    ++hrr_count;
-                    trace.add("server.hrr.sent", static_cast<uint32>(send_ret), wire.size());
-                } else if ((wire.size() > 6) && (0x16 == wire[0]) && (0x02 == wire[5])) {
-                    ++final_server_hello_sent_count;
-                    trace.add("server.final_server_hello.sent", static_cast<uint32>(send_ret), wire.size());
-                }
-                trace.add("server.recordno.tx", static_cast<uint32>(callback_session->get_recordno(from_server)),
-                          static_cast<size_t>(callback_session->get_recordno(from_client)));
-                return errorcode_t::success;
-            });
+            return_t compose_ret =
+                session->get_tls_composer()->session_status_changed(status, from_server, 1000, [&](tls_session* callback_session, binary_t& wire) -> return_t {
+                    trace.add("server.send.begin", status, wire.size());
+                    trace.add("server.send.record", wire.empty() ? 0 : wire[0], wire.size());
+                    size_t sent = 0;
+                    return_t send_ret = server_socket.naive_tcp_server_socket::send(server_context, reinterpret_cast<const char*>(wire.data()), wire.size(), &sent);
+                    trace.add("server.send", static_cast<uint32>(send_ret), sent);
+                    if (errorcode_t::success != send_ret) {
+                        return send_ret;
+                    }
+                    if (sent != wire.size()) {
+                        trace.add("server.send.partial", static_cast<uint32>(errorcode_t::send_failure), sent);
+                        return errorcode_t::send_failure;
+                    }
+                    if (test_tls13_wire_is_hello_retry_request(wire)) {
+                        hrr_sent = true;
+                        ++hrr_count;
+                        trace.add("server.hrr.sent", static_cast<uint32>(send_ret), wire.size());
+                    } else if ((wire.size() > 6) && (0x16 == wire[0]) && (0x02 == wire[5])) {
+                        ++final_server_hello_sent_count;
+                        trace.add("server.final_server_hello.sent", static_cast<uint32>(send_ret), wire.size());
+                    }
+                    trace.add("server.recordno.tx", static_cast<uint32>(callback_session->get_recordno(from_server)),
+                              static_cast<size_t>(callback_session->get_recordno(from_client)));
+                    return errorcode_t::success;
+                });
             trace.add("server.status.return", static_cast<uint32>(compose_ret), status);
             return compose_ret;
         });
@@ -661,7 +663,8 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
             }
             trace.add("server.tls_read", static_cast<uint32>(server_ret), available);
             trace.add("server.tls.dispatch", static_cast<uint32>(server_ret), server_session->get_session_status());
-            trace.add("server.recordno.rx", static_cast<uint32>(server_session->get_recordno(from_client)), static_cast<size_t>(server_session->get_recordno(from_server)));
+            trace.add("server.recordno.rx", static_cast<uint32>(server_session->get_recordno(from_client)),
+                      static_cast<size_t>(server_session->get_recordno(from_server)));
             // The production ServerHello writer can return warn_retry after the
             // HRR record has been sent. Keep this connection alive for ClientHello2.
             if (force_hrr && (1 == hrr_count) && (errorcode_t::warn_retry == server_ret)) {
@@ -840,7 +843,7 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
     }
 }
 
-void test_tls13_external_psk_loopback_tcp() {
+void testcase_gpt_loopback_tcp_external_psk() {
     // Start with the successful ordinary external-PSK baseline.
     _test_case.begin("gpt.loopback_tcp.pha.psk.ordinary");
     {

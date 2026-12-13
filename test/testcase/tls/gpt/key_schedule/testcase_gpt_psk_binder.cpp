@@ -154,10 +154,13 @@ static void configure_tls13_psk_binder_resumption(tls_session& session, const tl
     protection.get_secrets().assign(tls_secret_t::empty_hash, empty_hash);
 }
 
-static void test_tls13_psk_binder_rejects_incomplete_offers(const char* function_name, const tls13_psk_binder_test_context& context) {
+static void test_tls13_psk_binder_rejects_incomplete_offers() {
     // Scenario under test: incomplete and incorrectly ordered TLS 1.3 PSK offers.
     // Action: serialize ClientHello with missing psk_key_exchange_modes or a non-final pre_shared_key extension.
     // Expected: reject incomplete PSK offers without emitting malformed ClientHello bytes.
+    _test_case.begin("TLS 1.3 PSK ClientHello offer prerequisites");
+    const char* function_name = __FUNCTION__;
+    const tls13_psk_binder_test_context context;
     tls_session missing_modes_client;
     configure_tls13_psk_binder_resumption(missing_modes_client, context);
     auto missing_modes_hello = new tls_handshake_client_hello(&missing_modes_client);
@@ -239,40 +242,93 @@ static bool test_tls13_psk_binder_build_clienthello(const char* function_name, t
     return true;
 }
 
-static void test_tls13_psk_binder_rejects_malformed_offers(const char* function_name, tls13_psk_binder_test_context& context) {
+static bool test_tls13_psk_binder_locate_psk_extension(tls13_psk_binder_test_context& context) {
+    const binary_t& wire = context.wire;
+    if (wire.size() < 5 + 4 + 2 + 32 + 1) {
+        return false;
+    }
+
+    size_t pos = 5 + 4 + 2 + 32;
+    size_t session_id_length = wire[pos++];
+    if (session_id_length > wire.size() - pos) {
+        return false;
+    }
+    pos += session_id_length;
+
+    if (wire.size() - pos < sizeof(uint16)) {
+        return false;
+    }
+    size_t cipher_suites_length = test_read_u16(wire, pos);
+    pos += sizeof(uint16);
+    if (cipher_suites_length > wire.size() - pos) {
+        return false;
+    }
+    pos += cipher_suites_length;
+
+    if (pos >= wire.size()) {
+        return false;
+    }
+    size_t compression_methods_length = wire[pos++];
+    if (compression_methods_length > wire.size() - pos) {
+        return false;
+    }
+    pos += compression_methods_length;
+
+    if (wire.size() - pos < sizeof(uint16)) {
+        return false;
+    }
+    context.extension_block = pos + sizeof(uint16);
+    size_t extensions_length = test_read_u16(wire, pos);
+    if (extensions_length != wire.size() - context.extension_block) {
+        return false;
+    }
+
+    context.psk_offset = context.extension_block;
+    context.psk_size = 0;
+    const size_t extensions_end = context.extension_block + extensions_length;
+    while (context.psk_offset <= extensions_end && extensions_end - context.psk_offset >= 4) {
+        uint16 extension_type = test_read_u16(wire, context.psk_offset);
+        uint16 extension_size = test_read_u16(wire, context.psk_offset + 2);
+        if (extension_size > extensions_end - context.psk_offset - 4) {
+            return false;
+        }
+        if (static_cast<uint16>(tls_extension_type_t::pre_shared_key) == extension_type) {
+            context.psk_size = 4 + extension_size;
+            break;
+        }
+        context.psk_offset += 4 + extension_size;
+    }
+
+    return (context.psk_size > 0) && (context.psk_offset + context.psk_size == wire.size());
+}
+
+static void test_tls13_psk_binder_rejects_malformed_offers() {
     // Scenario under test: malformed TLS 1.3 pre_shared_key extension encodings.
     // Action: reorder extensions and corrupt identity, binder, or modes vectors in serialized ClientHello.
     // Expected: reject each malformed offer with the appropriate fatal alert.
+    _test_case.begin("TLS 1.3 malformed PSK offer encodings");
+    const char* function_name = __FUNCTION__;
+    tls13_psk_binder_test_context context;
+    if (false == test_tls13_psk_binder_build_clienthello(function_name, context)) {
+        return;
+    }
     return_t ret = errorcode_t::success;
     const binary_t& wire = context.wire;
+    if (false == test_tls13_psk_binder_locate_psk_extension(context)) {
+        _test_case.assert(false, function_name, "locate the final pre_shared_key extension in the serialized ClientHello");
+        return;
+    }
+    const size_t extension_block = context.extension_block;
+    const size_t psk_offset = context.psk_offset;
+    const size_t psk_size = context.psk_size;
     // Move the PSK extension ahead of the other ClientHello extensions.
     // The server must reject this before attempting to validate the binder.
-    size_t& extension_block = context.extension_block;
-    extension_block = 5 + 4 + 2 + 32;
-    extension_block += 1 + wire[extension_block];  // legacy_session_id
-    uint16 cipher_suites_size = (static_cast<uint16>(wire[extension_block]) << 8) | wire[extension_block + 1];
-    extension_block += 2 + cipher_suites_size;
-    extension_block += 1 + wire[extension_block];  // legacy_compression_methods
-    extension_block += 2;                          // extensions length
-    size_t& psk_offset = context.psk_offset;
-    psk_offset = extension_block;
-    size_t& psk_size = context.psk_size;
-    psk_size = 0;
-    while (psk_offset + 4 <= wire.size()) {
-        uint16 extension_type = (static_cast<uint16>(wire[psk_offset]) << 8) | wire[psk_offset + 1];
-        uint16 extension_size = (static_cast<uint16>(wire[psk_offset + 2]) << 8) | wire[psk_offset + 3];
-        if (static_cast<uint16>(tls_extension_type_t::pre_shared_key) == extension_type) {
-            psk_size = 4 + extension_size;
-            break;
-        }
-        psk_offset += 4 + extension_size;
-    }
-    _test_case.assert((psk_size > 0) && (psk_offset + psk_size == wire.size()), function_name, "locate the final pre_shared_key extension in the serialized ClientHello");
     if ((psk_size > 0) && (psk_offset + psk_size == wire.size())) {
         binary_t non_final_psk = wire;
         binary_t psk_extension(non_final_psk.begin() + psk_offset, non_final_psk.end());
-        non_final_psk.erase(non_final_psk.begin() + psk_offset, non_final_psk.end());
-        non_final_psk.insert(non_final_psk.begin() + extension_block, psk_extension.begin(), psk_extension.end());
+        binary_stream non_final_psk_stream(non_final_psk);
+        non_final_psk_stream.erase(psk_offset, psk_size).insert(extension_block, psk_extension);
+        non_final_psk = std::move(non_final_psk_stream.get());
 
         tls_session ordering_server;
         configure_tls13_psk_binder_resumption(ordering_server, context);
@@ -351,7 +407,9 @@ static void test_tls13_psk_binder_rejects_malformed_offers(const char* function_
         }
         _test_case.assert(modes_size > 0, function_name, "locate psk_key_exchange_modes in the valid ClientHello");
         if (modes_size > 0) {
-            missing_modes_wire.erase(missing_modes_wire.begin() + modes_offset, missing_modes_wire.begin() + modes_offset + modes_size);
+            binary_stream missing_modes_stream(missing_modes_wire);
+            missing_modes_stream.erase(modes_offset, modes_size);
+            missing_modes_wire = std::move(missing_modes_stream.get());
             test_replace_wire_field(missing_modes_wire, extension_block - 2, sizeof(uint16), static_cast<uint16>(test_read_u16(wire, extension_block - 2) - modes_size));
             test_replace_wire_field(missing_modes_wire, 6, 3, test_read_u24(wire, 6) - static_cast<uint32>(modes_size));
             test_replace_wire_field(missing_modes_wire, 3, sizeof(uint16), static_cast<uint16>(test_read_u16(wire, 3) - modes_size));
@@ -368,11 +426,21 @@ static void test_tls13_psk_binder_rejects_malformed_offers(const char* function_
     }
 }
 
-static void test_tls13_psk_binder_server_validates_offers(const char* function_name, const tls13_psk_binder_test_context& context) {
+static void test_tls13_psk_binder_server_validates_offers() {
     // Scenario under test: server-side TLS 1.3 PSK binder validation and identity selection.
     // Action: parse single- and multi-identity ClientHello offers with valid and malformed binders.
     // Expected: validate the selected identity, retire expired tickets, and reject malformed trailing entries.
+    _test_case.begin("TLS 1.3 server PSK binder validation and identity selection");
+    const char* function_name = __FUNCTION__;
+    tls13_psk_binder_test_context context;
+    if (false == test_tls13_psk_binder_build_clienthello(function_name, context)) {
+        return;
+    }
     const binary_t& wire = context.wire;
+    if (false == test_tls13_psk_binder_locate_psk_extension(context)) {
+        _test_case.assert(false, function_name, "locate the final pre_shared_key extension in the serialized ClientHello");
+        return;
+    }
     const uint32 ticket_age_add = context.ticket_age_add;
     const uint32 ticket_lifetime = context.ticket_lifetime;
     const binary_t& ticket = context.ticket;
@@ -388,9 +456,31 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
     _test_case.test(ret, function_name, "server parses and validates the generated ClientHello binder");
     if (errorcode_t::success == ret) {
         _test_case.assert(tls_flow_t::zero_rtt == server.get_tls_protection().get_flow(), function_name, "accept the matching PSK and enter the resumption flow");
-        _test_case.assert(!server.get_tls_protection().get_secrets().get(tls_secret_t::resumption_binder_hash).empty(), function_name,
-                          "retain the validated binder transcript hash");
+        auto& server_secrets = server.get_tls_protection().get_secrets();
+        _test_case.assert(!server_secrets.get(tls_secret_t::resumption_binder_hash).empty(), function_name,
+                          "retain the validated binder transcript hash in learning mode");
+        _test_case.assert(!server_secrets.get(tls_secret_t::resumption_binder_key).empty() && !server_secrets.get(tls_secret_t::resumption_finished_key).empty() &&
+                              !server_secrets.get(tls_secret_t::resumption_finished).empty(),
+                          function_name, "retain the complete PSK binder calculation in learning mode");
         _test_case.assert(1 == server.get_keyvalue().get(session_client_psk_identity_count), function_name, "record the single identity offered in the ClientHello");
+    }
+
+    // The service-mode path must complete the same binder validation while
+    // retiring all diagnostic binder intermediates after their calculation.
+    tls_session lightweight_server;
+    configure_tls13_psk_binder_resumption(lightweight_server, context);
+    lightweight_server.get_keyvalue().set(session_conf_lightweight_session, 1);
+    tls_records lightweight_records;
+    ret = lightweight_records.read(&lightweight_server, from_client, wire);
+    _test_case.test(ret, function_name, "validate the generated ClientHello binder in lightweight mode");
+    if (errorcode_t::success == ret) {
+        auto& lightweight_secrets = lightweight_server.get_tls_protection().get_secrets();
+        _test_case.assert(lightweight_secrets.get(tls_secret_t::resumption_binder_hash).empty() && lightweight_secrets.get(tls_secret_t::resumption_binder_key).empty() &&
+                              lightweight_secrets.get(tls_secret_t::resumption_finished_key).empty() &&
+                              lightweight_secrets.get(tls_secret_t::resumption_finished).empty(),
+                          function_name, "discard all PSK binder intermediates in lightweight mode");
+        _test_case.assert(tls_flow_t::zero_rtt == lightweight_server.get_tls_protection().get_flow(), function_name,
+                          "preserve the accepted PSK resumption flow after binder cleanup");
     }
 
     // Offer an unknown identity first and the cached ticket second. The
@@ -544,14 +634,12 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
                     const size_t first_age_offset = psk_offset + 11;
                     if ((first_age_offset <= duplicate_identity_stream.size()) && (duplicate_identity_stream.size() - first_age_offset >= sizeof(uint32))) {
                         duplicate_identity_stream.insert(first_age_offset, ticket_age_add + ticket_lifetime * 1000 + 1000);
-                        duplicate_identity_stream.get().erase(duplicate_identity_stream.get().begin() + first_age_offset + sizeof(uint32),
-                                                              duplicate_identity_stream.get().begin() + first_age_offset + 2 * sizeof(uint32));
+                        duplicate_identity_stream.erase(first_age_offset + sizeof(uint32), sizeof(uint32));
                     }
                     const size_t second_age_offset = psk_offset + 20;
                     if ((second_age_offset <= duplicate_identity_stream.size()) && (duplicate_identity_stream.size() - second_age_offset >= sizeof(uint32))) {
                         duplicate_identity_stream.insert(second_age_offset, ticket_age_add + 25);
-                        duplicate_identity_stream.get().erase(duplicate_identity_stream.get().begin() + second_age_offset + sizeof(uint32),
-                                                              duplicate_identity_stream.get().begin() + second_age_offset + 2 * sizeof(uint32));
+                        duplicate_identity_stream.erase(second_age_offset + sizeof(uint32), sizeof(uint32));
                     }
                     duplicate_identity_wire = std::move(duplicate_identity_stream.get());
 
@@ -597,8 +685,7 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
                     if ((first_usable_age_offset <= first_usable_duplicate_stream.size()) &&
                         (first_usable_duplicate_stream.size() - first_usable_age_offset >= sizeof(uint32))) {
                         first_usable_duplicate_stream.insert(first_usable_age_offset, ticket_age_add + 25);
-                        first_usable_duplicate_stream.get().erase(first_usable_duplicate_stream.get().begin() + first_usable_age_offset + sizeof(uint32),
-                                                                  first_usable_duplicate_stream.get().begin() + first_usable_age_offset + 2 * sizeof(uint32));
+                        first_usable_duplicate_stream.erase(first_usable_age_offset + sizeof(uint32), sizeof(uint32));
                     }
                     first_usable_duplicate_wire = std::move(first_usable_duplicate_stream.get());
 
@@ -675,10 +762,16 @@ static void test_tls13_psk_binder_server_validates_offers(const char* function_n
     }
 }
 
-static void test_tls13_psk_binder_unknown_identity_and_tampering(const char* function_name, const tls13_psk_binder_test_context& context) {
+static void test_tls13_psk_binder_unknown_identity_and_tampering() {
     // Scenario under test: unknown and tampered TLS 1.3 PSK identities and binders.
     // Action: offer an unknown identity, then modify a valid ClientHello binder.
     // Expected: fall back to a full handshake for unknown identities and report decrypt_error for a modified binder.
+    _test_case.begin("TLS 1.3 unknown PSK identity and binder tampering");
+    const char* function_name = __FUNCTION__;
+    tls13_psk_binder_test_context context;
+    if (false == test_tls13_psk_binder_build_clienthello(function_name, context)) {
+        return;
+    }
     // An identity unknown to this server must be ignored rather than treated
     // as a fatal protocol error; continue with the full-handshake path.
     const binary_t& wire = context.wire;
@@ -709,23 +802,21 @@ static void test_tls13_psk_binder_unknown_identity_and_tampering(const char* fun
     _test_case.assert(1 == decrypt_error_count, function_name, "report decrypt_error for a modified binder");
 }
 
-static void test_tls13_client_psk_binder_roundtrip() {
-    // Scenario under test: TLS 1.3 client PSK binder serialization and server round-trip.
-    // Action: serialize a ClientHello with a computed PSK binder and exercise malformed and multi-identity offers.
-    // Expected: validate the selected binder, reject malformed vectors, and fall back safely for unknown identities.
-    _test_case.begin("TLS 1.3 client PSK binder serialization and server round-trip");
-
+static void test_tls13_psk_binder_clienthello_serialization() {
+    // Scenario under test: a TLS 1.3 client serializes a ticket-backed PSK offer.
+    // Action: build ClientHello with supported_versions, psk_key_exchange_modes, and a computed binder.
+    // Expected: emit a complete ClientHello whose final pre_shared_key extension contains a non-zero binder.
+    _test_case.begin("TLS 1.3 PSK ClientHello binder serialization");
     tls13_psk_binder_test_context context;
-    test_tls13_psk_binder_rejects_incomplete_offers(__FUNCTION__, context);
-    if (false == test_tls13_psk_binder_build_clienthello(__FUNCTION__, context)) {
-        return;
-    }
-    test_tls13_psk_binder_rejects_malformed_offers(__FUNCTION__, context);
-    test_tls13_psk_binder_server_validates_offers(__FUNCTION__, context);
-    test_tls13_psk_binder_unknown_identity_and_tampering(__FUNCTION__, context);
+    test_tls13_psk_binder_build_clienthello(__FUNCTION__, context);
 }
 
 void testcase_gpt_psk_binder() {
+    // Progress from a standalone known-answer vector to isolated wire and server scenarios.
     test_tls13_psk_binder_rfc8448_vector();
-    test_tls13_client_psk_binder_roundtrip();
+    test_tls13_psk_binder_rejects_incomplete_offers();
+    test_tls13_psk_binder_clienthello_serialization();
+    test_tls13_psk_binder_rejects_malformed_offers();
+    test_tls13_psk_binder_server_validates_offers();
+    test_tls13_psk_binder_unknown_identity_and_tampering();
 }

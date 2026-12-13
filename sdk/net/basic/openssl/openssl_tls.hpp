@@ -2,7 +2,8 @@
 /**
  * @file   openssl_tls.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   OpenSSL TLS/DTLS engine that creates per-socket contexts, performs
+ *         handshakes, and moves application data through OpenSSL BIO/SSL I/O.
  *
  * Revision History
  * Date         Name                Description
@@ -18,19 +19,29 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief TLS
+ * @brief OpenSSL TLS/DTLS engine.
+ * @details This class owns or references an SSL_CTX and creates socket_context_t
+ *          objects for individual connections. The higher-level openssl_tls_client_socket
+ *          and openssl_tls_server_socket classes adapt this engine to the Net socket API.
  * @example
- *      openssl_tls_client_socket cli(&tls);
- *      cli.connect(&sock, &tlshandle, host, port, 1);
- *      cli.send(sock, tlshandle, message, size, &cbsent);
- *      size_t cbread = 0;
- *      ret_read = cli.read(sock, tlshandle, buffer, BUFFER_SIZE, &cbread);
- *      bs.write(buffer, cbread);
- *      while (errorcode_t::more_data == ret_read) {
- *          ret_read = cli.more(sock, tlshandle, buffer, BUFFER_SIZE, &cbread);
- *          bs.write(buffer, cbread);
+ *      // Use the socket wrapper when application code needs the client_socket interface.
+ *      openssl_tls_context context(tlscontext_flag_tls);
+ *      openssl_tls tls(&context);
+ *      openssl_tls_client_socket client(&tls);
+ *      char buffer[4096] = {};
+ *      size_t sent = 0, received = 0;
+ *      return_t ret = client.connect(host, port, timeout);
+ *      if (errorcode_t::success == ret) {
+ *          ret = client.send(message, message_size, &sent);
+ *          if (errorcode_t::success == ret) {
+ *              ret = client.read(buffer, sizeof(buffer), &received);
+ *              while (errorcode_t::more_data == ret) {
+ *                  // consume(buffer, received);
+ *                  ret = client.more(buffer, sizeof(buffer), &received);
+ *              }
+ *          }
+ *          client.close();
  *      }
- *      cli.close(sock, tlshandle);
  */
 class HOTPLACE_NET_API openssl_tls {
    public:
@@ -39,65 +50,65 @@ class HOTPLACE_NET_API openssl_tls {
     ~openssl_tls();
 
     /**
-     * @brief   TLS
-     * @param   socket_context_t** handle  [out]
-     * @param   socket_t        sock    [in]
-     * @param   uint32          flags   [inopt] see socket_context_flag_t
+     * @brief   Create a TLS socket context for an existing socket.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] sock - (socket_t)
+     * @param[in] flags - (uint32 optional) see socket_context_flag_t
      * @return  error code (see error.hpp)
      */
     return_t tls_open(socket_context_t** handle, socket_t sock, uint32 flags = 0);
     /**
-     * @brief   DTLS
-     * @param   socket_context_t** handle  [out]
-     * @param   socket_t        sock    [in] listen socket
-     * @param   uint32          flags   [inopt] see socket_context_flag_t
+     * @brief   Create a DTLS socket context for an existing datagram socket.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] sock - (socket_t) listen socket
+     * @param[in] flags - (uint32 optional) see socket_context_flag_t
      * @return  error code (see error.hpp)
      */
     return_t dtls_open(socket_context_t** handle, socket_t sock, uint32 flags = 0);
     /**
-     * @brief   close
-     * @param   socket_context_t*  handle  [in]
+     * @brief   Complete TLS/DTLS shutdown and release the socket context.
+     * @param[in] handle - (socket_context_t*)
      * @return  error code (see error.hpp)
      */
     return_t close(socket_context_t* handle);
 
     /**
-     * @brief   connect
-     * @param   socket_context_t** handle      [out]
-     * @param   int             type        [in]
-     * @param   const char*     addr        [in]
-     * @param   uint16          port        [in]
-     * @param   uint32          wtoseconds  [inopt] seconds
+     * @brief   Create a TCP socket, connect to the remote endpoint, and initialize its TLS context.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] type - (int)
+     * @param[in] addr - (const char*)
+     * @param[in] port - (uint16)
+     * @param[in] wtoseconds - (uint32 optional) seconds
      * @return  error code (see error.hpp)
      * @remarks set closesocket_ondestroy flag
      */
     return_t connect(socket_context_t** handle, int type, const char* addr, uint16 port, uint32 wtoseconds = NET_DEFAULT_TIMEOUT);
     /**
-     * @brief   connect to
-     * @param   socket_context_t** handle      [out]
-     * @param   socket_t        sock        [in]
-     * @param   const char*     address     [in]
-     * @param   uint16          port        [in]
-     * @param   uint32          wtoseconds  [inopt] seconds
+     * @brief   Initialize a TLS client context on a caller-owned connected socket using a host and port.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] sock - (socket_t)
+     * @param[in] address - (const char*)
+     * @param[in] port - (uint16)
+     * @param[in] wtoseconds - (uint32 optional) seconds
      * @return  error code (see error.hpp)
      * @remarks do not set closesocket_ondestroy flag
      */
     return_t connectto(socket_context_t** handle, socket_t sock, const char* address, uint16 port, uint32 wtoseconds = NET_DEFAULT_TIMEOUT);
     /**
-     * @brief   connect to
-     * @param   socket_context_t** handle      [out]
-     * @param   socket_t        sock        [in]
-     * @param   const sockaddr* addr        [in]
-     * @param   socklen_t       addrlen     [in]
-     * @param   uint32          wtoseconds  [inopt] seconds
+     * @brief   Initialize a TLS client context on a caller-owned connected socket using a sockaddr.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] sock - (socket_t)
+     * @param[in] addr - (const sockaddr*)
+     * @param[in] addrlen - (socklen_t)
+     * @param[in] wtoseconds - (uint32 optional) seconds
      * @return  error code (see error.hpp)
      * @remarks do not set closesocket_ondestroy flag
      */
     return_t connectto(socket_context_t** handle, socket_t sock, const sockaddr* addr, socklen_t addrlen, uint32 wtoseconds = NET_DEFAULT_TIMEOUT);
     /**
-     * @brief   tls accept (handshake)
-     * @param   socket_context_t** handle      [out]
-     * @param   socket_t        clisock     [in] socket
+     * @brief   Accept an already-connected TCP socket and complete the TLS server handshake.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] sock - (socket_t) Socket accepted for the TLS handshake. socket
      * @return  error code (see error.hpp)
      * @remarks 연결된 소켓에 대해 handshake 를 진행한다.
      *
@@ -109,10 +120,10 @@ class HOTPLACE_NET_API openssl_tls {
      */
     return_t tls_handshake(socket_context_t** handle, socket_t sock);
     /**
-     * @brief   dtls accept (handshake)
-     * @param   socket_context_t* handle [in]
-     * @param   sockaddr* addr [inopt]
-     * @param   socklen_t addrlen [in]
+     * @brief   Complete the DTLS server handshake for a peer address.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] addr - (sockaddr* optional)
+     * @param[in] addrlen - (socklen_t)
      * @return  error code (see error.hpp)
      * @remarks
      *
@@ -135,60 +146,60 @@ class HOTPLACE_NET_API openssl_tls {
     return_t dtls_handshake(socket_context_t* handle, sockaddr* addr, socklen_t addrlen);
 
     /**
-     * @brief   SSL_set_bio
-     * @param   socket_context_t*  handle  [in]
-     * @param   int             type    [in] 0 BIO_s_mem, 1 BIO_s_datagram
+     * @brief   Attach the appropriate memory or datagram BIO pair to a socket context.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] type - (int) 0 BIO_s_mem, 1 BIO_s_datagram
      * @return  error code (see error.hpp)
      */
     return_t set_tls_io(socket_context_t* handle, int type);
 
     /**
-     * @brief   read (network_Server_v2 specification)
-     * @param   socket_context_t*  handle      [in]
-     * @param   int             mode        [in] see tls_io_flag_t (2 recv 1 BIO_write 0 SSL_read)
-     * @param   void*           buffer      [in]
-     * @param   size_t          buffer_size [in]
-     * @param   size_t*         size_read   [out]
+     * @brief   Read TLS application data or advance the selected BIO/socket receive stage.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] mode - (int) see tls_io_flag_t (2 recv 1 BIO_write 0 SSL_read)
+     * @param[in] buffer - (void*)
+     * @param[in] buffer_size - (size_t)
+     * @param[out] size_read - (size_t*)
      * @return  error code (see error.hpp)
      */
     return_t read(socket_context_t* handle, int mode, void* buffer, size_t buffer_size, size_t* size_read);
     /**
-     * @brief   recvfrom
-     * @param   socket_context_t*      handle [in]
-     * @param   int                 mode [in]
-     * @param   void*               buffer [in]
-     * @param   size_t              buffer_size [in]
-     * @param   size_t*             size_read [out]
-     * @param   struct sockaddr*    addr [out]
-     * @param   socklen_t*          addrlen [in]
+     * @brief   Receive and decrypt one DTLS datagram while preserving the peer address.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] mode - (int)
+     * @param[in] buffer - (void*)
+     * @param[in] buffer_size - (size_t)
+     * @param[out] size_read - (size_t*)
+     * @param[out] addr - (struct sockaddr*)
+     * @param[in] addrlen - (socklen_t*)
      * @return  error code (see error.hpp)
      */
     return_t recvfrom(socket_context_t* handle, int mode, void* buffer, size_t buffer_size, size_t* size_read, struct sockaddr* addr, socklen_t* addrlen);
 
     /**
-     * @brief   send
-     * @param   socket_context_t*  handle      [in]
-     * @param   const char*     data        [in]
-     * @param   size_t          size_data   [in]
-     * @param   size_t*         size_sent   [out]
+     * @brief   Send application data through the selected SSL/BIO/socket pipeline.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] data - (const char*)
+     * @param[in] size_data - (size_t)
+     * @param[out] size_sent - (size_t*)
      * @return  error code (see error.hpp)
      */
     return_t send(socket_context_t* handle, int mode, const char* data, size_t size_data, size_t* size_sent);
     /**
-     * @brief   sendto
-     * @param   socket_context_t*          handle      [in]
-     * @param   int                     mode        [in]
-     * @param   const char*             data        [in]
-     * @param   size_t                  size_data   [in]
-     * @param   size_t*                 size_sent   [out]
-     * @param   const struct sockaddr*  addr        [in]
-     * @param   socklen_t               addrlen     [in]
+     * @brief   Protect and send one datagram to the specified peer address.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] mode - (int)
+     * @param[in] data - (const char*)
+     * @param[in] size_data - (size_t)
+     * @param[out] size_sent - (size_t*)
+     * @param[in] addr - (const struct sockaddr*)
+     * @param[in] addrlen - (socklen_t)
      * @return  error code (see error.hpp)
      */
     return_t sendto(socket_context_t* handle, int mode, const char* data, size_t size_data, size_t* size_sent, const struct sockaddr* addr, socklen_t addrlen);
     /**
-     * @brief   socket related
-     * @param   socket_context_t*  handle  [in]
+     * @brief   Return the native socket associated with a socket context.
+     * @param[in] handle - (socket_context_t*)
      */
     socket_t get_socket(socket_context_t* handle) const;
 
@@ -200,22 +211,22 @@ class HOTPLACE_NET_API openssl_tls {
    protected:
     /**
      * @brief   SSL_connect
-     * @param   socket_context_t*  handle  [in]
-     * @param   uint32          wto     [in]
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] wto - (uint32)
      * @return  error code (see error.hpp)
      */
     return_t do_connect(socket_context_t* handle, uint32 wto);
     /**
      * @brief   dtls_handshake
-     * @param   socket_context_t*  handle  [in]
-     * @param   sockaddr*       addr    [out]
-     * @param   socklen_t       addrlen [in]
+     * @param[in] handle - (socket_context_t*)
+     * @param[out] addr - (sockaddr*)
+     * @param[in] addrlen - (socklen_t)
      * @return  error code (see error.hpp)
      */
     return_t do_dtls_listen(socket_context_t* handle, sockaddr* addr, socklen_t addrlen);
     /**
      * @brief   SSL_accept
-     * @param   socket_context_t*  handle  [in]
+     * @param[in] handle - (socket_context_t*)
      * @return  error code (see error.hpp)
      */
     return_t do_accept(socket_context_t* handle);

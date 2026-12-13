@@ -2,7 +2,8 @@
 /**
  * @file   http2_serverpush.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 server-push resource map and helpers for emitting PUSH_PROMISE,
+ *         response HEADERS, and DATA frames for configured URI relationships.
  *
  * Revision History
  * Date         Name                Description
@@ -19,7 +20,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   HTTP/2 server push
+ * @brief   HTTP/2 server-push coordinator.
+ * @details Configure parent-resource to dependent-resource mappings with add(). When
+ *          the peer has enabled push and a request matches a parent URI, the server can
+ *          emit promises and then the associated resource responses.
  * @remarks
  *          scenario
  *              request (stream 1 END_HEADERS END_DATA)
@@ -37,18 +41,18 @@ namespace net {
  *                  headers (stream 2, END_HEADERS)
  *                      :status: 200
  *                      content-type: text/css
- *                  data (stream 2, END_DATA)
+ *                  data (stream 2, END_STREAM)
  *                      ... contents of /style.css ...
  *                  headers (stream 2, END_HEADERS)
  *                      :status: 200
  *                      content-type: application/javascript
- *                  data (stream 3, END_DATA)
+ *                  data (stream 3, END_STREAM)
  *                      ... contents of /blah.js ...
  *              response
  *                  headers (stream 1, END_HEADERS)
  *                      :status: 200
  *                      content-type: text/html
- *                  data (stream 1, END_DATA)
+ *                  data (stream 1, END_STREAM)
  *                      ... contents of /index.html ...
  *
  *          sketch
@@ -74,26 +78,26 @@ class HOTPLACE_NET_API http2_serverpush {
     http2_serverpush& add(const std::string& uri, const std::string& file);
 
     /**
-     * @brief   is promised
-     * @param   http_request* request [in]
-     * @param   http_server* server [in]
+     * @brief   Count the configured resources promised for this request.
+     * @param[in] request - (http_request*)
+     * @param[in] server - (http_server*)
      * @return  number of the promised files
      */
     size_t is_promised(http_request* request, http_server* server);
 
-    /*
-     * @brief   PUSH_PROMISE frame
-     * @param   http_request* request [in]
-     * @param   http_server* server [in]
-     * @param   network_session* session [in]
+    /**
+     * @brief   Emit PUSH_PROMISE frames for the resources associated with the request.
+     * @param[in] request - (http_request*)
+     * @param[in] server - (http_server*)
+     * @param[in] session - (network_session*)
      * @return  error code (see error.hpp)
      */
     return_t push_promise(http_request* request, http_server* server, network_session* session);
     /**
-     * @brief   HEADERS, DATA frame
-     * @param   http_request* request [in]
-     * @param   http_server* server [in]
-     * @param   network_session* session [in]
+     * @brief   Emit response HEADERS and DATA frames for promised resources.
+     * @param[in] request - (http_request*)
+     * @param[in] server - (http_server*)
+     * @param[in] session - (network_session*)
      * @return  error code (see error.hpp)
      */
     return_t push(http_request* request, http_server* server, network_session* session);

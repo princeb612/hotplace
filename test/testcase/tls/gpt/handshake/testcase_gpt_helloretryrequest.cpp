@@ -620,18 +620,15 @@ static void test_hrr_psk_decline_uses_full_handshake_schedule() {
 }
 
 void testcase_gpt_helloretryrequest() {
+    // Start with selected-group and ClientHello2 wire validation.
     testcase_gpt_helloretryrequest_validation();
-    test_hrr_psk_decline_uses_full_handshake_schedule();
 
-    // RFC 4.2.8.  Key Share
-
-    // C->S CH secp256r1
-    // enforce server key share group 0x001d "x25519"
-    // S->C SH HRR x25519 success
+    // Exercise a normal retry first, then reject a second HelloRetryRequest.
+    // C->S CH secp256r1; server requests x25519; ClientHello2 supplies x25519.
     test_helloretryrequest("secp256r1", "x25519", tls_group_t::x25519, tls_group_t::x25519, tls_flow_t::one_rtt, {});
-    // C->S CH x25519
-    // enforce server key share group 0x0018 "secp384r1"
-    // S->C SH HRR secp384r1
-    // C->S alert (reject 2nd HRR) unexpected_message
+    // Server requests a different group after ClientHello2; reject the second HRR.
     test_helloretryrequest("secp256r1", "x25519", tls_group_t::x25519, tls_group_t::secp384r1, tls_flow_t::hello_retry_request, {tls_alertdesc_t::unexpected_message});
+
+    // Finish with the integrated HRR + PSK-decline path and its full-handshake key schedule.
+    test_hrr_psk_decline_uses_full_handshake_schedule();
 }

@@ -63,16 +63,16 @@ class HOTPLACE_BASE_API bufferio {
 
     /**
      * @brief open
-     * @param bufferio_context_t** handle [OUT] handle
-     * @param size_t block_size [INOPT] block size
-     * @param byte_t pad_size [INOPT] pad bytes
-     * @param uint32 flags [INOPT] see bufferio_context_flag_t
+     * @param[out] handle - (bufferio_context_t**) handle
+     * @param[in] block_size - (size_t optional) block size
+     * @param[in] pad_size - (byte_t optional) pad bytes
+     * @param[in] flags - (uint32 optional) see bufferio_context_flag_t
      * @return error code (see error.hpp)
      */
     static return_t open(bufferio_context_t** handle, size_t block_size = (1 << 10), byte_t pad_size = 0, uint32 flags = 0);
     /**
      * @brief close
-     * @param bufferio_context_t* handle [IN] handle
+     * @param[in] handle - (bufferio_context_t*) handle
      * @return error code (see error.hpp)
      */
     static return_t close(bufferio_context_t* handle);
@@ -81,26 +81,26 @@ class HOTPLACE_BASE_API bufferio {
 
     /**
      * @brief write
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const void* data [IN] data
-     * @param size_t data_size [IN] size
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] data - (const void*) data
+     * @param[in] data_size - (size_t) size
      * @return error code (see error.hpp)
      * @remarks
      */
     static return_t write(bufferio_context_t* handle, const void* data, size_t data_size);
     /**
      * @brief printf
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const char* fmt [IN] printf format
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] fmt - (const char*) printf format
      * @return error code (see error.hpp)
      * @remarks
      */
     static return_t printf(bufferio_context_t* handle, const char* fmt, ...);
     /**
      * @brief vprintf
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const char* fmt [IN] printf format
-     * @param va_list ap [IN]
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] fmt - (const char*) printf format
+     * @param[in] ap - (va_list)
      * @return error code (see error.hpp)
      * @remarks
      */
@@ -108,17 +108,17 @@ class HOTPLACE_BASE_API bufferio {
 #if defined _WIN32 || defined _WIN64
     /**
      * @brief printf
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const wchar_t* fmt [IN] printf format
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] fmt - (const wchar_t*) printf format
      * @return error code (see error.hpp)
      * @remarks
      */
     static return_t printf(bufferio_context_t* handle, const wchar_t* fmt, ...);
     /**
      * @brief vprintf
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const wchar_t* fmt [IN] printf format
-     * @param va_list ap [IN]
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] szFormat - (const wchar_t*) printf format
+     * @param[in] ap - (va_list)
      * @return error code (see error.hpp)
      * @remarks
      */
@@ -126,19 +126,21 @@ class HOTPLACE_BASE_API bufferio {
 #endif
     /**
      * @brief clear
-     * @param bufferio_context_t* handle [IN] handle
+     * @param[in] handle - (bufferio_context_t*) handle
      * @return error code (see error.hpp)
      * @remarks
      */
     static return_t clear(bufferio_context_t* handle);
     /**
      * @brief empty
-     * @return bool
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @return True when the buffer contains no data; false otherwise.
      */
     static bool empty(bufferio_context_t* handle);
     /**
      * @brief occupied
-     * @return bool
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @return True when the buffer contains one or more bytes; false otherwise.
      * @remarks
      *      negative sentense
      *          if (false == bio.empty(handle)) { do something }
@@ -148,52 +150,52 @@ class HOTPLACE_BASE_API bufferio {
     static bool occupied(bufferio_context_t* handle);
     /**
      * @brief size only
-     * @param bufferio_context_t* handle [IN] handle
-     * @param size_t* contents_size [OUT] size
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[out] contents_size - (size_t*) size
      * @return error code (see error.hpp)
      * @remarks
      */
     static return_t size(bufferio_context_t* handle, size_t* contents_size);
     /**
      * @brief data and size
-     * @param bufferio_context_t* handle [IN] handle
-     * @param void** contents [OUT] data
-     * @param size_t* contents_size [OUT] size
-     * @param uint32 flag [IN] flag
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[out] contents - (byte_t**) data
+     * @param[out] contents_size - (size_t*) size
+     * @param[in] flag - (uint32) flag
      * @return error code (see error.hpp)
      */
     static return_t get(bufferio_context_t* handle, byte_t** contents, size_t* contents_size, uint32 flag = 0);
     /**
      * @brief compare
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const void* data [IN] data
-     * @param size_t data_size [IN] size
-     * @return
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] data - (const void*) data
+     * @param[in] data_size - (size_t) size
+     * @return True when the buffer begins with the supplied byte sequence; false otherwise.
      */
     static bool compare(bufferio_context_t* handle, const void* data, size_t data_size);
     /**
      * @brief cut
-     * @param bufferio_context_t* handle [IN] handle
-     * @param size_t begin_pos [IN] pos
-     * @param size_t length [IN] length
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] begin_pos - (size_t) pos
+     * @param[in] length - (size_t) length
      * @return error code (see error.hpp)
      */
     static return_t cut(bufferio_context_t* handle, size_t begin_pos, size_t length);
     /**
      * @brief insert
-     * @param bufferio_context_t* handle [IN] handle
-     * @param size_t      begin       [in]
-     * @param void*       data        [in]
-     * @param size_t      data_size   [in]
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] begin - (size_t)
+     * @param[in] data - (const void*)
+     * @param[in] data_size - (size_t)
      * @return error code (see error.hpp)
      */
     static return_t insert(bufferio_context_t* handle, size_t begin, const void* data, size_t data_size);
     /**
      * @brief find_first_of, find_not_first_of
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const char* find        [IN]
-     * @param size_t      offset      [INOPT]
-     * @return -1 if error
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] find - (const char*)
+     * @param[in] offset - (size_t optional)
+     * @return The zero-based match position, or size_t(-1) when no match is found or the context is invalid.
      * @remarks
      *              size_t find_position  = stream.find_first_of(stream_handle, find_text, 0);
      *              size_t ltrim_position = stream.find_first_of(stream_handle, isspace, 0);
@@ -206,10 +208,10 @@ class HOTPLACE_BASE_API bufferio {
 #endif
     /**
      * @brief find_first_of, find_not_first_of
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const char* find        [IN]
-     * @param size_t      offset      [INOPT]
-     * @return -1 if error
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] find - (const char*)
+     * @param[in] offset - (size_t optional)
+     * @return The zero-based match position, or size_t(-1) when no match is found or the context is invalid.
      * @remarks
      *      bio.printf (handle, "hello world");
      *      pos = bio.find_not_first_of (handle, "hello"); // 5
@@ -222,9 +224,9 @@ class HOTPLACE_BASE_API bufferio {
 #endif
     /**
      * @brief find_last_of, find_not_last_of
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const char* find        [IN]
-     * @param size_t      offset      [INOPT]
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] find - (const char*)
+     * @return The zero-based last matching position, or size_t(-1) when no match is found or the context is invalid.
      * @remarks
      *              size_t find_position  = stream.find_last_of(stream_handle, find_text, 0);
      *              size_t rtrim_position = stream.find_last_of(stream_handle, isspace, 0);
@@ -237,9 +239,9 @@ class HOTPLACE_BASE_API bufferio {
 #endif
     /**
      * @brief find_last_of, find_not_last_of
-     * @param bufferio_context_t* handle [IN] handle
-     * @param const char* find        [IN]
-     * @param size_t      offset      [INOPT]
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] find - (const char*)
+     * @return The zero-based last position whose byte is not in find, or size_t(-1) when no such byte is found or the context is invalid.
      */
     static size_t find_not_last_of(bufferio_context_t* handle, const char* find);
     static size_t find_not_last_of(bufferio_context_t* handle, int (*func)(int));
@@ -250,13 +252,24 @@ class HOTPLACE_BASE_API bufferio {
 
     /**
      * @brief replace
-     * @param const wchar_t* from [in]
-     * @param const wchar_t* to [in]
-     * @param size_t begin [inopt]
-     * @param int flag [inopt] replace a 1st case
+     * @param[in] handle - (bufferio_context_t*) Buffer context to modify.
+     * @param[in] from - (const char*) Text to find.
+     * @param[in] to - (const char*) Replacement text.
+     * @param[in] begin - (size_t optional)
+     * @param[in] flag - (int optional) replace a 1st case
+     * @return Error code (see error.hpp) indicating the result of replacing the requested text.
      */
     static return_t replace(bufferio_context_t* handle, const char* from, const char* to, size_t begin = 0, int flag = 0);
 #if defined _WIN32 || defined _WIN64
+    /**
+     * @brief Replace a wide-character substring in the buffer.
+     * @param[in] handle - (bufferio_context_t*) Buffer context to modify.
+     * @param[in] from - (const wchar_t*) Text to find.
+     * @param[in] to - (const wchar_t*) Replacement text.
+     * @param[in] begin - (size_t optional) Starting byte position.
+     * @param[in] flag - (int optional) bufferio_flag_t::run_once limits replacement to the first match.
+     * @return Error code (see error.hpp) indicating the result of replacing the requested text.
+     */
     static return_t wreplace(bufferio_context_t* handle, const wchar_t* from, const wchar_t* to, size_t begin = 0, int flag = 0);
 #endif
 
@@ -282,20 +295,22 @@ class HOTPLACE_BASE_API bufferio {
    protected:
     /**
      * @brief extend
-     * @param bufferio_context_t* handle [IN] handle
-     * @param size_t        alloc_size          [IN] allcation size
-     * @param bufferio_t**  allocated_pointer   [OUT] allocated block
-     * @param uint32        flag                [IN] see bufferio_flag_t
-     * @return
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] alloc_size - (size_t) allcation size
+     * @param[out] allocated_pointer - (bufferio_t**) allocated block
+     * @param[in] flag - (uint32) see bufferio_flag_t
+     * @return Error code (see error.hpp); returns invalid_parameter for null arguments, invalid_context for an invalid handle, or out_of_memory when allocation fails.
      * @remarks
      */
     static return_t extend(bufferio_context_t* handle, size_t alloc_size, bufferio_t** allocated_pointer, uint32 flag = 0);
 
     /**
      * @brief find
-     * @param bufferio_context_t* handle [IN] handle
-     * @param mode [in] 1 find_first_of, 0 find_not_first_of
-     * @param const char* find [in]
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] mode - (int) 1 selects find_first_of; 0 selects find_not_first_of.
+     * @param[in] find - (const char*)
+     * @param[in] offset - (size_t optional) Starting position in the buffer.
+     * @return The zero-based match position, or size_t(-1) when no match is found or the context is invalid.
      */
     static size_t find_first_of_routine(bufferio_context_t* handle, int mode, const char* find, size_t offset = 0);
     static size_t find_first_of_routine(bufferio_context_t* handle, int mode, int (*func)(int), size_t offset = 0);
@@ -305,9 +320,10 @@ class HOTPLACE_BASE_API bufferio {
 #endif
     /**
      * @brief find
-     * @param bufferio_context_t* handle [IN] handle
-     * @param mode [in] 1 find_last_of, 0 find_not_last_of
-     * @param const char* find [in]
+     * @param[in] handle - (bufferio_context_t*) handle
+     * @param[in] mode - (int) 1 selects find_last_of; 0 selects find_not_last_of.
+     * @param[in] find - (const char*)
+     * @return The zero-based last matching position, or size_t(-1) when no match is found or the context is invalid.
      */
     static size_t find_last_of_routine(bufferio_context_t* handle, int mode, const char* find);
     static size_t find_last_of_routine(bufferio_context_t* handle, int mode, int (*func)(int));
@@ -319,12 +335,12 @@ class HOTPLACE_BASE_API bufferio {
 
 /**
  * @brief   dump memory
- * @param   bufferio_context_t* context [in]
- * @param   stream_t* stream_object [out]
- * @param   unsigned hex_part [inopt]
- * @param   unsigned indent [inopt]
- * @param   size_t rebase [inopt]
- * @param   int flags [inopt]
+ * @param[in] context - (bufferio_context_t*)
+ * @param[out] stream_object - (stream_t*)
+ * @param[in] hex_part - (unsigned optional)
+ * @param[in] indent - (unsigned optional)
+ * @param[in] rebase - (size_t optional)
+ * @param[in] flags - (int optional)
  */
 HOTPLACE_BASE_API return_t dump_memory(bufferio_context_t* context, stream_t* stream_object, unsigned hex_part = 16, unsigned indent = 0, size_t rebase = 0x0,
                                        int flags = 0);

@@ -2,7 +2,8 @@
 /**
  * @file   ipaddr_acl.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   IPv4/IPv6 address access-control list supporting single addresses, CIDR
+ *         prefixes, and inclusive address ranges.
  *
  * Revision History
  * Date         Name                Description
@@ -81,7 +82,10 @@ enum ipaddr_acl_t {
 };
 
 /**
- * @brief network access control
+ * @brief IPv4/IPv6 network access-control list.
+ * @details Rules are stored as allow/deny entries. whitelist mode accepts only matching
+ *          allow rules; blacklist mode rejects matching deny rules and permits other
+ *          addresses. The default mode is blacklist.
  * @remarks
  * @example
  *          bool check = true;
@@ -113,49 +117,49 @@ class HOTPLACE_NET_API ipaddr_acl {
     ~ipaddr_acl();
 
     /**
-     * @brief white list, black list
+     * @brief Select whitelist or blacklist evaluation mode.
      * @remarks basically runs ipaddr_acl_t::blacklist mode
      */
     return_t setmode(int mode);
 
     /**
-     * @brief single address or cidr
-     * @param   const char*             addr        [IN] single address (1.2.3.4) or cidr (1.2.3.4/24) is possible.
+     * @brief Add an allow/deny rule for one address or a CIDR prefix.
+     * @param[in] addr - (const char*) single address (1.2.3.4) or cidr (1.2.3.4/24) is possible.
      *                                                   1.2.3.4/  errorcode_t::invalid_parameter
      *                                                   1.2.3.4/0 possible
-     * @param   bool                    allow       [IN]
+     * @param[in] allow - (bool)
      */
     return_t add_rule(const char* addr, bool allow);
     /**
-     * @brief single address
-     * @param   const sockaddr_storage_t* sockaddr  [IN]
-     * @param   bool                    allow       [IN]
+     * @brief Add an allow/deny rule for a sockaddr address.
+     * @param[in] sockaddr - (const sockaddr_storage_t*)
+     * @param[in] allow - (bool)
      */
     return_t add_rule(const sockaddr_storage_t* sockaddr, bool allow);
     /**
-     * @brief cidr
+     * @brief Add an allow/deny rule for an address and explicit prefix length.
      */
     return_t add_rule(const char* addr, int mask, bool allow);
     return_t add_rule(const sockaddr_storage_t* sockaddr, int mask, bool allow);
 
     /**
-     * @brief range
+     * @brief Add an allow/deny rule covering an inclusive address range.
      */
     return_t add_rule(const char* addr_from, const char* addr_to, bool allow);
     return_t add_rule(const sockaddr_storage_t* sockaddr_from, const sockaddr_storage_t* sockaddr_to, bool allow);
     /**
-     * @brief clear
+     * @brief Remove all configured address rules.
      */
     return_t clear();
 
     /**
-     * @brief determine
+     * @brief Evaluate an address against the configured rules and return the decision in accept.
      */
     return_t determine(const char* addr, bool& accept);
     return_t determine(const sockaddr_storage_t* sockaddr, bool& accept);
 
     /**
-     * @brief return host byte ordered
+     * @brief Convert an IPv4/IPv6 textual address to the internal host-byte-order value.
      */
     ipaddr_t convert_addr(const char* addr, int& family);
     ipaddr_t convert_sockaddr(const sockaddr_storage_t* addr, int& family);

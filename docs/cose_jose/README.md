@@ -59,20 +59,38 @@ operation. The same distinction appears when TLS consumes `crypto`: the protocol
 selects and sequences the operation, while `crypto` performs the reusable
 cryptographic work.
 
-## History
+## Learning Path
 
-The `CHANGELOG.md` gives a particularly clear history for the CBOR/COSE side.
+Study COSE and JOSE by keeping the security operation separate from the
+format that carries its parameters:
 
-- Revision 107 — CBOR feature based on RFC 7049 and RFC 8949.
-- Revision 211 — COSE RFC 8152 examples were added as `.cbor` and `.diag` material.
-- Revision 411 — COSE recipient handling was changed for the RFC 8152 Appendix B two-layer recipient structure.
-- Revision 442 — COSE feature work was expanded across RFC 8152, 8230, 8392, 8812, 9052, 9053, and 9338, with valgrind verification.
-- Revision 926 — CBOR/COSE refactoring was tested.
-- Revision 998 — ML-DSA was tested for both JOSE and COSE.
-- Revision 1020 — `crypto_keygen` was added.
-- Revision 1105 — COSE Partial IV handling was fixed; the partial value participates in nonce construction rather than serving as the complete IV.
+```text
+application security intent
+          ↓
+COSE object / JOSE object
+          ↓
+key and algorithm identifiers
+          ↓
+crypto key material / crypto operation
+          ↓
+protected result and serialization
+```
 
-The changelog does not provide a dedicated milestone for the initial JOSE implementation, so this document does not invent one. Current source and testcase structure are used to describe the present relationship instead.
+Start with the parallel data models: COSE uses CBOR structures, while JOSE
+uses JSON objects and Base64URL-encoded values. Then follow the shared
+cryptographic questions—key representation, algorithm selection, signing,
+MAC, and encryption—without assuming that the two serialization models are
+the same.
+
+For COSE, study the message and recipient structure before following the
+protected/unprotected header parameters. For JOSE, follow the relationship
+between JWS/JWE and their protected headers, payloads, and recipients.
+
+The Partial IV is a useful example of a protocol value whose name can be
+misleading: it is an input to message-IV construction, not the complete
+nonce. The RFC-level construction is explained below; the current
+source-specific operation is tracked separately in
+[the COSE Partial IV review](../../review/cose-partial-iv.md).
 
 ## Conceptual
 
@@ -316,18 +334,21 @@ Nested signing and encryption are represented by `json_object_signing_encryption
 
 ### COSE Partial IV is an input to nonce construction
 
-The COSE Partial IV header parameter is not the complete message IV. RFC 8152 §3.1 describes the message-IV generation procedure as left-padding the Partial IV to the context-IV length and XORing the padded value with the context IV. Revision 1105 records a fix in this area, but the current Revision 1132 source must be described by its actual operation rather than by the RFC comment alone:
-
-- In the shared `cbor_object_signing_encryption::docrypt()` path, used for both encrypt and decrypt, the implementation left-pads the Partial IV obtained from the unprotected header to the context-IV length and combines it with the context IV using bitwise OR (`|=`). The source comment above this code still describes XOR, so the comment and executable operation differ.
-- In `domac()`, the Partial-IV alignment/XOR block is commented out; the current MAC path does not combine the Partial IV with the context IV there. The MAC implementation uses its own MAC operation path, so this must not be described as the same nonce-processing path as AEAD encryption.
-
-This records source behavior, not a conformance verdict. The difference between the RFC's described generation procedure and the current `docrypt()` operation needs a separate protocol-level assessment; the operator difference alone is not enough to label the implementation conformant or non-conformant. The Partial IV remains an input to nonce construction, not the final nonce by itself.
+The Partial IV header parameter is not the complete message IV. RFC 8152
+§3.1 describes the message-IV construction as left-padding the Partial IV to
+the context-IV length and XORing the padded value with the context IV.
 
 ```text
-context IV ────────────────────────┐
-                                  XOR ──> message IV
-Partial IV -> left-pad to IV size ─┘
+context IV ─────────────────────────┐
+                                    XOR → message IV
+Partial IV → left-pad to IV length ┘
 ```
+
+The conceptual distinction is important: the Partial IV contributes to the
+message IV but is not the final nonce by itself. The current implementation
+details and the difference found in the source are kept in
+[the COSE Partial IV review](../../review/cose-partial-iv.md), rather than
+mixing a source defect into the study explanation.
 
 ### Key representation and operation are separate
 
@@ -347,7 +368,7 @@ crypto_key
 
 This is the key structural connection between the protocol objects and the lower crypto infrastructure.
 
-## Study & Verification
+## Study Path
 
 ### COSE RFC examples
 
@@ -464,42 +485,4 @@ as reusable regression inputs.
 
 That makes the testcase tree a second layer of documentation for the implementation.
 
-## Status
 
-The latest COSE-specific implementation checkpoint recorded in `CHANGELOG.md` remains Revision 1105; the current COSE source was rechecked at Revision 1132:
-
-- Revision 1105 fixes COSE Partial IV handling in nonce construction.
-- CBOR is an established lower serialization layer.
-- COSE is implemented as a structured security-object layer over CBOR.
-- JOSE provides the corresponding JSON-oriented security-object layer.
-- COSE has a substantial RFC/example regression corpus.
-- JOSE has RFC-specific JWS/JWE/JWK test material and example files.
-- `crypto_key`, `crypto_keychain`, and `crypto_keygen` provide shared key representation, management, and generation infrastructure.
-- `crypto_keyexchange` provides ECDH and KEM-oriented key exchange operations.
-- ML-DSA is exercised in both JOSE and COSE paths.
-- The project therefore has a clear separation between **wire/object representation**, **key representation**, and **cryptographic operation**.
-
-The useful mental model is:
-
-```text
-                 COSE                    JOSE
-                   │                       │
-                 CBOR                    JSON
-                   │                       │
-                   └──────────┬────────────┘
-                              │
-                     security semantics
-                              │
-                              ▼
-                         key objects
-                              │
-                ┌─────────────┼─────────────┐
-                ▼             ▼             ▼
-          crypto_key     keychain        keygen
-                              │
-                              ▼
-                       key exchange
-                         ECDH / KEM
-```
-
-The two protocol families are therefore best documented side-by-side, while keeping their distinct serialization and standard-specific structures explicit.

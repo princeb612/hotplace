@@ -55,7 +55,7 @@ class HOTPLACE_NET_API sslkeylog_importer {
      * @brief Attach the importer to a TLS session.
      * @details Enables use of the imported pre-master/master or traffic secrets and
      *          installs a session-status hook that loads entries matching ClientHello random.
-     * @param session Session to receive imported secrets; must not be null.
+     * @param[in] session - (tls_session*) Session to receive imported secrets; must not be null.
      */
     return_t attach(tls_session* session);
 

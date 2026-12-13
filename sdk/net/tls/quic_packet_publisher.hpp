@@ -2,7 +2,8 @@
 /**
  * @file   quic_packet_publisher.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC packet publisher that assembles TLS CRYPTO, QUIC control/data frames,
+ *         HTTP/3 frames, and QPACK stream bytes into protected packets and datagrams.
  *
  * Revision History
  * Date         Name                Description
@@ -27,11 +28,13 @@
 namespace hotplace {
 namespace net {
 
+/** Options controlling packet padding and ACK frame inclusion during publication. */
 enum quic_packet_flag_t {
     quic_pad_packet = (1 << 0),
     quic_ack_packet = (1 << 1),
 };
 
+/** A bounded slice of a CRYPTO or STREAM byte sequence selected for packetization. */
 struct segment_t {
     const byte_t* stream;  // stream
     size_t size;           // size of stream
@@ -55,7 +58,11 @@ struct segment_t {
 };
 
 /**
- * @brief   publisher
+ * @brief QUIC packet and stream publisher.
+ * @details Queues handshake messages, QUIC frames, HTTP/3 frames, and QPACK stream
+ *          instructions, then segments them by protection space and configured payload
+ *          size. publish() serializes each packet through the transport callback; consume()
+ *          exposes received stream/CRYPTO data as bounded segments.
  * @example
  *          quic_packet_publisher publisher;
  *          // ACK, CRYPTO[SH], PADDING
@@ -69,11 +76,13 @@ class HOTPLACE_NET_API quic_packet_publisher {
     quic_packet_publisher();
     ~quic_packet_publisher();
 
+    /** @brief Associate the TLS/QUIC session whose keys and connection IDs protect packets. */
     quic_packet_publisher& set_session(tls_session* session);
+    /** @brief Set the target QUIC packet payload size used during segmentation. */
     quic_packet_publisher& set_payload_size(size_t size);
 
     /**
-     * @param uint32 flags [in] see quic_packet_flag_t
+     * @param[in] flags - (uint32) see quic_packet_flag_t
      */
     quic_packet_publisher& set_flags(uint32 flags);
 
@@ -82,10 +91,11 @@ class HOTPLACE_NET_API quic_packet_publisher {
     uint32 get_flags() const;
 
     /**
-     * @param   QUIC FRAME CRYOTO
-     * @param   tls_handshake_type_t type [in]
-     * @param   tls_direction_t dir [in]
-     * @param   std::function<return_t(tls_handshake*, tls_direction_t)> func [inopt]
+     * @brief Queue a TLS handshake message to be carried in QUIC CRYPTO frames.
+     * @par QUIC CRYPTO FRAME
+     * @param[in] type - (tls_handshake_type_t)
+     * @param[in] dir - (tls_direction_t)
+     * @param[in] func - (std::function<return_t(tls_handshake*, tls_direction_t)> optional)
      * @example
      *          // EE
      *          publisher.set_session(session)
@@ -131,25 +141,25 @@ class HOTPLACE_NET_API quic_packet_publisher {
      */
     quic_packet_publisher& add(tls_handshake_type_t type, tls_direction_t dir, std::function<return_t(tls_handshake*, tls_direction_t)> func = nullptr);
     /**
-     * @brief   QUIC FRAME
-     * @param   QUIC FRAME (1-RTT)
-     * @param   quic_frame_t type [in]
-     * @param   std::function<return_t(quic_frame*)> func [inopt]
+     * @brief Queue a QUIC frame to be included in a packet.
+     * @par QUIC FRAME (1-RTT)
+     * @param[in] type - (quic_frame_t)
+     * @param[in] func - (std::function<return_t(quic_frame*)> optional)
      * @example
      *          publisher.set_session(session)
      *              .set_flags(flags)
-     *              .add(tls_handshake_type_t::new_session_ticket, dir)
-     *              .add(tls_handshake_type_t::new_session_ticket, dir)
+     *              .add(quic_frame_type_ping)
+     *              .add(quic_frame_type_ack)
      *              .publish(dir, [&](tls_session* session, binary_t& packet) -> void { do_something(); });
      */
     quic_packet_publisher& add(quic_frame_t type, std::function<return_t(quic_frame*)> func = nullptr);
     /**
-     * @brief   HTTP/3
-     * @param   STREAM FRAME (1-RTT)
-     * @param   uint64 stream_id [in]
-     * @param   uint8 uni_type [in]
-     * @param   h3_frame_t type [in]
-     * @param   std::function<return_t(http3_frame*)> func [inopt]
+     * @brief Queue an HTTP/3 frame on the specified QUIC stream.
+     * @par STREAM FRAME (1-RTT)
+     * @param[in] stream_id - (uint64)
+     * @param[in] uni_type - (uint8)
+     * @param[in] type - (h3_frame_t)
+     * @param[in] func - (std::function<return_t(http3_frame*)> optional)
      * @example
      *          publisher.set_session(session)
      *             .add_stream(quic_stream_server_uni, h3_control_stream, h3_frame_settings,
@@ -168,10 +178,10 @@ class HOTPLACE_NET_API quic_packet_publisher {
      */
     quic_packet_publisher& add_stream(uint64 stream_id, uint8 uni_type, h3_frame_t type, std::function<return_t(http3_frame*)> func = nullptr);
     /**
-     * @brief   QPACK ENDODER/DECODER STREAM
-     * @param   uint64 stream_id [in]
-     * @param   uint8 uni_type [in]
-     * @param   std::function<return_t(qpack_stream&)> func [inopt]
+     * @brief Queue QPACK encoder/decoder instructions on a unidirectional stream.
+     * @param[in] stream_id - (uint64)
+     * @param[in] uni_type - (uint8)
+     * @param[in] func - (std::function<return_t(qpack_stream&)> optional)
      * @example
      *          publisher.set_session(session)
      *              .set_flags(flags)
@@ -187,10 +197,13 @@ class HOTPLACE_NET_API quic_packet_publisher {
      */
     quic_packet_publisher& add_stream(uint64 stream_id, uint8 uni_type, std::function<return_t(qpack_stream&)> func = nullptr);
 
+    /** @brief Packetize queued entries and send each serialized packet to the callback. */
     return_t publish(tls_direction_t dir, std::function<void(tls_session*, binary_t&)> func);
 
+    /** @brief Extract received CRYPTO/STREAM payload slices from a packet for reassembly. */
     return_t consume(quic_packet* packet, size_t paid, std::function<return_t(segment_t& segment)> func);
 
+    /** @brief Access the queued TLS handshake messages awaiting CRYPTO-frame publication. */
     tls_handshakes& get_handshakes();
 
     /**
@@ -201,6 +214,7 @@ class HOTPLACE_NET_API quic_packet_publisher {
      *                                // do something
      *                            });
      */
+    /** @brief Visit packet numbers published in each QUIC protection space. */
     void for_each_pkn(std::function<void(protection_space_t, uint64)> func);
 
    protected:

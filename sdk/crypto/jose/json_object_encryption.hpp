@@ -25,12 +25,12 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
 
     /**
      * @brief encrypt
-     * @param jose_context_t* context [in]
-     * @param jwe_t enc [in]
-     * @param jwa_t alg [in] support all algorithms including jwa_t::dir, jwa_t::ecdh_es
-     * @param const binary_t& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] enc - (jwe_t)
+     * @param[in] alg - (jwa_t) support all algorithms including jwa_t::dir, jwa_t::ecdh_es
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -55,9 +55,9 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
                             jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief encrypt
-     * @param jose_context_t* context [in]
-     * @param jwe_t enc [in]
-     * @param const std::list <jwa_t>& alg [in]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] enc - (jwe_t)
+     * @param[in] algs - (const std::list<jwa_t>&)
      *  do not support jwa_t::dir, jwa_t::ecdh_es
      *  case "dir"
      *      read cek from HMAC key and then make it the only one cek
@@ -66,9 +66,9 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
      *  case "ECDH-ES"
      *      read cek using ECDH-ES
      *      protected, iv, ciphertext, tag, recipients:[ header {alg:ECDH-ES, epk}, encrypted_key ]
-     * @param const binary_t& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -103,10 +103,10 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
                             jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief decrypt
-     * @param jose_context_t* context [in]
-     * @param const std::string& input [in]
-     * @param binary_t& output [out]
-     * @param bool& result [out]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (binary_t&)
+     * @param[out] result - (bool&)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -124,34 +124,34 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
    protected:
     /**
      * @brief encrypt
-     * @param jose_context_t* handle [in] see json_object_signing_encryption::open and close
-     * @param jwe_t enc [in]
-     * @param jwa_t alg [in]
-     * @param const binary_t& input [in]
-     * @param binary_t& output [out]
+     * @param[in] handle - (jose_context_t*) see json_object_signing_encryption::open and close
+     * @param[in] enc - (jwe_t)
+     * @param[in] alg - (jwa_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::encrypt
      */
     static return_t doencrypt(jose_context_t* handle, jwe_t enc, jwa_t alg, const binary_t& input, binary_t& output);
     /**
      * @brief decrypt
-     * @param jose_context_t* handle
-     * @param jwe_t enc [in]
-     * @param jwa_t alg [in]
-     * @param const binary_t& input [in]
-     * @param binary_t& output [out]
+     * @param[in] handle - (jose_context_t*) Open JOSE context.
+     * @param[in] enc - (jwe_t)
+     * @param[in] alg - (jwa_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::decrypt
      */
     static return_t dodecrypt(jose_context_t* handle, jwe_t enc, jwa_t alg, const binary_t& input, binary_t& output);
     /**
      * @brief decrypt
-     * @param jose_context_t* handle
-     * @param jwe_t enc [in]
-     * @param jwa_t alg [in]
-     * @param const char* kid [in]
-     * @param const binary_t& input [in]
-     * @param binary_t& output [out]
+     * @param[in] handle - (jose_context_t*) Open JOSE context.
+     * @param[in] enc - (jwe_t)
+     * @param[in] alg - (jwa_t)
+     * @param[in] kid - (const char*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::decrypt
      */
@@ -159,8 +159,8 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
 
     /**
      * @brief constraints
-     * @param jwa_t alg [in]
-     * @param const EVP_PKEY* pkey [in]
+     * @param[in] alg - (jwa_t)
+     * @param[in] pkey - (const EVP_PKEY*)
      */
     static return_t check_constraints(jwa_t alg, const EVP_PKEY* pkey);
 
@@ -169,23 +169,23 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
         composer();
         /**
          * @brief write
-         * @param jose_context_t* context [in]
-         * @param std::string& output [out]
-         * @param jose_serialization_t type [inopt]
+         * @param[in] context - (jose_context_t*)
+         * @param[out] output - (std::string&)
+         * @param[in] type - (jose_serialization_t optional)
          */
         static return_t compose_encryption(jose_context_t* context, std::string& output, jose_serialization_t type = jose_serialization_t::jose_compact);
         /**
          * @brief update tag after AESGCMKW
-         * @param const std::string& source_encoded [in]
-         * @param const binary_t& tag [in]
-         * @param binary_t& aad [out]
-         * @param std::string& output_encoded [out]
+         * @param[in] source_encoded - (const std::string&)
+         * @param[in] tag - (const binary_t&)
+         * @param[out] aad - (binary_t&)
+         * @param[out] output_encoded - (std::string&)
          */
         static return_t compose_encryption_aead_header(const std::string& source_encoded, const binary_t& tag, binary_t& aad, std::string& output_encoded);
         /**
          * @brief encryption
-         * @param jwe_t enc [in]
-         * @param std::list<jwa_t> const& algs [in]
+         * @param[in] enc - (jwe_t)
+         * @param[in] algs - (std::list<jwa_t> const&)
          * @remarks
          *          compose recipient and header
          *          see also docompose_protected_header, docompose_encryption_recipient_random
@@ -193,44 +193,44 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
         static return_t compose_encryption_dorandom(jose_context_t* context, jwe_t enc, std::list<jwa_t> const& algs);
         /**
          * @brief parse
-         * @param jose_context_t* context [in]
-         * @param const char* input [in] compact, flattened, serialization
+         * @param[in] context - (jose_context_t*)
+         * @param[in] input - (const char*) compact, flattened, serialization
          */
         static return_t parse_decryption(jose_context_t* context, const char* input);
 
        protected:
         /**
          * @brief header
-         * @param binary_t& header [out]
-         * @param jwe_t enc [in]
-         * @param jwa_t alg [in]
-         * @param jose_compose_t flag [in]
-         * @param const std::string& kid [in]
-         * @param uint32 flags [inopt] see setoption
+         * @param[out] header - (binary_t&)
+         * @param[in] enc - (jwe_t)
+         * @param[in] alg - (jwa_t)
+         * @param[in] flag - (jose_compose_t)
+         * @param[in] kid - (const std::string&)
+         * @param[in] flags - (uint32 optional) see setoption
          * @remarks
          *      docompose_protected_header (header, jwe_t::a128cbc_hs256, jwa_t::unknown, jose_compose_t::jose_enc_alg, "");
          */
         static return_t docompose_protected_header(binary_t& header, jwe_t enc, jwa_t alg, jose_compose_t flag, const std::string& kid, uint32 flags = 0);
         /**
          * @brief header
-         * @param binary_t& header [out]
-         * @param jwe_t enc [in]
-         * @param jwa_t alg [in]
-         * @param jose_compose_t flag [in]
-         * @param const std::string& kid [in]
-         * @param crypt_datamap_t& datamap [in]
-         * @param crypt_variantmap_t& variantmap [in]
-         * @param uint32 flags [inopt] see setoption
+         * @param[out] header - (binary_t&)
+         * @param[in] enc - (jwe_t)
+         * @param[in] alg - (jwa_t)
+         * @param[in] flag - (jose_compose_t)
+         * @param[in] kid - (const std::string&)
+         * @param[in] datamap - (crypt_datamap_t&)
+         * @param[in] variantmap - (crypt_variantmap_t&)
+         * @param[in] flags - (uint32 optional) see setoption
          */
         static return_t docompose_encryption_header_parameter(binary_t& header, jwe_t enc, jwa_t alg, jose_compose_t flag, const std::string& kid,
                                                               crypt_datamap_t& datamap, crypt_variantmap_t& variantmap, uint32 flags = 0);
         /**
          * @brief recipient
-         * @param jwa_t alg [in]
-         * @param const EVP_PKEY* pkey [in]
-         * @param jose_recipient_t& recipient [out]
-         * @param crypt_datamap_t& datamap [out]
-         * @param crypt_variantmap_t& variantmap [out]
+         * @param[in] alg - (jwa_t)
+         * @param[in] pkey - (const EVP_PKEY*)
+         * @param[out] recipient - (jose_recipient_t&)
+         * @param[out] datamap - (crypt_datamap_t&)
+         * @param[out] variantmap - (crypt_variantmap_t&)
          * @remarks
          *      read from key or generate random value
          *
@@ -242,27 +242,27 @@ class HOTPLACE_CRYPTO_API json_object_encryption {
                                                               crypt_variantmap_t& variantmap);
         /**
          * @brief decrypt
-         * @param jose_context_t* context [in]
-         * @param const char* protected_header [in]
-         * @param const char* encrypted_key [in]
-         * @param const char* iv [in]
-         * @param const char* ciphertext [in]
-         * @param const char* tag [in]
-         * @param void* json_root [in]
-         * @param jwe_t& type [out]
-         * @param jose_encryption_t& item [out]
+         * @param[in] context - (jose_context_t*)
+         * @param[in] protected_header - (const char*)
+         * @param[in] encrypted_key - (const char*)
+         * @param[in] iv - (const char*)
+         * @param[in] ciphertext - (const char*)
+         * @param[in] tag - (const char*)
+         * @param[in] json_root - (void*)
+         * @param[out] type - (jwe_t&)
+         * @param[out] item - (jose_encryption_t&)
          */
         static return_t doparse_decryption(jose_context_t* context, const char* protected_header, const char* encrypted_key, const char* iv, const char* ciphertext,
                                            const char* tag, void* json_root, jwe_t& type, jose_encryption_t& item);
         /**
          * @brief decrypt
-         * @param jose_context_t* context [in]
-         * @param const char* protected_header [in]
-         * @param const char* encrypted_key [in]
-         * @param void* json_root [in]
-         * @param void* json_recipient_header [in]
-         * @param jwa_t& type [out]
-         * @param jose_recipient_t& recipient [out]
+         * @param[in] context - (jose_context_t*)
+         * @param[in] protected_header - (const char*)
+         * @param[in] encrypted_key - (const char*)
+         * @param[in] json_root - (void*)
+         * @param[in] json_recipient_header - (void*)
+         * @param[out] type - (jwa_t&)
+         * @param[out] recipient - (jose_recipient_t&)
          */
         static return_t doparse_decryption_recipient(jose_context_t* context, const char* protected_header, const char* encrypted_key, void* json_root,
                                                      void* json_recipient_header, jwa_t& type, jose_recipient_t& recipient);

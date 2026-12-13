@@ -412,8 +412,6 @@ void test_construct_dtls_routine(const TLS_OPTION& option, const char* group_par
 }
 
 void testcase_construct_dtls13() {
-    const OPTION& option = _cmdline->value();
-
     TLS_OPTION testvector[] = {
         {tls_version_t::dtls1_3, "TLS_AES_128_CCM_8_SHA256"},      //
         {tls_version_t::dtls1_3, "TLS_AES_128_CCM_SHA256"},        //
@@ -429,13 +427,11 @@ void testcase_construct_dtls13() {
         test_construct_dtls_routine(item, "secp521r1");
         test_construct_dtls_routine(item, "x25519");
         test_construct_dtls_routine(item, "x448");
-        if (option.test_ffdhe) {
-            test_construct_dtls_routine(item, "ffdhe2048");
-            test_construct_dtls_routine(item, "ffdhe3072");
-            test_construct_dtls_routine(item, "ffdhe4096");
-            test_construct_dtls_routine(item, "ffdhe6144");
-            test_construct_dtls_routine(item, "ffdhe8192");
-        }
+        test_construct_dtls_routine(item, "ffdhe2048");
+        test_construct_dtls_routine(item, "ffdhe3072");
+        test_construct_dtls_routine(item, "ffdhe4096");
+        test_construct_dtls_routine(item, "ffdhe6144");
+        test_construct_dtls_routine(item, "ffdhe8192");
 #if 0
         test_construct_dtls_routine(item, "brainpoolP256r1tls13");
         test_construct_dtls_routine(item, "brainpoolP384r1tls13");

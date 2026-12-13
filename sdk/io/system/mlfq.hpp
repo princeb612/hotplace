@@ -58,8 +58,8 @@ struct mlfq_nonshared_binder {
 
 /**
  * @brief MFQ
- * @param   typename TYPENAME_T [IN] Queue
- * @param   typename BINDER_T [INOPT] binder member manipulates the semaphore operation (p and v).
+ * @tparam TYPENAME_T Queue value type. Queue
+ * @tparam BINDER_T Optional binder type implementing the semaphore operations. binder member manipulates the semaphore operation (p and v).
  *                                    default mlfq_shared_binder<TYPENAME_T>
  * @remarks
  *          refactored NetPriorityQueue
@@ -76,9 +76,9 @@ class t_mlfq {
 
     /**
      * @brief post
-     * @param   int pri [IN] priority
-     * @param   TYPENAME_T* source  [IN] internally increase reference counter, cannot be null
-     * @param   void* param [IN] see binder(..., void* param)
+     * @param[in] pri - (int) priority
+     * @param[in] source - (TYPENAME_T*) internally increase reference counter, cannot be null
+     * @param[in] param - (void*) see binder(..., void* param)
      * @return error code (see error.hpp)
      * @remarks
      *          post and signal with priority, parameter
@@ -88,16 +88,16 @@ class t_mlfq {
 
     /**
      * @brief   operator <<
-     * @param   TYPENAME_T*   source  [IN] internally increase reference counter, cannot be null
+     * @param[in] source - (TYPENAME_T*) internally increase reference counter, cannot be null
      * @remarks
      *          post source into priority 0 without parameter
      */
     t_mlfq& operator<<(TYPENAME_T* source);
     /**
      * @brief   get
-     * @param   int*          pri     [IN]
-     * @param   TYPENAME_T**  source  [OUT]
-     * @param   uint32         msecs   [IN]
+     * @param[in] pri - (int*)
+     * @param[out] source - (TYPENAME_T**)
+     * @param[in] msecs - (uint32)
      * @return  error code (see error.hpp)
      *          errorcode_t::success
      *          errorcode_t::not_ready no data
@@ -119,7 +119,7 @@ class t_mlfq {
 
     /**
      * @brief   clear
-     * @param   void*             param   [IN] see binder(..., void* param)
+     * @param[in] param - (void*) see binder(..., void* param)
      * @return  error code (see error.hpp)
      */
     return_t clear(void* param);

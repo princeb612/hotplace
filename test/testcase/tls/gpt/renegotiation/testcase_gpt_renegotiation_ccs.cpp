@@ -14,6 +14,7 @@
 #include "testcase_gpt_renegotiation_negotiation_helpers.hpp"
 
 void test_tls12_renegotiation_ccs_transition() {
+    // Scenario under test: a TLS 1.2 renegotiation derives new traffic keys while the existing directional keys remain active until CCS.
     // Scenario: a secure TLS 1.2 renegotiation has derived new keys, but both
     // traffic directions are still protected by their previously active keys.
     // Action: process client and server CCS records separately on writer and

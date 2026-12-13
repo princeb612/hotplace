@@ -52,15 +52,15 @@ class HOTPLACE_BASE_API obfuscate_string {
 
     /**
      * @brief   assign
-     * @param   const char* source [in]
-     * @param   size_t size [in]
+     * @param[in] source - (const char*)
+     * @param[in] size - (size_t)
      * @return  obfuscate_string&
      */
     obfuscate_string& assign(const char* source, size_t size);
     /**
      * @brief   append
-     * @param   const char* source [in]
-     * @param   size_t size [in]
+     * @param[in] source - (const char*)
+     * @param[in] size - (size_t)
      * @return  obfuscate_string&
      */
     obfuscate_string& append(const char* source, size_t size);
@@ -76,97 +76,97 @@ class HOTPLACE_BASE_API obfuscate_string {
     bool empty() const;
     /**
      * @brief   compare
-     * @param   obfuscate_string& o [in]
+     * @param[in] o - (obfuscate_string&)
      * @return  bool
      */
     bool compare(obfuscate_string& o) const;
 
     /**
      * @brief   assign
-     * @param   const char* [in]
+     * @param[in] source - (const char*) Source string to assign.
      * @return  obfuscate_string&
      */
     obfuscate_string& operator=(const char* source);
     /**
      * @brief   assign
-     * @param   std::string& source [in]
+     * @param[in] source - (std::string&)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator=(std::string& source);
     /**
      * @brief   assign
-     * @param   basic_stream& source [in]
+     * @param[in] source - (basic_stream&)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator=(basic_stream& source);
     /**
      * @brief   append
-     * @param   const char* source [in]
+     * @param[in] source - (const char*)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator+=(const char* source);
     /**
      * @brief   append
-     * @param   std::string& source [in]
+     * @param[in] source - (std::string&)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator+=(std::string& source);
     /**
      * @brief   append
-     * @param   basic_stream& source [in]
+     * @param[in] source - (basic_stream&)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator+=(basic_stream& source);
     /**
      * @brief   append
-     * @param   const char* source [in]
+     * @param[in] source - (const char*)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator<<(const char* source);
     /**
      * @brief   append
-     * @param   std::string& source [in]
+     * @param[in] source - (std::string&)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator<<(std::string& source);
     /**
      * @brief   append
-     * @param   basic_stream& source [in]
+     * @param[in] source - (basic_stream&)
      * @return  obfuscate_string&
      */
     obfuscate_string& operator<<(basic_stream& source);
 
     /**
      * @brief   compare equal
-     * @param   obfuscate_string& o [in]
+     * @param[in] o - (obfuscate_string&)
      * @return  bool
      */
     bool operator==(obfuscate_string& o) const;
     /**
      * @brief   compre not equal
-     * @param   obfuscate_string& o [in]
+     * @param[in] o - (obfuscate_string&)
      * @return  bool
      */
     bool operator!=(obfuscate_string& o) const;
 
     /**
      * @brief   append
-     * @param   std::string& lhs [out]
-     * @param   const obfuscate_string& rhs [in]
+     * @param[out] lhs - (std::string&)
+     * @param[in] rhs - (const obfuscate_string&)
      * @return  std::string&
      */
     HOTPLACE_BASE_API friend std::string& operator<<(std::string& lhs, const obfuscate_string& rhs);
     /**
      * @brief   append
-     * @param   std::string& lhs [out]
-     * @param   const obfuscate_string& rhs [in]
+     * @param[out] lhs - (std::string&)
+     * @param[in] rhs - (const obfuscate_string&)
      * @return  basic_stream&
      */
     HOTPLACE_BASE_API friend basic_stream& operator<<(basic_stream& lhs, const obfuscate_string& rhs);
     /**
      * @brief   append
-     * @param   binary_t& lhs [out]
-     * @param   const obfuscate_string& rhs [in]
+     * @param[out] lhs - (binary_t&)
+     * @param[in] rhs - (const obfuscate_string&)
      * @return  binary_t&
      */
     HOTPLACE_BASE_API friend binary_t& operator<<(binary_t& lhs, const obfuscate_string& rhs);

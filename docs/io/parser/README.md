@@ -14,47 +14,42 @@ This document owns the parser question:
 
 The ASN.1 parser supports selectable LALR(1) and GLR paths. In the current source, `asn1_module::add_schema()` selects GLR, while advisor-provided parser instances retain the distinct build/import and notation/general-parser roles. Do not describe GLR as merely an unused experiment or claim every parser entry point uses the same path.
 
-## History
+## Learning Path
 
-The CHANGELOG gives the following parser-oriented sequence:
+The parser can be learned as a sequence of increasingly meaningful
+representations:
 
-- **Parse-tree and notation foundation**
-  - **Revision 1064** — LALR parser and CFG for ASN.1 notation
-  - **Revision 1069** — parse tree
-  - **Revision 1070** — parse-tree visitor
-  - **Revision 1072** — ASN.1 parser usertype applied
-- **Grammar and parser-engine expansion**
-  - **Revision 1087** — `lalr1_parser` import
-  - **Revision 1088** — CFG for ASN.1 module
-  - **Revision 1089** — context-aware parser switching pattern
-  - **Revision 1090** — GLR parser and integrated CFG work covering ASN.1 notation, module, parameterized constructs, and information object class
-  - **Revision 1091** — CFG for ASN.1 information object class
-  - **Revision 1093** — CFG for ASN.1 extension marker versions 1 and 2.
-  - **Revision 1094** — parser-table binary layout and external table import.
-  - **Revision 1095** — build infrastructure changes supporting the parser-table workflow.
-  - **Revision 1096** — graph-structured stack (GSS) support for GLR and parse-tree construction fixes.
-- **Loader and module integration**
-  - **Revision 1097** — loader begins parsing file/memory input to a `parse_tree` (first step).
-  - **Revision 1099** — `IMPORTS`, `EXPORTS`, module linkage, `resolve()` and `is_resolvable()` are exercised in the module path.
-  - **Revision 1100** — shared ASN.1 knowledge and parser/publisher providers move under `asn1_advisor` (renamed from `asn1_resource`).
-  - **Revision 1102** — `asn1_runtime`/`asn1_runtime_context` are renamed to `asn1_module`/`asn1_module_context`; parameterized assignment/type/value grammar is extended and parser tables move to revision 2.
-  - **Revision 1103** — `asn1_publisher` fixes `TypeAssignment` semantic publication.
-  - **Revision 1104** — parameterized type/value semantic prototypes; module registry renamed to `asn1_modules`; binary parsing-table format revision 3.
-  - **Revisions 1120/1122** — runtime parameterized-type specialization and instantiation work.
-  - **Revision 1123** — publisher reconstruction of parameterized type definitions and formal parameter lists.
-  - **Revision 1124** — parse-tree visitor state scopes parameterized-instantiation context to descendants; publisher handlers collect actual type/value parameters and specialize the referenced type. The ASN.1 parsing-table format advances to revision 4.
-  - **Revision 1125** — move-aware specialization overloads support transferring collected parameter values into specialized objects.
+```text
+grammar / CFG
+    ↓
+parser mechanism
+    ├── LALR: deterministic action path
+    └── GLR: multiple viable action paths
+    ↓
+parse_tree
+    ↓
+semantic publisher
+    ↓
+ASN.1 module / runtime objects
+```
 
-The important direction is parser selection at a stable semantic boundary, not a simple LALR-to-GLR replacement story:
+Begin with the grammar and its productions, then compare how LALR and GLR
+consume that grammar. The graph-structured stack (GSS) is the key idea behind
+the GLR path: parser branches can share stack nodes while retaining multiple
+parent paths for later reduction and reconstruction.
 
-- **GLR infrastructure**
-  - The GSS and parse-tree fixes from Revision 1096 support the GLR path.
-- **Module integration**
-  - The module/schema path selects GLR through `asn1_module::add_schema()`; advisor-provided notation parsers retain LALR build/import paths, while GLR build/import paths are also exercised.
-- **Parameterized semantic boundary**
-  - Parameterized support has advanced beyond the Revision 1104 prototypes. The active parser → loader → publisher path reconstructs a concrete `FRAME` instantiation, while direct semantic tests exercise additional specializations. This is bounded integration, not proof that every parameter form or nested construct is complete.
+Next, follow the parse tree into semantic construction. A parser result
+preserves recognized structure; `asn1_publisher` interprets that structure
+and constructs semantic objects. The integrated module/schema path selects
+GLR through `asn1_module::add_schema()`, while notation-oriented provider
+paths retain LALR.
 
-The two parser mechanisms and their provider/configuration paths should remain explicit in the explanation.
+Parameterized notation adds a second semantic step. The publisher must
+reconstruct formal parameters from a definition, then collect actual
+type/value arguments at an instantiation site and specialize the referenced
+type. The active `test_parameterized2()` and `test_parameterized3()`
+examples are useful bounded walkthroughs for inline `FRAME` and
+file-based `example6.asn1` cases.
 
 ## Why the parser has become a separate study topic
 
@@ -132,13 +127,13 @@ broader ASN.1 CFG
  semantic construction
 ```
 
-This does not mean every parser entry point uses GLR. The notation-oriented provider paths still expose LALR, while the integrated module/schema path selects GLR. Parameterized semantic instantiation is now integrated for a bounded path: Revision 1124 adds visitor-state propagation and actual-argument collection, and the active `test_parameterized2()` and `test_parameterized3()` cases check selected inline `FRAME` and file-based `example6.asn1` reconstructions. The broader grammar and semantic edge cases remain separate coverage questions.
+This does not mean every parser entry point uses GLR. The notation-oriented provider paths still expose LALR, while the integrated module/schema path selects GLR. Parameterized semantic instantiation is integrated for a bounded path: visitor state is propagated to descendants, actual arguments are collected at the instantiation node, and the referenced type is specialized. The active `test_parameterized2()` and `test_parameterized3()` cases illustrate selected inline `FRAME` and file-based `example6.asn1` reconstructions. The broader grammar and semantic edge cases remain separate coverage questions.
 
 The GLR path makes the broader grammar executable where a deterministic LALR table would otherwise require grammar-specific conflict avoidance or restructuring.
 
 ### Graph-structured stack
 
-Revision 1096 introduces a graph-structured stack (GSS) for the GLR path. Instead of treating every parser branch as an independent linear stack, the GSS allows stack paths to share nodes while preserving multiple parent paths. This provides the structure needed for GLR reductions and path reconstruction. The integrated module/schema path selects GLR; LALR remains available as a separate parser path.
+The graph-structured stack (GSS) represents shared stack nodes while preserving multiple parent paths. This gives GLR reductions a way to retain alternative parses without duplicating every linear stack. The integrated module/schema path selects GLR; LALR remains available as a separate parser path.
 
 Conceptually:
 
@@ -153,7 +148,7 @@ GSS node graph
         parse structure
 ```
 
-Revision 1096 corrected GLR parse-tree construction. Subsequent module work uses the GLR-selected path for schema parsing and semantic publication; the module is now named `asn1_module`, and it records imports/exports and supports reference-resolution checks.
+The GLR parse-tree path preserves the structure needed for later semantic publication. The `asn1_module` layer records imports/exports and supports reference-resolution checks.
 
 A GLR parse does not by itself create an ASN.1 runtime object. The resulting semantic alternatives still need a construction policy.
 
@@ -182,7 +177,7 @@ ASN.1 language
    provider       schema path
 ```
 
-At Revision 1132, the unified CFG and its parser providers feed a module path that selects GLR for `add_schema()`. Grammar coverage and semantic coverage are not identical: the active publisher path collects actual type/value parameters and specializes a referenced parameterized type, and the parameterized testcase checks a concrete reconstruction. This does not establish complete parameter binding/substitution for every grammar form.
+The unified CFG and its parser providers feed a module path that selects GLR for `add_schema()`. Grammar coverage and semantic coverage are not identical: the active publisher path collects actual type/value parameters and specializes a referenced parameterized type, and the parameterized testcase examples check concrete reconstructions. This does not establish complete parameter binding/substitution for every grammar form.
 
 ### Parser result and semantic construction
 
@@ -206,7 +201,7 @@ Publisher coverage must track grammar coverage, but recognition and semantic ins
 
 ### Context-aware parser switching
 
-Revision 1089 introduced a context-aware parser switching pattern. The relevant idea is that parser behavior can be selected from grammar/context information rather than hard-coding one parser mechanism for every language fragment.
+Context-aware parser switching allows parser behavior to be selected from grammar or language context rather than hard-coding one parser mechanism for every fragment.
 
 This remains useful because the parser providers preserve a notation-oriented LALR path while the integrated module/schema path uses GLR. The two paths can coexist without treating one as a universal replacement for the other.
 
@@ -284,43 +279,30 @@ specialize parameterized type
 module representation comparison
 ```
 
-The loader path has advanced since Revision 1097: input can flow through parser and publisher into module-level information, including IMPORTS/EXPORTS and resolvability checks. The parameterized path is now exercised for selected definitions and instantiations; complete support for all parameter forms remains a separate coverage question.
+The loader path carries input through parser and publisher into module-level information, including IMPORTS/EXPORTS and resolvability checks. The parameterized path is exercised for selected definitions and instantiations; complete support for all parameter forms remains a separate coverage question.
 
-## Study & Verification
+## Study Path
 
-The parser study should verify the layers independently before combining them:
+Read the parser implementation in this order:
 
-1. **CFG coverage** — track the selected notation, module, parameterized-construct, information-object-class, and extension-marker productions represented by the unified CFG.
-2. **LALR notation path** — preserve and verify the notation-oriented build/import parser providers.
-3. **GLR module/schema path** — verify the GLR path selected by `asn1_module::add_schema()` and the parser's broader grammar cases.
-4. **Semantic construction** — keep syntax acceptance distinct from semantic publication and runtime-object validation.
-5. **Parameterized integration** — retain the bounded parser → loader → publisher checks for concrete type/value actual arguments, without generalizing them to every ASN.1 parameter form.
-6. **Loader/module integration** — track file/memory loading, module construction, IMPORTS/EXPORTS, and reference resolution as separate assertions.
+1. **CFG** — understand how terminals and productions describe notation,
+   modules, parameterized constructs, and information object classes.
+2. **LALR** — follow the notation-oriented parser build/import path.
+3. **GLR** — follow the module/schema path and the GSS representation of
+   alternative parse paths.
+4. **Parse tree** — identify what syntax structure is retained for later use.
+5. **Publisher** — follow how reductions become semantic ASN.1 objects.
+6. **Parameterized examples** — trace actual type/value arguments from a
+   parsed instantiation into specialization.
+7. **Module integration** — connect the resulting objects to definitions,
+   IMPORTS/EXPORTS, and reference resolution.
 
-The verification target is therefore not simply “GLR parses ASN.1.” It is the complete boundary:
+The central distinction is that a successful parse result is syntax
+recognition; semantic publication is the next interpretation step.
 
 ```text
-CFG
- ↓
-parser result
- ↓
-semantic interpretation
- ↓
-runtime schema/object
+CFG → parser → parse_tree → publisher → semantic module
 ```
-
-## Status
-
-At Revision 1105:
-
-- `asn1_module::add_schema()` currently selects GLR through `asn1_parser`; LALR(1) remains available through the parser-provider architecture.
-- The parser layer contains both LALR and GLR implementations.
-- The integrated CFG now covers ASN.1 notation, module, parameterized constructs, information object class, and extension marker versions 1 and 2.
-- GLR uses the GSS-based parsing path and corrected parse-tree construction, and is used by the current module `add_schema()` flow.
-- Context-aware parser switching has been explored as a way to keep parser selection dependent on grammar/context.
-- `asn1_module` stores module definitions, imports/exports, values, and reference/linkage state; `resolve()` and `is_resolvable()` support dependency checks.
-- `asn1_publisher` remains the semantic-construction boundary. Broader grammar coverage is expected to require additional handlers.
-- Revisions 1102–1103 add parameterized grammar productions and fix `TypeAssignment` semantic publication; full parameterized instantiation remains future work.
 
 ## Related topics
 

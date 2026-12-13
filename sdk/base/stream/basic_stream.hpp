@@ -44,7 +44,7 @@ class HOTPLACE_BASE_API basic_stream : public stream_t {
     basic_stream(const local_stream_policy& policy);
     /**
      * @brief   constructor
-     * @param   const char* data [in]
+     * @param[in] data - (const char*)
      */
     basic_stream(const char* data, ...);
     /**
@@ -75,16 +75,16 @@ class HOTPLACE_BASE_API basic_stream : public stream_t {
     virtual uint64 size() const;
     /**
      * @brief   write
-     * @param   void* data [in]
-     * @param   size_t size [in]
+     * @param[in] data - (void*)
+     * @param[in] size - (size_t)
      */
     virtual return_t write(const void* data, size_t size);
     return_t cut(size_t begin_pos, size_t length);
     virtual return_t insert(size_t begin, const void* data, size_t data_size);
     /**
      * @brief   fill
-     * @param   size_t l [in]
-     * @param   char c [in]
+     * @param[in] l - (size_t)
+     * @param[in] c - (char)
      */
     virtual return_t fill(size_t l, char c);
     /**
@@ -96,12 +96,12 @@ class HOTPLACE_BASE_API basic_stream : public stream_t {
 
     /**
      * @brief   printf
-     * @param   const char* buf [in]
+     * @param[in] buf - (const char*)
      */
     return_t printf(const char* buf, ...);
     /**
      * @brief   vprintf
-     * @param   const char* buf [in]
+     * @param[in] buf - (const char*)
      */
     virtual return_t vprintf(const char* buf, va_list ap);
     return_t println(const char* buf, ...);
@@ -143,13 +143,13 @@ class HOTPLACE_BASE_API basic_stream : public stream_t {
 
     /**
      * @brief   compare
-     * @param   basic_stream other [in]
+     * @param[in] other - (basic_stream)
      */
     int compare(const basic_stream& other) const;
     /**
      * @brief   compare
-     * @param   basic_stream lhs [in]
-     * @param   basic_stream rhs [in]
+     * @param[in] lhs - (basic_stream)
+     * @param[in] rhs - (basic_stream)
      */
     int compare(const basic_stream& lhs, const basic_stream& rhs) const;
     int compare(const basic_stream& lhs, const char* rhs) const;
@@ -219,12 +219,12 @@ class HOTPLACE_BASE_API basic_stream : public stream_t {
 
     /**
      * @brief   operator <
-     * @param   basic_stream other [in]
+     * @param[in] other - (basic_stream)
      */
     bool operator<(const basic_stream& other) const;
     /**
      * @brief   operator <
-     * @param   basic_stream other [in]
+     * @param[in] other - (basic_stream)
      */
     bool operator>(const basic_stream& other) const;
 

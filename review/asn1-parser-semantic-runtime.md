@@ -1,7 +1,7 @@
 # ASN.1 Parser → Semantic Construction → Module Model
 
-> **Review baseline:** Revision 1132
-> **Source base : Revision 1132**
+> **Review baseline:** Revision 1149
+> **Source base : Revision 1149**
 
 ## Review thesis
 
@@ -141,7 +141,7 @@ GLR
        └── InformationObjectAssignment
 ```
 
-The GLR grammar provides the broader language structure needed for the loader direction, while the LALR(1) grammar provides the more focused notation-oriented reconstruction path. Revision 1097's production-level switching is therefore significant because it lets parser selection participate in the semantic reconstruction strategy rather than treating parser choice as an isolated implementation detail. At Revision 1132, `asn1_module::add_schema()` selects GLR for module/schema construction, while the notation-oriented providers retain LALR build/import paths.
+The GLR grammar provides the broader language structure needed for the loader direction, while the LALR(1) grammar provides the more focused notation-oriented reconstruction path. Revision 1097's production-level switching is therefore significant because it lets parser selection participate in the semantic reconstruction strategy rather than treating parser choice as an isolated implementation detail. At Revision 1149, `asn1_module::add_schema()` selects GLR for module/schema construction, while the notation-oriented providers retain LALR build/import paths.
 
 ## Constraint semantics fit below the parser
 
@@ -275,6 +275,29 @@ complete loader support
 
 Revisions through 1125 establish stronger connections between syntax, semantic reconstruction, and runtime objects, including formal parameter definition reconstruction, actual-argument collection, and move-aware specialization. The active `test_parameterized2()` and `test_parameterized3()` paths cover selected `FRAME`/MyPacket and module reconstruction cases. They do not claim that every ASN.1 language feature or every parameterized form is fully supported.
 
+## Loader and Parser Error-Propagation Boundary
+
+The source-input and convenience-schema paths have a narrow error-propagation
+caveat:
+
+- `asn1_loader::load_file()` calls `asn1file_to_tokens()` but does not branch
+  on its return value before passing the token vector to `to_parsetree()`.
+  The lower helper can return an error from file opening or memory mapping.
+- `asn1_module::add_schema()` invokes `asn1_parser::parse()` but does not
+  branch on that return value before invoking the publisher.
+
+These are unchecked intermediate return values in the current Revision 1149
+source. This review records the call-path fact only; it does not infer the
+subsequent parse/publish result for every failure mode, and it does not change
+the source implementation. A focused correction should preserve the original
+I/O or parse error rather than replacing it with a later-stage result.
+
+Source anchors:
+
+- `sdk/io/asn.1/loader/asn1_loader.cpp`
+- `sdk/io/asn.1/runtime/asn1_module.cpp`
+- `sdk/io/asn.1/runtime/asn1_parser.cpp`
+
 ## Current state
 
 The current implementation state is described by the following revision-specific steps. The public changelog records no later ASN.1 implementation milestone after Revision 1125 through the current BUILD 1132; this review was rechecked against that current source baseline:
@@ -287,7 +310,7 @@ The current implementation state is described by the following revision-specific
 - **Revision 1124** — Extends the syntax → semantic construction → module/runtime path beyond formal parameter reconstruction. State propagation in `parse_tree`/`parse_tree_visitor` lets the publisher distinguish a `ParameterizedType` instantiation subtree without creating a separate reconstruction context. The publisher gathers type/value actual arguments and calls `specialize()`; `test_parameterized2()` verifies the resulting module representation.
 - **Revision 1125** — Adds move-aware specialization overloads so collected parameter values can be transferred into the specialized object.
 
-At the current Revision 1132 source base, `test_parameterized2()` calls `asn1_loader::load()` for inline `FRAME`/`MyPacket` notation and then calls `asn1_publisher::build()`. `test_parameterized3()` calls `asn1_loader::load_file()` for `example6.asn1`, then publishes the parse tree and checks the module kind, module name, and reconstructed `Envelope {INTEGER}` representation. Both are active through `testcase_parameterized()`; the broader `example7.asn1` vector remains commented out. These are selected integration cases, not complete support for all parameterized ASN.1 notation.
+At the current Revision 1149 source base, `test_parameterized2()` calls `asn1_loader::load()` for inline `FRAME`/`MyPacket` notation and then calls `asn1_publisher::build()`. `test_parameterized3()` calls `asn1_loader::load_file()` for `example6.asn1`, then publishes the parse tree and checks the module kind, module name, and reconstructed `Envelope {INTEGER}` representation. Both are active through `testcase_parameterized()`; the broader `example7.asn1` vector remains commented out. These are selected integration cases, not complete support for all parameterized ASN.1 notation.
 
 ### Related source / documents
 
@@ -304,4 +327,4 @@ At the current Revision 1132 source base, `test_parameterized2()` calls `asn1_lo
 
 **GPT Review**
 
-Reviewed against the hotplace source/documentation state through **Revision 1132**.
+Reviewed against the hotplace source/documentation state through **Revision 1149**.

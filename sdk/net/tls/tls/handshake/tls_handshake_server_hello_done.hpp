@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_server_hello_done.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.2 ServerHelloDone empty-body message codec marking completion
+ *         of the server's initial certificate and key-exchange flight.
  *
  */
 
@@ -21,7 +22,7 @@ namespace net {
  * Marks the end of the server's initial certificate/key-exchange flight in a
  * full TLS 1.2 handshake. The message has no body; its processing validates
  * the sender and preceding ServerKeyExchange state before updating the
- * transcript and handshake status.
+ * transcript and handshake status. This message is not part of TLS 1.3.
  */
 class HOTPLACE_NET_API tls_handshake_server_hello_done : public tls_handshake {
    public:

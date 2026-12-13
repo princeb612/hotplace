@@ -18,47 +18,18 @@ void testcase_gpt_psk_type33();
 
 void testcase_gpt_psk() {
     // Start with extension framing and initial PSK selection invariants.
-    _test_case.begin("gpt.psk.extensions");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_extensions();
-    }
-    _test_case.begin("gpt.psk.initial");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_selection_initial();
-    }
+    testcase_gpt_psk_extensions();
+    testcase_gpt_psk_selection_initial();
+
     // Store APIs and ticket-backed resumption are foundational before application PSKs.
-    _test_case.begin("gpt.psk.store");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_store();
-    }
-    _test_case.begin("gpt.psk.ticket");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_ticket();
-    }
+    testcase_gpt_psk_store();
+    testcase_gpt_psk_ticket();
+
     // Progress from ordinary external PSK to the RFC 9973 certificate-authentication profile.
-    _test_case.begin("gpt.psk.external");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_external();
-    }
-    _test_case.begin("gpt.psk.type33");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_type33();
-    }
+    testcase_gpt_psk_external();
+    testcase_gpt_psk_type33();
+
     // Finish with the composed PSK handshake and the no-usable-identity fallback.
-    _test_case.begin("gpt.psk.handshake");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_handshake();
-    }
-    _test_case.begin("gpt.psk.fallback");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_psk_selection_fallback();
-    }
+    testcase_gpt_psk_handshake();
+    testcase_gpt_psk_selection_fallback();
 }

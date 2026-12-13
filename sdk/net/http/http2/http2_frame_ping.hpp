@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_ping.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 PING frame used to test connection liveness or acknowledge a
+ *         previously received PING payload.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   ping frame
+ * @brief   HTTP/2 PING frame.
+ * @details Carries an opaque 8-byte payload. The ACK flag distinguishes a response
+ *          from a PING request; PING is connection-scoped and uses stream identifier 0.
  * @see
  *          RFC 7540 6.7. PING
  */
@@ -27,6 +30,7 @@ class HOTPLACE_NET_API http2_frame_ping : public http2_frame {
     http2_frame_ping(const http2_frame_ping& other);
     virtual ~http2_frame_ping();
 
+    /** @brief Dump the frame header and opaque PING payload for diagnostics. */
     virtual void dump(stream_t* s);
 
    protected:

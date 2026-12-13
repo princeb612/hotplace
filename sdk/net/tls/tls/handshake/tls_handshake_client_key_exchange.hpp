@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_client_key_exchange.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.2 ClientKeyExchange message codec for RSA and finite-field or
+ *         elliptic-curve Diffie-Hellman key-exchange contributions.
  *
  */
 

@@ -433,8 +433,8 @@ class HOTPLACE_BASE_API bignumber {
     }
     /**
      * @brief   base16 hexdecimal stream
-     * @param   binary_t &base16hexstream [out]
-     * @param   bool trimzero [inopt] true
+     * @param[out] base16hexstream - (binary_t&) Receives the base-16 encoded stream.
+     * @param[in] trimzero - (bool optional) true
      * @return  sign 1 positive, -1 negative
      */
     int get(binary_t& base16hexstream, bool trimzero = true) const;

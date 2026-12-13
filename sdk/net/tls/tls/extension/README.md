@@ -5,7 +5,7 @@
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
@@ -97,7 +97,18 @@ ALPN contributes to application-protocol selection; it does not route HTTP reque
 
 ### TLS 1.3 PSK is a special extension path
 
-The `pre_shared_key` extension is not only a typed identity/binder payload. Its correctness depends on the enclosing ClientHello serialization, the ticket record associated with each identity, the transcript checkpoint, and the negotiated cipher-suite hash.
+The pre_shared_key extension is not only a typed identity/binder payload. Its correctness depends on the enclosing ClientHello serialization, the credential record associated with each identity, the transcript checkpoint, and the negotiated cipher-suite hash.
+
+Credential provenance selects the binder label and metadata source:
+
+| Credential class | Binder label | Key metadata |
+|---|---|---|
+| TLS 1.3 resumption ticket | res binder | Original ticket cipher suite/hash and ticket lifetime/scope |
+| Ordinary external PSK | ext binder | Application-configured hash and SNI/ALPN scope |
+| RFC 9258 imported PSK | imp binder | ImportedIdentity target protocol/KDF and target hash |
+
+For imported PSKs, the application supplies the EPSK context; the importer constructs the serialized ImportedIdentity and diversified IPSK. The EPSK-associated hash and target KDF have distinct roles, and the target hash is used for the TLS/DTLS 1.3 binder/key-schedule path. Imported-PSK runtime selection is not enabled for TLS/DTLS 1.2, 0-RTT, or QUIC.
+
 
 - On the client write path, `tls_handshake_client_hello.cpp` serializes the complete ClientHello first, locates the PSK binder vector in that final message, and patches each binder using the corresponding offered ticket's cipher-suite hash. Multiple cached tickets retain their own suite/hash metadata; the current connection's provisional suite is not a substitute for each ticket's original suite.
 - On the server read path, `tls_extension_pre_shared_key.cpp` parses identity and binder vectors as paired entries, searches cached tickets in client preference order, checks the ticket's server-side issuance timestamp/lifetime and hash length, and verifies the binder against the truncated ClientHello transcript. The server does not trust the client-reported obfuscated age as the authoritative ticket lifetime.
@@ -145,9 +156,36 @@ The type-33 offer flag is deliberately recorded before PSK binder validation: a 
 
 The server does not use the peer's obfuscated ticket age as the authoritative cache-expiration clock. It checks each cached ticket against the server-side issuance timestamp and bounded lifetime, including entries not present in the current ClientHello. This identity-independent sweep matters after HRR because hash-incompatible identities can be filtered from ClientHello2. Expired entries are retired after the ClientHello identity-order checks have had access to the original metadata; parser-failure cleanup also retires entries discovered during a failed PSK parse.
 
+The expiration sweep runs before the offered-identity compatibility loop. Consequently, a cached ticket that is filtered out of ClientHello2 because its hash does not match the HRR-selected suite is still checked for expiration and marked for retirement. Actual removal is deferred until the ClientHello post-processing path has validated the retry identity ordering; if extension parsing fails, its failure cleanup retires the expired entries instead. This separates cache hygiene from the set of identities that happened to survive HRR filtering.
+
+~~~text
+server ticket-cache snapshot
+          |
+          v
+check every ticket timestamp + bounded lifetime
+          |
+          v
+ClientHello wire-order identities
+          |
+          v
+skip expired / hash-incompatible / bad-length candidates
+          |
+          v
+verify binder for first eligible candidate
+          |
+          v
+selected_identity = index in ClientHello wire list
+          |
+          v
+retire expired cache entries after order validation
+~~~
+
+A selected index is never a server cache-vector index. For example, if an expired SHA-384 ticket is first in the offer and a valid SHA-256 ticket follows after HRR, the expired entry is skipped and the second offered identity remains wire index 1 if selected.
+
+
 For selection, the server walks the wire identities in client preference order. A ticket identity collision retains the ticket path's precedence over an external PSK with the same identity. A ticket candidate must have a TLS 1.3 suite/hash, a PSK length and binder length matching that hash, and—after HRR—a hash matching the fixed retry suite. External PSKs are checked against their configured hash, SNI/ALPN scope, and an actually negotiable offered suite. The selected index remains the position in the ClientHello identity vector, not an index into either server-side store.
 
-The implementation also checks the binder against the truncated ClientHello transcript using the selected PSK's hash. Only after the binder, mode, suite/hash, and key-share constraints pass does the server publish the selected identity for the later key schedule. Client-side ServerHello processing independently validates that the returned index is in range and corresponds to the identity it actually offered.
+The implementation also checks the binder against the truncated ClientHello transcript using the selected PSK's hash. Only after the binder, mode, suite/hash, and key-share constraints pass does the server publish the selected identity for the later key schedule. Client-side ServerHello processing independently validates that the returned index is in range and corresponds to the identity it actually offered. If an ordinary non-imported candidate with the same wire identity fails because its binder/hash length or transcript check does not match, the server clears its provisional Early Secret and binder diagnostics before retrying the imported-PSK record with its own target hash. Identity equality alone therefore does not prove that the two credential classes are interchangeable.
 
 ### Real-code example: extension parsing is not negotiation by itself
 
@@ -161,6 +199,12 @@ wire extension envelope -> typed extension object
 ```
 
 Do not treat successful decoding of an extension payload as proof that the peer's offer was accepted. The applet demonstrates configuration/integration; focused handshake tests are needed for a particular extension's exact negotiation rule.
+
+### Client supported-version advertisement
+
+`tls_extension_client_supported_versions::add()` looks up the version hint and appends the identifier only when the hint exists and its `support` field is enabled. The extension therefore advertises locally eligible versions, not every version that the advisor can name. The version table keeps legacy TLS/DTLS 1.0 and 1.1 identifiers recognizable while excluding them from the ordinary ClientHello supported-version list.
+
+This is an advertisement filter, not the entire negotiation policy: the server-side protection-context selection also enforces the TLS-specification 1.2 floor and checks the transport family.
 
 ## 4. Relationships
 - Parent module: [TLS implementation](../../README.md).

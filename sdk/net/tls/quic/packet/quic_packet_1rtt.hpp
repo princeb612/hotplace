@@ -2,7 +2,8 @@
 /**
  * @file   quic_packet_1rtt.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC 1-RTT packet specialization for application data protected with
+ *         the negotiated application traffic keys.
  *
  * Revision History
  * Date         Name                Description
@@ -18,7 +19,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   RFC 9000 17.3.1.  1-RTT Packet
+ * @brief QUIC 1-RTT short-header packet.
+ * @details Uses the short-header format, destination connection ID context, and the
+ *          Application Data packet-number space for protected application traffic.
  * @remarks
  *          Figure 19: 1-RTT Packet
  *           Packet Number (8..32),
@@ -30,6 +33,7 @@ class HOTPLACE_NET_API quic_packet_1rtt : public quic_packet {
     quic_packet_1rtt(const quic_packet_1rtt& other);
     virtual ~quic_packet_1rtt();
 
+    /** @brief Estimate the short-header and packet-protection overhead. */
     virtual size_t estimate_overhead() const;
 
    protected:

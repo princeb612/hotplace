@@ -113,9 +113,9 @@ void make_valist(valist& va, T&& arg, Args&&... args) {
 #if __cplusplus >= 201402L  // c++14
 /**
  * @brief vprintf
- * @param stream_t*     stream  [out]
- * @param const char*   fmt     [in] "param1 {1} param {2}"
- * @param Args...       args    [in] parameter pack (c++11)
+ * @param[out] stream - (stream_t*)
+ * @param[in] fmt - (const char*) "param1 {1} param {2}"
+ * @param[in] args - (Args...) parameter pack (c++11)
  */
 template <class... Args>
 return_t vprintf(stream_t* stream, const char* fmt, Args&&... args) {

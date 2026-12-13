@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_early_data.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.3 early_data extension codec for ClientHello offers,
+ *         EncryptedExtensions acceptance, and NewSessionTicket limits.
  *
  * Revision History
  * Date         Name                Description
@@ -24,14 +25,20 @@ namespace net {
  * The body is empty in ClientHello and EncryptedExtensions; in NewSessionTicket
  * it carries the ticket's uint32 max_early_data_size. Processing validates
  * the handshake-message/direction context and coordinates the offer or
- * acceptance with the session's early-data state.
+ * acceptance with the session's early-data state. The ticket limit is meaningful only
+ * when this extension is carried by NewSessionTicket.
+ * @example
+ *          tls_extension_early_data early_data(handshake);
+ *          early_data.set_max_early_data_size(16384);  // NewSessionTicket context
  */
 class HOTPLACE_NET_API tls_extension_early_data : public tls_extension {
    public:
     tls_extension_early_data(tls_handshake* handshake);
     virtual ~tls_extension_early_data();
 
+    /** @brief Return the NewSessionTicket max_early_data_size value. */
     uint32 get_max_early_data_size() const;
+    /** @brief Set the NewSessionTicket max_early_data_size value. */
     void set_max_early_data_size(uint32 value);
 
    protected:

@@ -33,8 +33,7 @@ int main(int argc, char** argv) {
         << t_cmdarg_t<OPTION>("-t", "log time", [](OPTION& o, const char* param) -> void { o.time = 1; }).optional()
         << t_cmdarg_t<OPTION>("-k", "dump keys", [](OPTION& o, const char* param) -> void { o.dump_keys = true; }).optional()
         << t_cmdarg_t<OPTION>("-s", "test slow pbkdf2/scrypt", [](OPTION& o, const char* param) -> void { o.flag_slow_kdf = true; }).optional()
-        << t_cmdarg_t<OPTION>("-argon2", "test argon2d, argon2i, argon2id", [](OPTION& o, const char* param) -> void { o.flag_argon2 = true; }).optional()
-        << t_cmdarg_t<OPTION>("-ffdhe", "test FFDHE", [](OPTION& o, const char* param) -> void { o.flag_ffdhe = true; }).optional();
+        << t_cmdarg_t<OPTION>("-argon2", "test argon2d, argon2i, argon2id", [](OPTION& o, const char* param) -> void { o.flag_argon2 = true; }).optional();
 
     _cmdline->parse(argc, argv);
 
@@ -98,10 +97,8 @@ int main(int argc, char** argv) {
         testcase_ec();
         testcase_hpke();
         testcase_key_dsa();
-        if (option.flag_ffdhe) {
-            testcase_key_ffdhe();
-            testcase_testvector_rfc7919();
-        }
+        testcase_key_ffdhe();
+        testcase_testvector_rfc7919();
         testcase_key_mlkem();
         testcase_testvector_keyshare();
         testcase_key_rsa();

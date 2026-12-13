@@ -217,10 +217,8 @@ static void test_tls13_psk_offer_rejects_mismatched_server_identity(const binary
 }
 
 static void test_tls13_psk_offer_client_restores_selected_ticket_psk(tls_session& server, tls_session& client, const binary_t& psk2) {
-    // Scenario: TLS 1.3 client restores the selected ticket PSK when processing ServerHello.
-    // Action: compose a ServerHello selecting identity one and process it on the client.
-    // Expected: restore the PSK associated with the verified identity and derive matching shared and early secrets.
-    _test_case.begin("TLS 1.3 client restores the selected ticket PSK when processing ServerHello");
+    // This is the final ServerHello-processing step of the parent multi-ticket scenario.
+    // It intentionally uses that scenario's ClientHello and selected-ticket fixture.
     return_t ret = errorcode_t::success;
     // The client's ServerHello processing must restore the PSK associated
     // with selected_identity=1, even though binder generation iterated over
@@ -231,6 +229,9 @@ static void test_tls13_psk_offer_client_restores_selected_ticket_psk(tls_session
     ret = tls_composer::construct_server_hello(&server_hello, &server, nullptr);
     _test_case.test(ret, __FUNCTION__, "construct ServerHello through the TLS composer");
     if ((errorcode_t::success != ret) || (nullptr == server_hello)) {
+        if (nullptr != server_hello) {
+            server_hello->release();
+        }
         return;
     }
 
@@ -750,7 +751,262 @@ static void test_tls13_client_multiple_ticket_psk_offer() {
     test_tls13_psk_offer_rejects_mismatched_server_identity(wire, ticket2, configure);
 }
 
+static void test_tls13_psk_hrr_filtered_identity_uses_clienthello2_index() {
+    // Scenario: an expired SHA-256 ticket precedes a valid SHA-384 ticket in ClientHello1.
+    // Action: the server retires the expired ticket, requests HRR with SHA-384, then parses the filtered ClientHello2.
+    // Expected: selected_identity is index 1 in ClientHello1 and index 0 in ClientHello2 and final ServerHello.
+    _test_case.begin("TLS 1.3 HRR selected_identity follows filtered ClientHello2 order");
+
+    openssl_digest digest;
+    binary_t empty;
+    binary_t empty_hash;
+    return_t ret = digest.digest("sha256", empty, empty_hash);
+    _test_case.test(ret, __FUNCTION__, "prepare the empty transcript hash");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    const uint64 now_ms = static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    const binary_t identity_sha256 = {0xa1, 0x01};
+    const binary_t identity_sha384 = {0xa3, 0x03};
+
+    tls13_resumption_ticket client_sha256;
+    client_sha256.identity = identity_sha256;
+    client_sha256.psk = binary_t(32, 0x11);
+    client_sha256.version = static_cast<uint16>(tls1_3);
+    client_sha256.cipher_suite = 0x1301;
+    client_sha256.lifetime = 3600;
+    client_sha256.age_add = 0x10203040;
+    client_sha256.timestamp = now_ms - 20;
+
+    tls13_resumption_ticket sha384;
+    sha384.identity = identity_sha384;
+    sha384.psk = binary_t(48, 0x33);
+    sha384.version = static_cast<uint16>(tls1_3);
+    sha384.cipher_suite = 0x1302;
+    sha384.lifetime = 3600;
+    sha384.age_add = 0x50607080;
+    sha384.timestamp = now_ms - 45;
+
+    auto configure = [&](tls_session& session) -> void {
+        session.set_type(session_type_t::tls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_3);
+        protection.set_cipher_suite(0x1301);
+        protection.get_secrets().assign(tls_secret_t::empty_hash, empty_hash);
+        session.get_keyvalue().set(session_tls_version, tls1_3);
+    };
+
+    tls_session client;
+    tls_session server;
+    configure(client);
+    configure(server);
+    client.get_tls_protection().set_cipher_suite(0);
+    client.get_tls_protection().set_flow(tls_flow_t::zero_rtt);
+    server.get_tls_protection().set_cipher_suite(0);
+
+    // The client still considers both tickets valid. The server has independently
+    // expired the first record, so it must skip its binder and retire that cache entry.
+    client.store_resumption_ticket(client_sha256);
+    client.store_resumption_ticket(sha384);
+    tls13_resumption_ticket expired_server_sha256 = client_sha256;
+    expired_server_sha256.timestamp = now_ms - (static_cast<uint64>(expired_server_sha256.lifetime) * 1000 + 1);
+    server.store_resumption_ticket(expired_server_sha256);
+    server.store_resumption_ticket(sha384);
+    auto& server_secrets = server.get_tls_protection().get_secrets();
+    server_secrets.assign(tls_secret_t::new_session_ticket, expired_server_sha256.identity);
+    auto& server_ticket_state = server.get_session_info(from_server).get_keyvalue();
+    server_ticket_state.set(session_ticket_lifetime, expired_server_sha256.lifetime);
+    server_ticket_state.set(session_ticket_age_add, expired_server_sha256.age_add);
+    server_ticket_state.set(session_ticket_timestamp, expired_server_sha256.timestamp);
+
+    const binary_t client_random(32, 0x42);
+    auto client_hello1 = new tls_handshake_client_hello(&client);
+    client_hello1->set_random(client_random);
+    client_hello1->add_ciphersuite(0x1301);
+    client_hello1->add_ciphersuite(0x1302);
+    auto versions1 = new tls_extension_client_supported_versions(client_hello1);
+    versions1->add(tls1_3);
+    client_hello1->get_extensions().add(versions1);
+    auto groups1 = new tls_extension_supported_groups(client_hello1);
+    groups1->add("x25519");
+    client_hello1->get_extensions().add(groups1);
+    auto modes1 = new tls_extension_psk_key_exchange_modes(client_hello1);
+    modes1->add(1);  // psk_dhe_ke
+    client_hello1->get_extensions().add(modes1);
+    client_hello1->get_extensions().add(new tls_extension_client_psk(client_hello1));
+
+    tls_record_handshake client_hello1_record(&client);
+    client_hello1_record << client_hello1;
+    binary_t client_hello1_wire;
+    ret = client_hello1_record.write(from_client, client_hello1_wire);
+    _test_case.test(ret, __FUNCTION__, "write ClientHello1 with SHA-256 then SHA-384 identities");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_records server_client_hello1_records;
+    ret = server_client_hello1_records.read(&server, from_client, client_hello1_wire);
+    _test_case.test(ret, __FUNCTION__, "verify the later SHA-384 binder while skipping the expired first ticket");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(1 == server.get_keyvalue().get(session_server_psk_selected_identity), __FUNCTION__,
+                      "record identity one while ClientHello1 still contains both identities");
+    auto server_tickets_after_client_hello1 = server.get_resumption_tickets();
+    _test_case.assert((1 == server_tickets_after_client_hello1.size()) && (identity_sha384 == server_tickets_after_client_hello1.front().identity), __FUNCTION__,
+                      "retire the expired SHA-256 cache entry after ClientHello1 validation");
+
+    // Model a concurrent cache update after ClientHello1: this expired SHA-256
+    // record was never offered, and HRR filtering will not put it in ClientHello2.
+    // The server must still sweep it from the cache while parsing ClientHello2.
+    tls13_resumption_ticket unoffered_expired = expired_server_sha256;
+    unoffered_expired.identity = {0xa2, 0x02};
+    server.store_resumption_ticket(unoffered_expired);
+
+    const tls_group_t retry_group = static_cast<tls_group_t>(tls_advisor::get_instance()->valueof_group("x25519"));
+    server.get_keyvalue().set(session_conf_enforce_key_share_group, t_underlying(retry_group));
+    auto hello_retry_request = new tls_handshake_server_hello(&server);
+    const binary_t hrr_random = {0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+                                 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+    hello_retry_request->set_random(hrr_random);
+    ret = hello_retry_request->set_cipher_suite(0x1302);
+    _test_case.test(ret, __FUNCTION__, "select SHA-384 in HelloRetryRequest");
+    if (errorcode_t::success != ret) {
+        hello_retry_request->release();
+        return;
+    }
+    auto hrr_versions = new tls_extension_server_supported_versions(hello_retry_request);
+    hrr_versions->set(tls1_3);
+    hello_retry_request->get_extensions().add(hrr_versions);
+    auto hrr_key_share = new tls_extension_server_key_share(hello_retry_request);
+    ret = hrr_key_share->add_keyshare();
+    _test_case.test(ret, __FUNCTION__, "request the x25519 key share in HelloRetryRequest");
+    if (errorcode_t::success != ret) {
+        hrr_key_share->release();
+        hello_retry_request->release();
+        return;
+    }
+    hello_retry_request->get_extensions().add(hrr_key_share);
+
+    tls_record_handshake hrr_record(&server);
+    hrr_record << hello_retry_request;
+    binary_t hrr_wire;
+    ret = hrr_record.write(from_server, hrr_wire);
+    _test_case.test(ret, __FUNCTION__, "write HelloRetryRequest");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_records client_hrr_records;
+    ret = client_hrr_records.read(&client, from_server, hrr_wire);
+    _test_case.test(ret, __FUNCTION__, "process HelloRetryRequest on the client");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    auto client_hello2 = new tls_handshake_client_hello(&client);
+    client_hello2->set_random(client_random);
+    client_hello2->add_ciphersuite(0x1301);
+    client_hello2->add_ciphersuite(0x1302);
+    auto versions2 = new tls_extension_client_supported_versions(client_hello2);
+    versions2->add(tls1_3);
+    client_hello2->get_extensions().add(versions2);
+    auto groups2 = new tls_extension_supported_groups(client_hello2);
+    groups2->add("x25519");
+    client_hello2->get_extensions().add(groups2);
+    auto key_share2 = new tls_extension_client_key_share(client_hello2);
+    ret = key_share2->add(retry_group);
+    _test_case.test(ret, __FUNCTION__, "add the key share requested by HelloRetryRequest");
+    if (errorcode_t::success != ret) {
+        key_share2->release();
+        client_hello2->release();
+        return;
+    }
+    client_hello2->get_extensions().add(key_share2);
+    auto modes2 = new tls_extension_psk_key_exchange_modes(client_hello2);
+    modes2->add(1);  // psk_dhe_ke
+    client_hello2->get_extensions().add(modes2);
+    auto client_psk2 = new tls_extension_client_psk(client_hello2);
+    client_hello2->get_extensions().add(client_psk2);
+
+    tls_record_handshake client_hello2_record(&client);
+    client_hello2_record << client_hello2;
+    binary_t client_hello2_wire;
+    ret = client_hello2_record.write(from_client, client_hello2_wire);
+    _test_case.test(ret, __FUNCTION__, "write ClientHello2 with the HRR-compatible PSK subset");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(1 == client_psk2->get_identity_count(), __FUNCTION__, "filter ClientHello2 down to one SHA-384 identity");
+    _test_case.assert((1 == client_psk2->get_identities().size()) && (identity_sha384 == client_psk2->get_identities().front()), __FUNCTION__,
+                      "retain the SHA-384 identity as the only ClientHello2 offer");
+
+    tls_records server_client_hello2_records;
+    ret = server_client_hello2_records.read(&server, from_client, client_hello2_wire);
+    _test_case.test(ret, __FUNCTION__, "verify the ClientHello2 binder against the HRR transcript");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(0 == server.get_keyvalue().get(session_server_psk_selected_identity), __FUNCTION__,
+                      "select identity zero because selected_identity indexes ClientHello2, not ClientHello1 or the cache");
+    _test_case.assert(1 == server.get_keyvalue().get(session_client_psk_identity_count), __FUNCTION__, "record the one identity actually offered in ClientHello2");
+    _test_case.assert(48 == server.get_tls_protection().get_secrets().get(tls_secret_t::resumption_early).size(), __FUNCTION__,
+                      "derive the server Early Secret from the surviving SHA-384 PSK");
+    auto server_tickets_after_client_hello2 = server.get_resumption_tickets();
+    _test_case.assert((1 == server_tickets_after_client_hello2.size()) && (identity_sha384 == server_tickets_after_client_hello2.front().identity), __FUNCTION__,
+                      "retire the expired cache entry that was absent from ClientHello2");
+
+    auto server_hello = new tls_handshake_server_hello(&server);
+    ret = server_hello->set_cipher_suite(0x1302);
+    _test_case.test(ret, __FUNCTION__, "select the HRR-fixed SHA-384 cipher suite in the final ServerHello");
+    if (errorcode_t::success != ret) {
+        server_hello->release();
+        return;
+    }
+    auto server_versions = new tls_extension_server_supported_versions(server_hello);
+    server_versions->set(tls1_3);
+    server_hello->get_extensions().add(server_versions);
+    auto server_key_share = new tls_extension_server_key_share(server_hello);
+    server_key_share->clear();
+    ret = server_key_share->add_keyshare();
+    _test_case.test(ret, __FUNCTION__, "create the final ServerHello key share for ClientHello2");
+    if (errorcode_t::success != ret) {
+        server_key_share->release();
+        server_hello->release();
+        return;
+    }
+    server_hello->get_extensions().add(server_key_share);
+    auto selected_psk = new tls_extension_server_psk(server_hello);
+    selected_psk->set_selected_identity(0);
+    server_hello->get_extensions().add(selected_psk);
+
+    tls_record_handshake server_hello_record(&server);
+    server_hello_record << server_hello;
+    binary_t server_hello_wire;
+    ret = server_hello_record.write(from_server, server_hello_wire);
+    _test_case.test(ret, __FUNCTION__, "serialize ServerHello selecting ClientHello2 identity zero");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_records client_server_hello_records;
+    ret = client_server_hello_records.read(&client, from_server, server_hello_wire);
+    _test_case.test(ret, __FUNCTION__, "accept the ServerHello selected_identity from the filtered ClientHello2");
+    if (errorcode_t::success == ret) {
+        _test_case.assert(0 == client.get_keyvalue().get(session_server_psk_selected_identity), __FUNCTION__, "commit selected_identity zero on the client");
+        binary_t expected_early_secret;
+        return_t expected_ret = client.get_tls_protection().calc_resumption_early_secret(sha384.psk, hash_algorithm_t::sha2_384, expected_early_secret);
+        _test_case.test(expected_ret, __FUNCTION__, "derive the expected SHA-384 Early Secret");
+        if (errorcode_t::success == expected_ret) {
+            _test_case.assert(expected_early_secret == client.get_tls_protection().get_secrets().get(tls_secret_t::resumption_early), __FUNCTION__,
+                              "restore the SHA-384 PSK associated with ClientHello2 identity zero");
+        }
+    }
+}
+
 void testcase_gpt_psk_offer_ticket_selection() {
     testcase_gpt_psk_offer_selected_identity();
     test_tls13_client_multiple_ticket_psk_offer();
+    test_tls13_psk_hrr_filtered_identity_uses_clienthello2_index();
 }

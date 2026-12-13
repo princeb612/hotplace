@@ -149,6 +149,30 @@ static void test_dtls_record_publisher_pmtu_api() {
     }
 }
 
+static void test_dtls_record_state_rolls_back_after_body_parse_failure() {
+    // Scenario under test: a complete DTLS record header precedes a malformed Alert body.
+    // Action: parse the record after seeding a different committed epoch/sequence.
+    // Expected: reject the body and restore both session record state and the caller cursor.
+    _test_case.begin("DTLS record state rolls back after malformed body");
+
+    tls_session session(session_type_t::dtls);
+    auto& dtls_state = session.get_session_info(from_server).get_keyvalue();
+    constexpr uint64 previous_epoch = 7;
+    constexpr uint64 previous_sequence = 0x010203040506ULL;
+    dtls_state.set(session_dtls_epoch, previous_epoch);
+    dtls_state.set(session_dtls_seq, previous_sequence);
+
+    tls_record_alert record(&session);
+    binary_t malformed = base16_decode_rfc("aa bb 15 fe fd 00 02 00 00 00 00 00 05 00 01 01");
+    size_t pos = 2;
+    return_t ret = record.read(from_server, malformed.data(), malformed.size(), pos);
+
+    _test_case.assert(errorcode_t::bad_data == ret, __FUNCTION__, "reject a complete DTLS record with a one-byte Alert body");
+    _test_case.assert(previous_epoch == dtls_state.get(session_dtls_epoch), __FUNCTION__, "restore the previously committed DTLS epoch");
+    _test_case.assert(previous_sequence == dtls_state.get(session_dtls_seq), __FUNCTION__, "restore the previously committed DTLS record sequence");
+    _test_case.assert(2 == pos, __FUNCTION__, "restore the input cursor to the rejected record boundary");
+}
+
 static void test_dtls13_plaintext_content_type_demux() {
     // Scenario under test: DTLS 1.3 plaintext content-type demultiplexing.
     // Action: construct permitted plaintext records, inspect unified-header dispatch, and parse reserved or forbidden content types under DTLS 1.2 and 1.3.
@@ -390,6 +414,7 @@ void testcase_gpt_record_dtls() {
     // Begin with publisher sizing and boundary behavior.
     test_dtls_record_publisher_pmtu_api();
     test_dtls_record_publisher_segment_boundary();
+    test_dtls_record_state_rolls_back_after_body_parse_failure();
     // Continue with protocol-specific content-type parsing.
     test_dtls13_plaintext_content_type_demux();
     // Finish with protected ciphertext sample/padding behavior.

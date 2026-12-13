@@ -14,6 +14,7 @@
 #include "testcase_gpt_renegotiation_negotiation_helpers.hpp"
 
 void test_tls12_renegotiation_option_and_client_initiation() {
+    // Scenario under test: the TLS 1.2 renegotiation option is disabled by default and can be explicitly enabled.
     // Scenario: a completed, securely renegotiated TLS 1.2 connection receives a
     // locally initiated renegotiation request, first with the default policy and
     // then with the explicit opt-in.

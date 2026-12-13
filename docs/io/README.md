@@ -44,39 +44,59 @@ For a reader, the useful question is therefore not whether a component is called
 stream, payload, parser, or ASN.1. It is **which representation boundary that
 component is responsible for crossing**.
 
-## History
+## Learning Path
 
-The current IO layer reflects several major development lines that accumulated over time:
+Study I/O by following the representation boundary that each component
+crosses:
 
-- stream and system abstractions
-- binary payload construction and parsing
-- CBOR
-- ASN.1
-- lexical analysis and parsing
-- compression/encoding support
-- platform-specific stream and system handling
+```text
+external bytes / text
+        ↓
+stream and system access
+        ↓
+binary layout and encoding
+        ↓
+syntax recognition
+        ↓
+structured data
+        ↓
+semantic objects
+        ↓
+protocol / application meaning
+```
 
-The historical record also shows that these areas were developed in support of higher-level protocol work. HTTP/2, HTTP/3, TLS, QUIC, COSE/CBOR, and ASN.1 all required reusable representation and parsing mechanisms.
+Start with streams and system abstractions to understand how data enters,
+leaves, and moves through the program. Then study `payload` as a field-layout
+mechanism and the encoding helpers that turn values into bytes. The parser
+adds a different responsibility: recognizing language structure rather than
+just reading a byte sequence.
 
-The ASN.1 history is easier to follow as a sequence of related steps:
+ASN.1 makes the syntax/meaning distinction especially visible:
 
-- **Grammar and parser infrastructure**
-  - Revisions 1091–1096 extend grammar coverage and parser infrastructure, including information object classes, extension markers, external parsing-table import, GSS-based GLR parsing, and parse-tree fixes.
-- **Loader and module integration**
-  - Revision 1097 connects loader input to parsing.
-  - Revision 1099 adds exercised IMPORTS/EXPORTS and reference resolution.
-  - Revision 1100 consolidates shared parser/publisher providers under `asn1_advisor`.
-  - Revision 1102 renames `asn1_runtime`/`asn1_runtime_context` to `asn1_module`/`asn1_module_context` and extends parameterized-assignment grammar.
-  - Revision 1103 fixes `TypeAssignment` semantic publication.
-  - Revision 1104 renames the module registry to `asn1_modules`, advances binary parsing tables to revision 3, and prototypes parameterized type/value semantic support.
-  - Revisions 1120/1122 add runtime parameterized-type specialization and instantiation work.
-  - Revision 1123 advances publisher reconstruction of parameterized type definitions and formal parameter lists.
-  - Revision 1124 adds the instantiation path: parse-tree visitation carries a subtree state, the publisher collects actual type/value parameters, and the referenced parameterized type is specialized. The parameterized testcase checks reconstruction of a concrete `FRAME` instantiation; the ASN.1 parsing-table format also advances to revision 4.
-  - Revision 1125 adds move-aware specialization overloads and extends OID processing with named ASN.1 arc extraction and dictionary-backed reconstruction of ASN.1-braced notation.
+```text
+ASN.1 text
+    ↓
+asn1_loader / asn1_parser
+    ↓
+parse_tree
+    ↓
+asn1_publisher
+    ↓
+asn1_module / asn1_modules
+    ↓
+definitions, imports, references, runtime values
+```
 
-The current `asn1_module::add_schema()` path selects GLR, while LALR remains available for the notation-oriented path. Parameterized semantic instantiation is no longer only a prototype: `test/testcase/asn.1/parameterized/testcase_parameterized.cpp` actively runs `test_parameterized2()` and `test_parameterized3()`. The former calls `asn1_loader::load()` for inline `FRAME` / `MyPacket` notation, publishes the parse tree, and compares the reconstructed module representation; the latter calls `asn1_loader::load_file()` for `example6.asn1`, publishes it, and checks the module kind, name, and `Envelope {INTEGER}` reconstruction. This is a bounded integrated path, not evidence of complete support for every ASN.1 parameter form, nesting pattern, or edge case.
+The module/schema path selects GLR, while LALR remains available for
+notation-oriented parsing. Parameterized definitions and instantiation are
+now represented by a bounded loader/publisher path: formal parameters are
+reconstructed, actual type/value arguments are collected at an instantiation
+site, and the referenced type is specialized. This is one semantic path
+within ASN.1, not a property of every parser or every I/O component.
 
-Therefore the IO history should be read as several converging processing paths rather than as one subsystem designed at once.
+CBOR and ASN.1 then provide contrasting examples of structured data:
+CBOR starts from a binary data representation, while ASN.1 starts from a
+language whose parsed structure is published into a semantic schema model.
 
 ## Conceptual
 
@@ -189,7 +209,7 @@ The path is not a mandatory dependency chain. It is a way to understand why the 
 
 ### Major areas
 
-The Revision 1093 source tree contains these major IO areas:
+The I/O source tree groups these major areas:
 
 ```text
 sdk/io
@@ -360,7 +380,7 @@ AST / structural node
 semantic ASN.1 object/type
 ```
 
-At Revision 1097 the loader took its first working step: `asn1_loader::load_file()` and `load()` feed ASN.1 input into the parser and produce a `parse_tree`. The loader does not itself own semantic construction; that remains a separate publisher step. In the current integrated flow, `asn1_module::add_schema()` selects GLR, while LALR remains available as a distinct parser path.
+The loader connects file or in-memory notation to the parser and produces a `parse_tree`. It does not own semantic construction; that remains a separate publisher step. In the current integrated flow, `asn1_module::add_schema()` selects GLR, while LALR remains available as a distinct parser path.
 
 ### CBOR
 
@@ -522,7 +542,7 @@ protocol state
 application
 ```
 
-### ASN.1 path at Revision 1105
+### ASN.1 semantic path
 
 ```text
 ASN.1 notation
@@ -540,7 +560,7 @@ ASN.1 publisher / semantic construction
 asn1_module
 ```
 
-This is deliberately different from saying that GLR has replaced LALR. The integrated `asn1_module::add_schema()` path selects GLR, while LALR remains available for the notation-only grammar. Revision 1104 advances the binary parsing-table format to revision 3; the parameterized type/value semantic work is still prototyping.
+This is deliberately different from saying that GLR has replaced LALR. The integrated `asn1_module::add_schema()` path selects GLR, while LALR remains available for notation-oriented parsing. Parameterized semantic definitions and instantiation are now integrated for bounded paths: the loader/publisher reconstructs formal parameters, collects actual type/value arguments, and specializes concrete `FRAME` and `Envelope` examples. This does not imply coverage of every parameterized form or nesting pattern.
 
 ### CBOR path
 
@@ -556,7 +576,7 @@ visitor / publisher
 COSE / application
 ```
 
-## Study & Verification
+## Study Path
 
 IO is verified at several levels.
 
@@ -617,23 +637,6 @@ protocol state
 ```
 
 This is why IO changes can affect apparently unrelated TLS/QUIC/network tests.
-
-## Status
-
-At Revision 1105:
-
-- `sdk/io` is established as the common structured-data and representation layer below crypto/network.
-- Stream and platform abstractions provide reusable input/output mechanisms.
-- `payload` provides a reusable binary layout mechanism for protocol structures.
-- Parser infrastructure supports lexical analysis, CFG, LALR, GLR experimentation, graph-structured-stack support, and parse-tree construction. The ASN.1 loader now provides the first working file/memory-to-parse-tree entry point.
-- ASN.1 provides a substantial syntax → semantic-object pipeline. The integrated CFG spans notation, module, parameterized constructs, information object class, and extension marker versions 1 and 2; the module/schema path selects GLR, while LALR remains available. Revision 1104 adds parameterized type/value prototypes and parsing-table format revision 3, but does not complete parameterized semantic instantiation.
-- `oid_dictionary` maps numeric OID arc sequences to metadata and supports ASN.1-related lookup without owning ASN.1 semantic construction.
-- CBOR provides a separate structured-data representation used by higher security/data layers.
-- Compression and other representation utilities remain supporting facilities within IO.
-- Platform-specific source realization remains below the common IO abstraction.
-- Further file-by-file documentation would mostly inventory implementations rather than reveal a new architectural boundary.
-
-The loader remains an integration step above parser/semantic construction; Module/runtime orchestration is still future work.
 
 ## Related topics
 

@@ -37,16 +37,15 @@ class HOTPLACE_ODBC_API odbc_record {
 
     /**
      * @brief   operator <<
-     * @param   odbc_field* pField  [in] 추가할 필드
-     * @return
+     * @param[in] pField - (odbc_field*) 추가할 필드
+     * @return Reference to this record after appending the field pointer.
      * @sa
      * @remarks
      */
     odbc_record& operator<<(odbc_field* pField);
     /**
      * @brief   추가된 모든 필드를 삭제한다.
-     * @param
-     * @return
+     * @return errorcode_t::success after releasing and removing all stored field references.
      * @sa
      * @remarks
      */
@@ -54,16 +53,16 @@ class HOTPLACE_ODBC_API odbc_record {
 
     /**
      * @brief   인덱스로 필드를 구한다.
-     * @param   int         nIndex  [in] 인덱스
-     * @return
+     * @param[in] nIndex - (int) 인덱스
+     * @return Pointer to the field at the requested zero-based index; std::vector::at throws when the index is out of range.
      * @sa
      * @remarks
      */
     odbc_field* get_field(int nIndex);
     /**
      * @brief   필드 이름으로 필드를 구한다
-     * @param   LPTSTR      tszName [in] 필드 이름
-     * @return
+     * @param[in] tszName - (LPTSTR) 필드 이름
+     * @return Pointer to the matching field, or nullptr when no field with that name is found.
      * @sa
      * @remarks
      */
@@ -74,8 +73,7 @@ class HOTPLACE_ODBC_API odbc_record {
 
     /**
      * @brief   레코드에 추가된 필드의 갯수
-     * @param
-     * @return
+     * @return Number of fields currently stored in the record.
      * @sa
      * @remarks
      */

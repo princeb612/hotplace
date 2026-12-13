@@ -335,7 +335,7 @@ static void test_tls13_new_session_ticket_serializes_bounded_lifetime(uint32 max
 }
 
 static void test_tls13_new_session_ticket_rejects_malformed_early_data_length() {
-    // Action: Action: parse early_data extension vectors with invalid declared lengths and payload sizes.
+    // Action: parse early_data extension vectors with invalid declared lengths and payload sizes.
     // Scenario under test: NewSessionTicket early_data must contain exactly one uint32.
     // Expected: zero-, three-, and five-byte values are rejected with fatal decode_error.
     _test_case.begin("TLS 1.3 NewSessionTicket rejects malformed early_data lengths");

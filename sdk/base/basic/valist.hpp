@@ -115,8 +115,8 @@ class HOTPLACE_BASE_API valist {
     size_t size() const;
     /**
      * @brief at
-     * @param size_t index [in]
-     * @param variant_t& v [out]
+     * @param[in] index - (size_t)
+     * @param[out] v - (variant_t&)
      * @return error code (see error.hpp)
      */
     return_t at(size_t index, variant_t& v) const;
@@ -134,7 +134,7 @@ class HOTPLACE_BASE_API valist {
     void build();
     /**
      * @brief insert
-     * @param variant_t& v [in]
+     * @param[in] v - (variant_t&)
      */
     void insert(const variant_t& v);
     void insert(variant_t&& v);

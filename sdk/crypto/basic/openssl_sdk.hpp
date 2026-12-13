@@ -138,42 +138,41 @@ HOTPLACE_CRYPTO_API void pipeline_trace_dbg_openssl_print(const char* file, unsi
 
 /**
  * @brief set a cooltime to sleep while encryt and decrypt
- * @param uint32 ms [in] milliseconds, it can't be greater than ossl_cooltime_max.
- * @return
- *      errorcode_t::success
- *      errorcode_t::out_of_range - if given value is greater than ossl_cooltime_max
+ * @param[in] ms - (uint32) milliseconds, it can't be greater than ossl_cooltime_max.
+ * @return errorcode_t::success when the delay is accepted; errorcode_t::out_of_range when ms exceeds ossl_cooltime_max.
  * @remarks
  *      by default, ossl_cooltime_max is 1000ms (1second)
  */
 HOTPLACE_CRYPTO_API return_t ossl_set_cooltime(uint32 ms);
 /**
  * @brief set a max cooltime to sleep while encryt and decrypt
- * @param uint32 ms [in] milliseconds, cannot be zero
- * @return
- *      errorcode_t::invalid_parameter - if given value is zero or lesser than current ossl_cooltime
+ * @param[in] ms - (uint32) milliseconds, cannot be zero
+ * @return errorcode_t::invalid_parameter when ms is zero or less than the current cooltime.
  */
 HOTPLACE_CRYPTO_API return_t ossl_set_cooltime_max(uint32 ms);
 /**
  * @brief return a cooltime
+ * @return Configured delay in milliseconds used between cryptographic processing units.
  */
 HOTPLACE_CRYPTO_API uint32 ossl_get_cooltime();
 /**
  * @brief take a break after processing
- * @param uint32 blocks [in]
- * @return
- *      errorcode_t::invalid_parameter - cannot be zero
+ * @param[in] bytes - (uint32) Number of bytes processed per unit.
+ * @return errorcode_t::invalid_parameter when bytes is zero.
  */
 HOTPLACE_CRYPTO_API return_t ossl_set_unitsize(uint32 bytes);
 /**
  * @brief return ossl_cooltime_unitsize
  *        default 4096 bytes
+ * @return Number of processed bytes per cooltime unit.
  */
 HOTPLACE_CRYPTO_API uint32 ossl_get_unitsize();
 
 /**
  * @brief BIO to stream
- * @param stream_t* stream [out]
- * @param BIO* bio [in]
+ * @param[out] stream - (stream_t*)
+ * @param[in] bio - (BIO*)
+ * @return Error code (see error.hpp) indicating whether BIO contents were read into the stream.
  */
 HOTPLACE_CRYPTO_API return_t read_bio(stream_t* stream, BIO* bio);
 

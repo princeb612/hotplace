@@ -2,7 +2,8 @@
 /**
  * @file   oauth2.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   OAuth 2.0 grant-provider abstractions and endpoint dispatcher used by
+ *         the HTTP router.
  *
  * Revision History
  * Date         Name                Description
@@ -28,6 +29,7 @@ namespace net {
  *          -               client_credentials  Client Credentials Grant
  */
 
+/** Grant types recognized by the OAuth 2.0 provider registry. */
 enum oauth2_grant_t {
     oauth2_authorization_code = (1 << 0),
     oauth2_implicit = (1 << 1),
@@ -39,6 +41,12 @@ enum oauth2_grant_t {
 
 class http_router;
 
+/**
+ * @brief Base interface for an OAuth 2.0 grant handler.
+ * @details Concrete providers implement the authorization and/or token endpoint
+ *          behavior for one grant type. The router invokes these handlers after
+ *          oauth2_provider::apply() registers the configured endpoints.
+ */
 class HOTPLACE_NET_API oauth2_grant_provider {
    public:
     oauth2_grant_provider();
@@ -115,8 +123,18 @@ class HOTPLACE_NET_API oauth2_unsupported_provider : public oauth2_grant_provide
     virtual oauth2_grant_t type();
 };
 
+/** Keys identifying the configured OAuth 2.0 authorization/token and sign-page endpoints. */
+enum oauth2_provider_key_t {
+    oauth2_authorization_endpoint = 1,
+    oauth2_token_endpoint = 2,
+    oauth2_signpage = 3,
+    oauth2_signin = 4,
+};
 /**
- * @remarks
+ * @brief OAuth 2.0 endpoint and grant-provider registry.
+ * @details Configure endpoint paths, register grant providers, optionally require
+ *          token-endpoint client authentication, then apply the endpoints to an http_router.
+ * @example
  *          // sketch
  *          oauth2_provider oauth2;
  *          oauth2.add(new oauth2_authorization_code_grant_provider)
@@ -137,21 +155,21 @@ class HOTPLACE_NET_API oauth2_unsupported_provider : public oauth2_grant_provide
  *                .apply(router);
  *
  */
-enum oauth2_provider_key_t {
-    oauth2_authorization_endpoint = 1,
-    oauth2_token_endpoint = 2,
-    oauth2_signpage = 3,
-    oauth2_signin = 4,
-};
+/** Keys identifying the configured OAuth 2.0 authorization/token and sign-page endpoints.
+ */
 class HOTPLACE_NET_API oauth2_provider {
    public:
     oauth2_provider();
     virtual ~oauth2_provider();
 
+    /** @brief Register a grant provider; ownership follows the provider reference-counting contract. */
     oauth2_provider& add(oauth2_grant_provider* provider);
+    /** @brief Set an authorization, token, sign-page, or sign-in endpoint path. */
     oauth2_provider& set(oauth2_provider_key_t key, const std::string& value);
     std::string get(oauth2_provider_key_t key);
+    /** @brief Configure authentication required at the token endpoint. */
     oauth2_provider& set_token_endpoint_authentication(http_authentication_provider* auth);
+    /** @brief Register the configured OAuth 2.0 endpoints with an HTTP router. */
     oauth2_provider& apply(http_router& router);
 
    protected:

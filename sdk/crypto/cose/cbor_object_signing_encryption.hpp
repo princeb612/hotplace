@@ -33,20 +33,20 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
 
     /**
      * @brief   open
-     * @param   cose_context_t** handle [out] call close to free
+     * @param[out] handle - (cose_context_t**) call close to free
      * @return  error code (see error.hpp)
      */
     return_t open(cose_context_t** handle);
     /**
      * @brief   close
-     * @param   cose_context_t* handle [in]
+     * @param[in] handle - (cose_context_t*)
      * @return  error code (see error.hpp)
      */
     return_t close(cose_context_t* handle);
     /**
      * @brief   set flags
-     * @param   cose_context_t* handle [in]
-     * @param   uint32 flags [in] see cose_flag_t
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] flags - (uint32) see cose_flag_t
      * @return  error code (see error.hpp)
      * @example
      *      cose.set (handle, cose_flag_t::auto_keygen);
@@ -55,20 +55,20 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
     return_t get(cose_context_t* handle, uint32& flags, uint32& debug_flags) const;
     /**
      * @brief   set
-     * @param   cose_context_t* handle [in]
-     * @param   cose_param_t id [in] cose_param_external, cose_public, cose_private
-     * @param   const binary_t& bin [in]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] id - (cose_param_t) cose_param_external, cose_public, cose_private
+     * @param[in] bin - (const binary_t&)
      * @return  error code (see error.hpp)
      */
     return_t set(cose_context_t* handle, cose_param_t id, const binary_t& bin);
 
     /**
      * @brief   encrypt
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   std::list<cose_alg_t>& algs [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] CBOR
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] algs - (std::list<cose_alg_t>&)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) CBOR
      * @return  error code (see error.hpp)
      * @example
      *          const cose_alg_t enc_algs[] = {
@@ -101,10 +101,10 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
     return_t encrypt(cose_context_t* handle, crypto_key* key, std::list<cose_alg_t>& algs, const binary_t& input, binary_t& output);
     /**
      * @brief   encrypt
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] CBOR
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) CBOR
      * @return  error code (see error.hpp)
      * @example
      *          cose.open(&handle);
@@ -123,33 +123,33 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
     return_t encrypt(cose_context_t* handle, crypto_key* key, const binary_t& input, binary_t& output);
     /**
      * @brief   decrypt
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] decrypted
-     * @param   bool& result [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) decrypted
+     * @param[out] result - (bool&)
      * @return  error code (see error.hpp)
      * @remarks see json_object_encryption::decrypt
      */
     return_t decrypt(cose_context_t* handle, crypto_key* key, const binary_t& input, binary_t& output, bool& result);
     /**
      * @brief   sign
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   cose_alg_t method [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] CBOR
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] method - (cose_alg_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) CBOR
      * @return  error code (see error.hpp)
      * @remarks see json_object_signing::sign
      */
     return_t sign(cose_context_t* handle, crypto_key* key, cose_alg_t method, const binary_t& input, binary_t& output);
     /**
      * @brief   sign
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   std::list<cose_alg_t>& methods [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] CBOR
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] methods - (std::list<cose_alg_t>&)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) CBOR
      * @return  error code (see error.hpp)
      * @remarks see json_object_signing::sign
      * @example
@@ -169,10 +169,10 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
     return_t sign(cose_context_t* handle, crypto_key* key, std::list<cose_alg_t>& methods, const binary_t& input, binary_t& output);
     /**
      * @brief   sign
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] CBOR
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) CBOR
      * @return  error code (see error.hpp)
      * @example
      *          cose.open(&handle);
@@ -188,11 +188,11 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
     return_t sign(cose_context_t* handle, crypto_key* key, const binary_t& input, binary_t& output);
     /**
      * @brief   mac
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   std::list<cose_alg_t>& methods [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] CBOR
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] methods - (std::list<cose_alg_t>&)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) CBOR
      * @return  error code (see error.hpp)
      * @example
      *          const cose_alg_t mac_algs[] = {
@@ -225,10 +225,10 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
     return_t mac(cose_context_t* handle, crypto_key* key, std::list<cose_alg_t>& methods, const binary_t& input, binary_t& output);
     /**
      * @brief   mac
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out] CBOR
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&) CBOR
      * @return  error code (see error.hpp)
      * @example
      *          cose.open(&handle);
@@ -247,10 +247,10 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
     return_t mac(cose_context_t* handle, crypto_key* key, const binary_t& input, binary_t& output);
     /**
      * @brief   verify with kid
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   const binary_t& input [in]
-     * @param   bool& result [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] result - (bool&)
      * @return  error code (see error.hpp)
      * @remarks see json_object_signing::verify
      */
@@ -258,10 +258,10 @@ class HOTPLACE_CRYPTO_API cbor_object_signing_encryption {
 
     /**
      * @brief process
-     * @param cose_context_t* handle [in]
-     * @param crypto_key* key [in]
-     * @param const binary_t& input [in]
-     * @param binary_t& output [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return  error code (see error.hpp)
      * @examples
      *          cose_context_t* handle = nullptr;

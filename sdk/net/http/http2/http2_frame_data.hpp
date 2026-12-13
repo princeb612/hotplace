@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_data.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 DATA frame carrying application data for a stream, with optional
+ *         padding represented in the frame payload.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,16 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   data frame
+ * @brief   HTTP/2 DATA frame.
+ * @details The frame is associated with a nonzero stream identifier. set_data() supplies
+ *          the application bytes; padding and END_STREAM are represented by frame flags
+ *          and payload metadata handled by the concrete frame implementation.
+ * @example
+ *          http2_frame_data frame;
+ *          frame.set_stream_id(stream_id);
+ *          frame.set_data(payload);
+ *          binary_t wire;
+ *          frame.write(wire);
  * @see
  *          RFC 7540 6.1. DATA
  *          RFC 7540 Figure 6: DATA Frame Payload
@@ -30,7 +40,9 @@ class HOTPLACE_NET_API http2_frame_data : public http2_frame {
 
     virtual void dump(stream_t* s);
 
+    /** @brief Set the application-data payload. */
     void set_data(const binary_t& data);
+    /** @brief Set the application-data payload from a byte range. */
     void set_data(const char* data, size_t size);
     const binary_t& get_data() const;
 

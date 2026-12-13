@@ -59,17 +59,17 @@ class splitter {
 
     /**
      * @brief add
-     * @param binary_t&& stream [in]
-     * @param DESCRIPTOR_T&& desc [in]
-     * @param uint32 flags [inopt] see splitter_flag_t
+     * @param[in] stream - (binary_t&&)
+     * @param[in] desc - (DESCRIPTOR_T&&)
+     * @param[in] flags - (uint32 optional) see splitter_flag_t
      */
     void add(binary_t&& stream, DESCRIPTOR_T&& desc, uint32 flags = 0);
     /**
      * @brief add
-     * @param const byte_t* stream [in]
-     * @param size_t size [in]
-     * @param DESCRIPTOR_T&& desc [in]
-     * @param uint32 flags [inopt] see splitter_flag_t
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] desc - (DESCRIPTOR_T&&)
+     * @param[in] flags - (uint32 optional) see splitter_flag_t
      */
     void add(const byte_t* stream, size_t size, DESCRIPTOR_T&& desc, uint32 flags = 0);
     /**
@@ -82,7 +82,7 @@ class splitter {
     size_t get_segment_size();
     /**
      * @brief split
-     * @param std::function<void(uint32, const byte_t*, size_t, size_t, size_t, const DESCRIPTOR_T&)> func [in]
+     * @param[in] func - (std::function<void(uint32, const byte_t*, size_t, size_t, size_t, const DESCRIPTOR_T&)>)
      *              uint32 flags
      *              const byte_t* stream
      *              size_t size

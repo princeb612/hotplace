@@ -473,11 +473,6 @@ static void test_tls12_composer_abbreviated_handshake_records() {
     // Scenario under test: TLS 1.2 composer record ordering for abbreviated SessionTicket handshakes.
     // Action: compose abbreviated flights with no renewal, an acknowledged renewal, and a deferred renewal.
     // Expected: emit ServerHello first, then the optional ticket, CCS, and protected Server Finished without duplication.
-
-    // Exercise the actual server composer path for RFC 5077 abbreviated handshakes.
-    // Expected: ServerHello is emitted first, followed by an optional renewal
-    // ticket, CCS, and protected Server Finished. A later Client Finished
-    // notification must not cause a second Server Finished.
     _test_case.begin("TLS 1.2 composer emits abbreviated SessionTicket record sequence");
 
     auto run_case = [](bool issue_ticket, bool defer_ticket_until_after_server_hello, bool fail_first_send) -> void {

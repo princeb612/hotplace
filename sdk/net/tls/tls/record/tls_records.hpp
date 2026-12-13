@@ -64,7 +64,9 @@ class HOTPLACE_NET_API tls_records {
     size_t size() const;
     /** Remove all records and release the references held by the collection. */
     void clear();
+    /** Return the first insertion or initializer failure, or success. */
     return_t get_returncode() const;
+    /** Retain the first non-success result until clear() resets the collection. */
     return_t set_returncode(return_t ret);
 
    protected:

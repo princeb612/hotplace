@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_goaway.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 GOAWAY frame carrying the last accepted stream identifier, an
+ *         error code, and optional diagnostic data.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,14 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   goaway frame
+ * @brief   HTTP/2 GOAWAY frame.
+ * @details GOAWAY communicates that the endpoint is shutting down or will not accept
+ *          additional streams. The payload reports the last stream identifier processed,
+ *          the protocol error code, and optional debug bytes.
+ * @example
+ *          http2_frame_goaway frame;
+ *          frame.set_errorcode(0);  // NO_ERROR
+ *          frame.set_debug(diagnostic_bytes);
  * @see
  *          RFC 7540 6.8. GOAWAY
  */
@@ -31,10 +39,11 @@ class HOTPLACE_NET_API http2_frame_goaway : public http2_frame {
 
     /**
      * @brief   set error code
-     * @param   uint32 errorcode [in] see h2_errorcodes_t
+     * @param[in] errorcode - (uint32) see h2_errorcodes_t
      */
     http2_frame_goaway& set_errorcode(uint32 errorcode);
 
+    /** @brief Set optional diagnostic bytes carried after the error code. */
     void set_debug(const binary_t& debug);
     const binary_t& get_debug() const;
 

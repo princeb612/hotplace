@@ -119,7 +119,7 @@ HOTPLACE_BASE_API bool istraceable(trace_category_t category);
 HOTPLACE_BASE_API bool istraceable(trace_category_t category, loglevel_t level);
 /**
  * @remarks the higher level, the more informations
- * @param int8 level [in] see loglevel_t
+ * @param[in] level - (int8) see loglevel_t
  *                        loglevel_trace(0)
  *                        loglevel_debug(2)
  * @sample

@@ -2,7 +2,8 @@
 /**
  * @file   openssl_server_socket_adapter.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   OpenSSL implementation of the server socket adapter for TLS and DTLS
+ *         server socket schemes.
  *
  * Revision History
  * Date         Name                Description
@@ -19,7 +20,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   TLS server socket adapter
+ * @brief OpenSSL server socket backend adapter.
+ * @details Maps secure server schemes to the OpenSSL-backed TLS/DTLS socket classes,
+ *          configures their SSL_CTX state, and registers ALPN selection protocols.
  * @sa      http_server_builder
  */
 class HOTPLACE_NET_API openssl_server_socket_adapter : public server_socket_adapter {
@@ -27,8 +30,10 @@ class HOTPLACE_NET_API openssl_server_socket_adapter : public server_socket_adap
     openssl_server_socket_adapter();
     virtual ~openssl_server_socket_adapter();
 
+    /** @brief Resolve a requested secure scheme to its OpenSSL-backed implementation. */
     virtual uint32 get_adapter_scheme(uint32 scheme, return_t& retcode);
 
+    /** @brief Register an ALPN protocol with the OpenSSL server context. */
     virtual return_t enable_alpn(const char* prot);
 
    protected:

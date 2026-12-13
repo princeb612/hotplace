@@ -2,7 +2,8 @@
 /**
  * @file   server_socket_builder.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Select a server socket transport/backend and configure its secure-channel
+ *         parameters before constructing a socket or adapter.
  *
  * Revision History
  * Date         Name                Description
@@ -18,9 +19,13 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief   Fluent builder for server socket implementations and backend adapters.
+ * @details The scheme combines transport, backend, role, and optional protocol-version
+ *          flags. build() creates the selected server socket; build_adapter() creates
+ *          the adapter that manages server sockets for the selected backend.
  * @example
  *          server_socket_builder builder;
- *          tls_socket = builder
+ *          server_socket* tls_socket = builder
  *                          .set(socket_scheme_tls | socket_scheme_openssl)
  *                          .set_certificate("rsa.crt", "rsa.key")
  *                          .set_ciphersuites(ciphersuites)
@@ -34,18 +39,18 @@ class HOTPLACE_NET_API server_socket_builder {
     server_socket_builder();
 
     /**
-     * @param   uint32 scheme [in] socket_scheme_t
+     * @param[in] scheme - (uint32) socket_scheme_t
      */
     server_socket_builder& set(uint32 scheme);
     /**
-     * @brief   certificate
-     * @param   const std::string& server_cert [in]
-     * @param   const std::string& server_key [in]
+     * @brief   Set the server certificate chain and corresponding private-key file.
+     * @param[in] server_cert - (const std::string&)
+     * @param[in] server_key - (const std::string&)
      */
     server_socket_builder& set_certificate(const std::string& server_cert, const std::string& server_key);
     /**
-     * @brif    cipher suites
-     * @param   const std::string& cipher_suites [in]
+     * @brief    Set the cipher-suite list passed to the selected secure backend.
+     * @param[in] cipher_suites - (const std::string&)
      */
     server_socket_builder& set_ciphersuites(const std::string& cipher_suites);
     /**
@@ -64,11 +69,12 @@ class HOTPLACE_NET_API server_socket_builder {
      */
     server_socket_builder& set_group_policy(tls_group_policy_t policy);
     /**
-     * @param   int verify_peer [in]
+     * @brief   Configure peer-certificate verification for secure transports.
+     * @param[in] verify_peer - (int)
      */
     server_socket_builder& set_verify(int verify_peer);
     /**
-     * @brief   build
+     * @brief   Construct the configured server socket implementation.
      */
     server_socket* build();
     /**
@@ -80,6 +86,7 @@ class HOTPLACE_NET_API server_socket_builder {
      */
     server_socket_adapter* build_adapter();
 
+    /** @brief Return the combined scheme flags currently selected by set(). */
     uint32 get_scheme() const;
 
    protected:

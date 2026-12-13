@@ -2,7 +2,8 @@
 /**
  * @file   http2_protocol.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 protocol interpreter used by network_server to recognize the
+ *         HTTP/2 connection preface and frame stream.
  *
  * Revision History
  * Date         Name                Description
@@ -17,27 +18,29 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   protocol interpreter
+ * @brief   HTTP/2 protocol interpreter.
+ * @details Implements the network_protocol interface for HTTP/2 byte streams. The
+ *          HTTP/2 frame/session layer performs frame parsing and stream-level processing.
  */
 class HOTPLACE_NET_API http2_protocol : public network_protocol {
    public:
     http2_protocol();
     virtual ~http2_protocol();
     /**
-     * @brief   check protocol
-     * @param   void*           stream          [IN]
-     * @param   size_t          stream_size     [IN]
+     * @brief   Identify whether the supplied bytes match the HTTP/2 protocol preface.
+     * @param[in] stream - (void*)
+     * @param[in] stream_size - (size_t)
      * @return  error code (see error.hpp)
      */
     virtual return_t is_kind_of(void* stream, size_t stream_size) const;
     /**
-     * @brief   read stream
-     * @param   IBufferStream*  stream          [IN]
-     * @param   size_t*         request_size    [INOUT]
-     * @param   PROTOCOL_STATE* state           [OUT]
+     * @brief   Consume stream bytes and report HTTP/2 protocol progress.
+     * @param[in] stream - (IBufferStream*)
+     * @param[in,out] request_size - (size_t*)
+     * @param[out] state - (PROTOCOL_STATE*)
      *                                              PROTOCOL_STATE_COMPLETE
      *                                              PROTOCOL_STATE_CRASH : drop
-     * @param   int*            priority        [OUTOPT]
+     * @param[out] priority - (int* optional)
      * @return  error code (see error.hpp)
      * @remarks
      */

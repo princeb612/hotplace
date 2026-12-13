@@ -70,25 +70,28 @@ return_t dtls_record_arrange::produce(const sockaddr* addr, socklen_t addrlen, c
 
             {
                 critical_section_guard guard(_lock);
-                auto iter = _pool.find(cookie);
-                if (_pool.end() != iter) {
-                    auto& pool = iter->second;
-                    if (((epoch == pool.epoch) && (seq < pool.seq)) || ((epoch < pool.epoch))) {
-                        // drop re-transmission
-                        pos += sizeof(dtls_header) + len;
-                        continue;
-                    }
-
-                    if (pool.packets.size() >= 100) {
-                        // MAX_WINDOW_SIZE
-                        pos += sizeof(dtls_header) + len;
-                        continue;
-                    }
-                }
-
                 auto& pool = _pool[cookie];
                 if (0 == pool.addr.ss_family) {
                     memcpy(&pool.addr, addr, addrlen);
+                }
+
+                // Keep the first queued record for a given epoch and sequence.
+                if (pool.packets.end() != pool.packets.find(key)) {
+                    pos += sizeof(dtls_header) + len;
+                    continue;
+                }
+
+                if (((epoch == pool.epoch) && (seq < pool.seq)) || (epoch < pool.epoch)) {
+                    // drop re-transmission
+                    pos += sizeof(dtls_header) + len;
+                    continue;
+                }
+
+                // Always admit the next expected record, even when the reorder window is full.
+                if ((pool.packets.size() >= 100) && ((epoch != pool.epoch) || (seq != pool.seq))) {
+                    // MAX_WINDOW_SIZE
+                    pos += sizeof(dtls_header) + len;
+                    continue;
                 }
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_net)) {

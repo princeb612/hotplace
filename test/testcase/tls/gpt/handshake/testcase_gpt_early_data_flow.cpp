@@ -296,3 +296,90 @@ void test_tls13_application_data_finished_direction_policy() {
         }
     }
 }
+
+void test_tls13_end_of_early_data_read_prerequisite_boundaries() {
+    // Scenario under test: inbound EndOfEarlyData must satisfy every negotiated-flow prerequisite.
+    // Action: read EndOfEarlyData with one prerequisite deliberately absent or already passed.
+    // Expected: reject the message before decoding/post-processing and queue unexpected_message.
+    _test_case.begin("TLS 1.3 inbound EndOfEarlyData enforces all flow prerequisites");
+
+    auto verify_rejected = [](tls_version_t version, tls_flow_t flow, bool accepted, bool server_finished, uint32 client_status, bool already_finished,
+                              tls_direction_t dir, const char* message) -> void {
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(version);
+        protection.set_cipher_suite(0x1301);
+        protection.set_flow(flow);
+        auto& early_state = session.get_session_info(from_server).get_keyvalue();
+        early_state.set(session_early_data_accepted, accepted ? 1 : 0);
+        early_state.set(session_early_data_finished, already_finished ? 1 : 0);
+        if (server_finished) {
+            session.update_session_status(session_status_server_finished);
+        }
+        if (0 != client_status) {
+            session.update_session_statuses(client_status);
+        }
+
+        tls_handshake_end_of_early_data end_of_early_data(&session);
+        binary_t wire{(byte_t)tls_handshake_type_t::end_of_early_data, 0, 0, 0};
+        size_t pos = 0;
+        return_t ret = end_of_early_data.read(dir, wire.data(), wire.size(), pos);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, message);
+        _test_case.assert(1 == test_count_fatal_alert(session, dir, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for an invalid EndOfEarlyData position");
+    };
+
+    verify_rejected(tls1_3, tls_flow_t::zero_rtt, false, true, static_cast<session_status_t>(0), false, from_client,
+                    "reject inbound EndOfEarlyData when the server did not accept early data");
+    verify_rejected(tls1_3, tls_flow_t::zero_rtt, true, false, static_cast<session_status_t>(0), false, from_client,
+                    "reject inbound EndOfEarlyData before Server Finished");
+    verify_rejected(tls1_3, tls_flow_t::zero_rtt, true, true, session_status_client_cert, false, from_client, "reject inbound EndOfEarlyData after client Certificate");
+    verify_rejected(tls1_3, tls_flow_t::zero_rtt, true, true, session_status_client_cert_verified, false, from_client,
+                    "reject inbound EndOfEarlyData after client CertificateVerify");
+    verify_rejected(tls1_3, tls_flow_t::zero_rtt, true, true, static_cast<session_status_t>(0), true, from_client, "reject duplicate inbound EndOfEarlyData");
+    verify_rejected(tls1_3, tls_flow_t::one_rtt, true, true, static_cast<session_status_t>(0), false, from_client,
+                    "reject inbound EndOfEarlyData outside the zero-RTT flow");
+    verify_rejected(tls1_2, tls_flow_t::zero_rtt, true, true, static_cast<session_status_t>(0), false, from_client, "reject EndOfEarlyData for TLS 1.2");
+    verify_rejected(tls1_3, tls_flow_t::zero_rtt, true, true, static_cast<session_status_t>(0), false, from_server, "reject server-to-client EndOfEarlyData");
+}
+
+void test_tls13_finished_requires_end_of_early_data_on_read() {
+    // Scenario under test: a client Finished received during accepted 0-RTT must follow EndOfEarlyData.
+    // Action: evaluate the inbound Finished prerequisite before and after EndOfEarlyData completion.
+    // Expected: reject an unfinished early-data phase and accept the completed phase.
+    _test_case.begin("TLS 1.3 inbound Finished requires EndOfEarlyData after accepted early data");
+
+    class finished_preprocess_probe : public tls_handshake_finished {
+       public:
+        explicit finished_preprocess_probe(tls_session* session) : tls_handshake_finished(session) {}
+        return_t run_preprocess(tls_direction_t dir) { return do_preprocess(dir, tls_io_operation_t::read); }
+    };
+
+    auto verify = [](bool early_data_finished) -> void {
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_3);
+        protection.set_cipher_suite(0x1301);
+        protection.set_flow(tls_flow_t::zero_rtt);
+        session.update_session_statuses(session_status_client_hello | session_status_server_hello | session_status_encrypted_extensions);
+        session.get_session_info(from_server).get_keyvalue().set(session_early_data_accepted, 1);
+        session.get_session_info(from_server).get_keyvalue().set(session_early_data_finished, early_data_finished ? 1 : 0);
+
+        finished_preprocess_probe finished(&session);
+        return_t ret = finished.run_preprocess(from_client);
+        if (early_data_finished) {
+            _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept inbound Client Finished after EndOfEarlyData");
+            _test_case.assert(0 == test_count_fatal_alert(session, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                              "do not queue an alert after the accepted early-data phase has ended");
+        } else {
+            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject inbound Client Finished before EndOfEarlyData");
+            _test_case.assert(1 == test_count_fatal_alert(session, from_client, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                              "queue one fatal unexpected_message when EndOfEarlyData is missing");
+        }
+    };
+
+    verify(false);
+    verify(true);
+}

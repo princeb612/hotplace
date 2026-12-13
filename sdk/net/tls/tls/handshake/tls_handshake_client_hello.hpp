@@ -2,7 +2,7 @@
 /**
  * @file   tls_handshake_client_hello.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS ClientHello message codec and client capability-offer model.
  *
  */
 
@@ -42,6 +42,7 @@ namespace net {
  *          tls_record_handshake record(session);
  *          auto handshake = new tls_handshake_client_hello(session);
  *          openssl_prng prng;
+ *          binary_t random, session_id;
  *
  *          prng.random(random, 32);
  *          handshake->set_random(random);
@@ -51,23 +52,19 @@ namespace net {
  *
  *          handshake->add_ciphersuites("TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256");
  *
- *          auto ec_point_formats = new tls_extension_ec_point_formats(session);
- *          ec_point_formats->add("uncompressed");
- *          handshake->get_extensions().add(ec_point_formats);
- *
- *          auto supported_groups = new tls_extension_supported_groups(session);
+ *          auto supported_groups = new tls_extension_supported_groups(handshake);
  *          (*supported_groups).add("x25519").add("secp256r1");
  *          handshake->get_extensions().add(supported_groups);
  *
- *          auto signature_algorithms = new tls_extension_signature_algorithms(session);
+ *          auto signature_algorithms = new tls_extension_signature_algorithms(handshake);
  *          (*signature_algorithms).add("ecdsa_secp256r1_sha256").add("ed25519");
  *          handshake->get_extensions().add(signature_algorithms);
  *
- *          auto supported_versions = new tls_extension_client_supported_versions(session);
+ *          auto supported_versions = new tls_extension_client_supported_versions(handshake);
  *          (*supported_versions).add(tls1_3);
  *          handshake->get_extensions().add(supported_versions);
  *
- *          auto key_share = new tls_extension_client_key_share(session);
+ *          auto key_share = new tls_extension_client_key_share(handshake);
  *          key_share->add("x25519");
  *          handshake->get_extensions().add(key_share);
  *
@@ -79,8 +76,11 @@ class HOTPLACE_NET_API tls_handshake_client_hello : public tls_handshake {
     tls_handshake_client_hello(tls_session* session);
     virtual ~tls_handshake_client_hello();
 
+    /** @brief Set the 32-byte ClientHello random. */
     void set_random(const binary_t& value);
+    /** @brief Set the legacy session identifier carried by ClientHello. */
     void set_session_id(const binary_t& value);
+    /** @brief Set the cookie used by applicable DTLS/HelloVerifyRequest flows. */
     void set_cookie(const binary_t& cookie);
     const binary_t& get_random();
     const binary_t& get_session_id();
@@ -88,7 +88,9 @@ class HOTPLACE_NET_API tls_handshake_client_hello : public tls_handshake {
     const std::vector<uint16>& get_cipher_suites();
     const std::vector<uint8>& get_compression_methods();
 
+    /** @brief Add cipher suites from a colon-separated OpenSSL/IANA cipher-suite list. */
     return_t add_ciphersuites(const char* ciphersuites);
+    /** @brief Add one cipher suite by its 16-bit registry identifier. */
     return_t add_ciphersuite(uint16 suite);
 
     tls_handshake_client_hello& operator<<(const std::string& ciphersuites);
@@ -101,6 +103,7 @@ class HOTPLACE_NET_API tls_handshake_client_hello : public tls_handshake {
     virtual return_t do_write_body(tls_direction_t dir, binary_t& bin);
 
    private:
+    tls_version_t _version;
     binary_t _random;  // 32 bytes
     binary_t _session_id;
     binary_t _cookie;

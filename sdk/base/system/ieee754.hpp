@@ -157,8 +157,8 @@ static inline double bin_to_fp(uint64 bin) { return fp64_from_binary64(bin); }
 
 /**
  * @brief   size as small as possible
- * @param   variant& vt [out]
- * @param   float fp [in]
+ * @param[out] vt - (variant&)
+ * @param[in] fp - (float)
  */
 HOTPLACE_BASE_API uint8 ieee754_as_small_as_possible(variant& vt, float fp);
 HOTPLACE_BASE_API uint8 ieee754_as_small_as_possible(variant& vt, double fp);

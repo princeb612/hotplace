@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_finished.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS/DTLS Finished message codec for handshake transcript authentication
+ *         and version-specific key-schedule state transitions.
  *
  */
 
@@ -25,11 +26,12 @@ namespace net {
  * @remarks
  *          RFC 5246 7.4.9.  Finished
  * @example
- *          tls_record_application_data record(session);
+ *          tls_record_application_data record(session);  // TLS 1.3 protected Finished
  *          auto handshake = new tls_handshake_finished(session);
  *
+ *          binary_t bin;
  *          record.get_handshakes().add(handshake);
- *          record.write(from_server, bin);  // S -> C finished
+ *          record.write(from_server, bin);  // S -> C Finished
  */
 class HOTPLACE_NET_API tls_handshake_finished : public tls_handshake {
    public:

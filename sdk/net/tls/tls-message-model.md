@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -99,6 +99,26 @@ The current `tls_handshake_key_update` path is TLS 1.3 stream-specific. DTLS 1.3
 
 A handshake message may span record boundaries, and a record may carry multiple handshake messages. DTLS can fragment handshake messages and receive records out of order. QUIC carries TLS handshake bytes in CRYPTO frames and uses QUIC packet-number spaces and packet protection. Those differences belong to the session/transport path even though the underlying TLS handshake types overlap.
 
+### Decoding does not authorize a handshake transition
+
+The message class validates the encoded fields it owns. The handshake/session path separately checks whether the message is valid for the selected protocol version, transport family, sender direction, and current handshake stage. This distinction matters for both peer input and locally generated output: a typed object can serialize successfully at the field level while still being an invalid message at the current point in the handshake.
+
+~~~text
+record / CRYPTO input
+       |
+       v
+frame and decode typed message
+       |
+       v
+version + role/direction + ordering checks
+       |
+       +---- rejected -> alert / failure; do not advance state
+       |
+       v
+message-specific transcript and session post-processing
+~~~
+
+The same distinction applies to records. A TLS record may be split across stream receives or share an input buffer with adjacent records; a DTLS datagram may contain multiple records that are independently keyed by peer, epoch, and record sequence. Neither record framing nor successful message decoding replaces handshake-order validation.
 ## 4. Relationships
 - [TLS/DTLS/QUIC overview](README.md) — directory-level protocol and transport model.
 - [Record model](tls/record/README.md) — record header/body framing and content dispatch.

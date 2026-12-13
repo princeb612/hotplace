@@ -76,6 +76,7 @@ static return_t test_configure_tls12_client_reserve_session(tls_session& session
 }
 
 void test_tls12_composer_reports_renegotiation_refusal() {
+    // Scenario under test: the TLS 1.2 client initiates renegotiation but the peer declines before sending ServerHello.
     // Scenario: a securely established TLS 1.2 client starts renegotiation,
     // but the peer declines before sending ServerHello.
     // Action: run the client composer with a peer response that restores the
@@ -135,6 +136,7 @@ void test_tls12_composer_reports_renegotiation_refusal() {
 }
 
 void test_tls12_socket_send_triggers_renegotiation() {
+    // Scenario under test: the TLS 1.2 client reaches its application-data record sequence reserve while renegotiation is enabled.
     // Scenario: a TLS 1.2 client application send reaches the first reserved
     // write-sequence value, with local renegotiation policy disabled or enabled.
     // Action: send application data through the client socket wrapper.
@@ -232,6 +234,7 @@ void test_tls12_socket_send_triggers_renegotiation() {
 }
 
 void test_tls12_server_composer_renegotiation() {
+    // Scenario under test: the TLS 1.2 server reaches its outbound sequence reserve and initiates RFC 5746 renegotiation.
     // Scenario: an established TLS 1.2 server reaches its outbound sequence
     // reserve and must perform an option-enabled RFC 5746 renegotiation.
     // Action: exercise the server composer with callback-simulated full and
@@ -392,6 +395,7 @@ void test_tls12_server_composer_renegotiation() {
 }
 
 void test_tls12_server_send_joins_peer_initiated_renegotiation() {
+    // Scenario under test: a server application send begins while a peer-initiated TLS 1.2 renegotiation is already in progress.
     // Scenario: the peer has already initiated TLS 1.2 renegotiation and its
     // ClientHello has been processed while the server application wants to send.
     // Action: start the server socket send, hold the peer exchange before Finished,
@@ -476,6 +480,7 @@ void test_tls12_server_send_joins_peer_initiated_renegotiation() {
 }
 
 void test_tls12_server_outbound_reserve_requires_secure_renegotiation() {
+    // Scenario under test: a TLS 1.2 server reaches the outbound record reserve without both local opt-in and negotiated RFC 5746 support.
     // Scenario: a TLS 1.2 server's outbound application-data counter reaches
     // the first reserved value, first with renegotiation default-off and then
     // with local opt-in but no negotiated RFC 5746 secure-renegotiation support.

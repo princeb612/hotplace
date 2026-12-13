@@ -256,8 +256,8 @@ static void test_tls13_server_rejects_unoffered_psk_mode() {
 }
 
 static void test_tls13_server_hello_rejects_unoffered_cipher_suite() {
-    // Action: parse ServerHello selecting a cipher suite absent from the client's offer.
     // Scenario under test: TLS 1.3 ServerHello must select a ClientHello-offered cipher suite.
+    // Action: parse ServerHello selecting a cipher suite absent from the client's offer.
     // Expected: reject a ServerHello selecting an unoffered TLS 1.3 cipher suite.
     _test_case.begin("TLS 1.3 ServerHello must select a ClientHello-offered cipher suite");
 

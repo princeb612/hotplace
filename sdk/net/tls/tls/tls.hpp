@@ -2,7 +2,8 @@
 /**
  * @file   tls.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS protocol-overview reference and diagnostic helpers for dumping
+ *         record, handshake, and extension wire structures.
  *
  * Revision History
  * Date         Name                Description
@@ -65,15 +66,19 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   dump
- * @param   stream_t* s [out]
- * @param   const byte_t* stream [in]
- * @param   size_t size [in]
- * @param   size_t& pos [inout]
+ * @brief Diagnostic helpers for decoding and displaying TLS wire structures.
+ * @param[out] s - (stream_t*)
+ * @param[in] dir - (tls_direction_t) Record direction.
+ * @param[in] stream - (const byte_t*)
+ * @param[in] size - (size_t)
+ * @param[in,out] pos - (size_t&)
  * @remarks
  */
+/** @brief Parse and dump one TLS/DTLS record from the supplied byte stream. */
 HOTPLACE_NET_API return_t tls_dump_record(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
+/** @brief Parse and dump one TLS/DTLS handshake message from the supplied stream. */
 HOTPLACE_NET_API return_t tls_dump_handshake(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
+/** @brief Parse and dump one extension body using its parent handshake context. */
 HOTPLACE_NET_API return_t tls_dump_extension(tls_handshake* handshake, tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
 
 }  // namespace net

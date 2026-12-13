@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_sni.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS Server Name Indication extension codec for the host_name entry
+ *         carried in ClientHello and its permitted server-side acknowledgment.
  *
  * Revision History
  * Date         Name                Description
@@ -23,14 +24,20 @@ namespace net {
  * Stores the hostname bytes from the ServerNameList. A client offer carries
  * the name; the TLS 1.3 server acknowledgment in EncryptedExtensions is
  * represented by an empty extension body and is accepted by this parser.
+ * @example
+ *          tls_extension_sni sni(client_hello);
+ *          sni.set_hostname("www.example.com");
  */
 class HOTPLACE_NET_API tls_extension_sni : public tls_extension {
    public:
     tls_extension_sni(tls_handshake* handshake);
     virtual ~tls_extension_sni();
 
+    /** @brief Return the parsed ServerName name-type identifier. */
     uint8 get_nametype() const;
+    /** @brief Access the hostname bytes stored by the extension. */
     binary_t& get_hostname();
+    /** @brief Set the host_name value offered by the client. */
     void set_hostname(const std::string server);
 
    protected:

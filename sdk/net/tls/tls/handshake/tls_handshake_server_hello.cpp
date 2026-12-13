@@ -26,7 +26,9 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_server_hello.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
+#include <hotplace/sdk/net/tls/tls_secret_buffer_guard.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
+#include <string>
 
 namespace hotplace {
 namespace net {
@@ -63,6 +65,26 @@ static bool is_hello_retry_request_random(const binary_t& random) {
 // ClientHello supported_versions presence identifies a client that understands
 // TLS 1.3 downgrade sentinels, even when its configured offer contains only TLS 1.2.
 constexpr uint16 constexpr_session_client_supported_versions_key = 0x2005;
+
+static bool is_rfc10015_dhe_cipher_suite(const tls_cipher_suite_t* hint) {
+    if ((nullptr == hint) || (nullptr == hint->name_iana)) {
+        return false;
+    }
+
+    const std::string name(hint->name_iana);
+    return (0 == name.find("TLS_DHE_")) || (0 == name.find("TLS_PSK_DHE_"));
+}
+
+static bool is_rfc10015_static_ffdh_cipher_suite(const tls_cipher_suite_t* hint) {
+    if ((nullptr == hint) || (nullptr == hint->name_iana)) {
+        return false;
+    }
+
+    const std::string name(hint->name_iana);
+    return (0 == name.find("TLS_DH_")) && (0 != name.find("TLS_DHE_"));
+}
+
+static bool is_rfc10015_ffdh_cipher_suite(const tls_cipher_suite_t* hint) { return is_rfc10015_dhe_cipher_suite(hint) || is_rfc10015_static_ffdh_cipher_suite(hint); }
 
 static bool server_hello_cipher_suite_offered(tls_session* session, uint16 cipher_suite) {
     if (nullptr == session) {
@@ -123,15 +145,15 @@ static void rollback_server_hello_psk_state(tls_session* session, tls_flow_t ori
     session_kv.set(session_server_psk_ticket_cipher_suite, 0);
     session_kv.set(session_server_psk_is_resumption, 0);
     session_kv.set(session_client_cert_with_extern_psk_negotiated, 0);
-    secrets.assign(tls_secret_t::resumption_early, binary_t());
-    secrets.erase(tls_secret_t::resumption_binder_hash);
-    secrets.erase(tls_secret_t::resumption_binder_key);
-    secrets.erase(tls_secret_t::resumption_finished_key);
-    secrets.erase(tls_secret_t::resumption_finished);
-    secrets.assign(tls_secret_t::c_e_traffic, binary_t());
-    secrets.assign(tls_secret_t::e_exp_master, binary_t());
-    secrets.assign(tls_secret_t::c_e_traffic_key, binary_t());
-    secrets.assign(tls_secret_t::c_e_traffic_iv, binary_t());
+    secrets.erase_secure(tls_secret_t::resumption_early);
+    secrets.erase_secure(tls_secret_t::resumption_binder_hash);
+    secrets.erase_secure(tls_secret_t::resumption_binder_key);
+    secrets.erase_secure(tls_secret_t::resumption_finished_key);
+    secrets.erase_secure(tls_secret_t::resumption_finished);
+    secrets.erase_secure(tls_secret_t::c_e_traffic);
+    secrets.erase_secure(tls_secret_t::e_exp_master);
+    secrets.erase_secure(tls_secret_t::c_e_traffic_key);
+    secrets.erase_secure(tls_secret_t::c_e_traffic_iv);
     session->clear_early_data_ticket();
     session->set_offered_resumption_tickets(std::vector<tls13_resumption_ticket>());
     session->set_offered_external_psks(std::vector<tls_external_psk>());
@@ -191,12 +213,11 @@ return_t tls_handshake_server_hello::set_cipher_suite(uint16 cs) {
             __leave2;
         }
 
-        if (0 == (tls_flag_support & hint->flags)) {
-            auto test = session->get_keyvalue().get(session_debug_deprecated_ciphersuite);
-            if (0 == test) {
-                ret = errorcode_t::bad_request;
-                __leave2;
-            }
+        // RFC 10015 §§2–3: TLS/DTLS 1.2 FFDH/FFDHE cipher suites must never be selected,
+        // including through the generic test-only deprecated-suite override.
+        if (is_rfc10015_ffdh_cipher_suite(hint) || (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
+            ret = errorcode_t::bad_request;
+            __leave2;
         }
 
         auto& protection = session->get_tls_protection();
@@ -241,12 +262,11 @@ return_t tls_handshake_server_hello::set_cipher_suite(const char* cs) {
             __leave2;
         }
 
-        if (0 == (tls_flag_support & hint->flags)) {
-            auto test = session->get_keyvalue().get(session_debug_deprecated_ciphersuite);
-            if (0 == test) {
-                ret = errorcode_t::bad_request;
-                __leave2;
-            }
+        // RFC 10015 §§2–3: TLS/DTLS 1.2 FFDH/FFDHE cipher suites must never be selected,
+        // including through the generic test-only deprecated-suite override.
+        if (is_rfc10015_ffdh_cipher_suite(hint) || (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
+            ret = errorcode_t::bad_request;
+            __leave2;
         }
 
         auto& protection = session->get_tls_protection();
@@ -430,6 +450,22 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                 // RFC 8446 4.2.1
                 auto ver = protection.get_tls_version();
 
+                // RFC 8996: TLS 1.0/1.1 and DTLS 1.0/1.1 must not be
+                // accepted as negotiated versions, including legacy ServerHello
+                // fallback. Compare the mapped specification level rather than
+                // the DTLS wire value (whose numeric ordering is reversed).
+                const bool tls_transport = (session_type_t::tls == session_type) || (session_type_t::quic == session_type) || (session_type_t::quic2 == session_type);
+                const bool dtls_transport = (session_type_t::dtls == session_type);
+                auto version_hint = tlsadvisor->hintof_tls_version(ver);
+                const bool deprecated_tls_version = tls_transport && tlsadvisor->is_kindof_tls(ver) && version_hint && (version_hint->spec < tls1_2);
+                const bool deprecated_dtls_version = dtls_transport && tlsadvisor->is_kindof_dtls(ver) && version_hint && (version_hint->spec < tls1_2);
+                if (deprecated_tls_version || deprecated_dtls_version) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::protocol_version);
+                    session->reset_session_status();
+                    ret = errorcode_t::handshake_failure;
+                    __leave2_trace(ret);
+                }
+
                 // RFC 8446 4.2.1
                 // A ServerHello supported_versions extension is only valid when TLS 1.3 or later is selected.
                 // For TLS 1.2 and earlier, the selected version is carried in ServerHello.legacy_version
@@ -513,12 +549,20 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                     // ticket cache. Restore the matching PSK before the key
                     // schedule consumes resumption_early.
                     std::vector<tls13_offered_psk> offered_psks = session->get_offered_psks();
+                    const bool lightweight = 0 != session->get_keyvalue().get(session_conf_lightweight_session);
+                    hotplace::detail::tls_secret_buffer_guard offered_psk_buffers(lightweight);
+                    offered_psk_buffers.watch_range(offered_psks, [](tls13_offered_psk& offered) -> binary_t& { return offered.ticket.psk; });
+                    offered_psk_buffers.watch_range(offered_psks, [](tls13_offered_psk& offered) -> binary_t& { return offered.external_psk.psk; });
+                    offered_psk_buffers.watch_range(offered_psks, [](tls13_offered_psk& offered) -> binary_t& { return offered.imported_psk.psk; });
+                    hotplace::detail::tls_secret_buffer_guard imported_offered_psk_buffers(true);
+                    imported_offered_psk_buffers.watch_range(offered_psks, [](tls13_offered_psk& offered) -> binary_t& { return offered.imported_psk.psk; });
                     // Keep compatibility snapshots alive until the selected PSK
                     // bytes have been used to derive resumption_early below.
                     std::vector<tls13_resumption_ticket> fallback_offered_tickets;
                     std::vector<tls_external_psk> fallback_offered_external_psks;
                     const tls13_resumption_ticket* selected_ticket = nullptr;
                     const tls_external_psk* selected_external_psk = nullptr;
+                    const tls_imported_psk* selected_imported_psk = nullptr;
                     bool hash_matches = replay_pcap || (nullptr != selected_suite);
                     if ((false == replay_pcap) && (false == offered_psks.empty())) {
                         uint16 selected_identity = selected_psk->get_selected_identity();
@@ -528,7 +572,15 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                         }
 
                         const tls13_offered_psk& offered_psk = offered_psks[selected_identity];
-                        if (offered_psk.external) {
+                        if (offered_psk.imported) {
+                            selected_imported_psk = &offered_psk.imported_psk;
+                            const bool imported_protocol_supported = (session_type_t::tls == session->get_type()) || (session_type_t::dtls == session->get_type());
+                            const tls_version_t imported_target_protocol = (session_type_t::dtls == session->get_type()) ? tls_version_t::dtls1_3 : tls_version_t::tls1_3;
+                            const hint_digest_t* imported_hash = crypto_advisor::get_instance()->hintof_digest(selected_imported_psk->target_hash);
+                            hash_matches = hash_matches && imported_protocol_supported && (selected_imported_psk->target_protocol == imported_target_protocol) &&
+                                           (selected_imported_psk->target_hash == selected_suite->mac) && (false == selected_imported_psk->identity.empty()) &&
+                                           (nullptr != imported_hash) && (selected_imported_psk->psk.size() == imported_hash->digest_size);
+                        } else if (offered_psk.external) {
                             selected_external_psk = &offered_psk.external_psk;
                             hash_matches = hash_matches && (selected_external_psk->hash == selected_suite->mac) && (false == selected_external_psk->identity.empty()) &&
                                            (selected_external_psk->psk.size() >= 16);
@@ -576,9 +628,12 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                         reject_psk_selection();
                         __leave2_trace(ret);
                     }
-                    if (selected_ticket || selected_external_psk) {
+                    if (selected_ticket || selected_external_psk || selected_imported_psk) {
                         binary_t selected_early_secret;
-                        const binary_t& selected_psk_bytes = selected_ticket ? selected_ticket->psk : selected_external_psk->psk;
+                        hotplace::detail::tls_secret_buffer_guard selected_early_secret_buffers(true);
+                        selected_early_secret_buffers.watch(selected_early_secret);
+                        const binary_t& selected_psk_bytes =
+                            selected_imported_psk ? selected_imported_psk->psk : (selected_ticket ? selected_ticket->psk : selected_external_psk->psk);
                         ret = protection.calc_resumption_early_secret(selected_psk_bytes, selected_early_secret);
                         if (errorcode_t::success != ret) {
                             reject_psk_selection();
@@ -588,8 +643,8 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                     }
 
                     // On the client, retain the locally verified PSK provenance
-                    // for the later PHA eligibility check. An external PSK has
-                    // no matching offered resumption-ticket entry.
+                    // for the later PHA eligibility check. External and imported PSKs
+                    // have no matching offered resumption-ticket entry.
                     kv.set(session_server_psk_is_resumption, selected_ticket ? 1 : 0);
 
                     // Commit both peer-selected values only after the
@@ -621,7 +676,7 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                     if (tls_flow_t::zero_rtt == protection.get_flow()) {
                         protection.set_flow(tls_flow_t::one_rtt);
                     }
-                    secrets.assign(tls_secret_t::resumption_early, binary_t());
+                    secrets.erase_secure(tls_secret_t::resumption_early);
                 }
 
                 // RFC 9973: type 33 is negotiated only by a final ServerHello
@@ -694,7 +749,7 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
             if (tls_flow_t::zero_rtt == protection.get_flow()) {
                 protection.set_flow(tls_flow_t::one_rtt);
             }
-            secrets.assign(tls_secret_t::resumption_early, binary_t());
+            secrets.erase_secure(tls_secret_t::resumption_early);
         }
 
         // The ServerHello SessionTicket extension acknowledges that the
@@ -1408,6 +1463,11 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
         auto legacy_version = protection.get_lagacy_version();
         auto cs = get_cipher_suite();
         auto hint = tlsadvisor->hintof_cipher_suite(cs);
+        // Defense in depth for callers that set protection state without using set_cipher_suite().
+        if (is_rfc10015_ffdh_cipher_suite(hint)) {
+            ret = errorcode_t::bad_request;
+            __leave2;
+        }
         if (protection.is_kindof_tls1_3() && get_extensions().get(tls_extension_type_t::renegotiation_info)) {
             ret = errorcode_t::bad_request;
             __leave2;

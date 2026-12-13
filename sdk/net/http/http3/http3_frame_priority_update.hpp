@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_priority_update.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 PRIORITY_UPDATE extension frame declaration for carrying priority
+ *         updates for a request or push stream.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114
+ * @brief HTTP/3 PRIORITY_UPDATE frame base specialization.
+ * @details The constructor accepts the concrete priority-update frame type. The
+ *          payload is handled by the inherited HTTP/3 frame interface.
+ * @see RFC 9218 Extensible Prioritization Scheme for HTTP
  */
 class HOTPLACE_NET_API http3_frame_priority_update : public http3_frame {
    public:

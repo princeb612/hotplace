@@ -14,10 +14,10 @@
 #include "testcase_gpt_common.hpp"
 
 template <typename TPrepareServer>
-static void test_tls13_server_discards_rejected_inflight_early_data(const binary_t& early_record_wire, size_t first_fragment_size, const size_t* early_record_split_sizes,
-                                                                    size_t split_count, TPrepareServer prepare_server) {
-    // Scenario under test: defer rejected in-flight early data until EncryptedExtensions.
-    // Action: complete buffered records before and after the rejection decision.
+static void exercise_tls13_server_discards_rejected_inflight_early_data(const binary_t& early_record_wire, size_t first_fragment_size,
+                                                                        const size_t* early_record_split_sizes, size_t split_count, TPrepareServer prepare_server) {
+    // Subscenario: defer rejected in-flight early data until EncryptedExtensions.
+    // Exercise: complete buffered records before and after the rejection decision.
     // Expected: discard each rejected record exactly once without delivering plaintext.
     {
         tls_session rejected_server;
@@ -123,12 +123,11 @@ static void test_tls13_server_discards_rejected_inflight_early_data(const binary
 }
 
 template <typename TPrepareServer>
-static void test_tls13_server_delivers_coalesced_early_data(const binary_t& early_record_wire, const binary_t& second_early_record_wire,
-                                                            const binary_t& third_early_record_wire, size_t third_record_prefix_size, TPrepareServer prepare_server) {
-    // Scenario under test: TLS 1.3 server buffers coalesced early-data records until EncryptedExtensions.
-    // Action: deliver two complete records and one fragmented record, including every two-chunk stream partition.
+static void exercise_tls13_server_delivers_coalesced_early_data(const binary_t& early_record_wire, const binary_t& second_early_record_wire,
+                                                                const binary_t& third_early_record_wire, size_t third_record_prefix_size, TPrepareServer prepare_server) {
+    // Subscenario: TLS 1.3 server buffers coalesced early-data records until EncryptedExtensions.
+    // Exercise: deliver two complete records and one fragmented record, including every two-chunk stream partition.
     // Expected: preserve record order and deliver each accepted plaintext byte exactly once.
-    _test_case.begin("TLS 1.3 server delivers coalesced early data across every stream partition");
 
     return_t ret = errorcode_t::success;
     tls_session coalesced_early_server;
@@ -268,12 +267,11 @@ static void test_tls13_server_delivers_coalesced_early_data(const binary_t& earl
 }
 
 template <typename TPrepareServer>
-static void test_tls13_server_resumes_fragmented_accepted_early_data(const binary_t& early_record_wire, const size_t* split_sizes, size_t split_count,
-                                                                     TPrepareServer prepare_server) {
-    // Scenario under test: TLS 1.3 server resumes fragmented accepted early data after EncryptedExtensions.
-    // Action: retain each record split before the acceptance decision, then complete it.
+static void exercise_tls13_server_resumes_fragmented_accepted_early_data(const binary_t& early_record_wire, const size_t* split_sizes, size_t split_count,
+                                                                         TPrepareServer prepare_server) {
+    // Subscenario: TLS 1.3 server resumes fragmented accepted early data after EncryptedExtensions.
+    // Exercise: retain each record split before the acceptance decision, then complete it.
     // Expected: deliver the accepted plaintext exactly once for every tested split.
-    _test_case.begin("TLS 1.3 server resumes fragmented accepted early data after EncryptedExtensions");
 
     return_t ret = errorcode_t::success;
     // Fragment the same pending 0-RTT record at multiple offsets, but deliver
@@ -326,10 +324,10 @@ static void test_tls13_server_resumes_fragmented_accepted_early_data(const binar
 }
 
 template <typename TPrepareServer>
-static void test_tls13_server_resumes_accepted_early_data_after_encrypted_extensions(const binary_t& early_record_wire, size_t first_fragment_size,
-                                                                                     TPrepareServer prepare_server) {
-    // Scenario under test: accepted TLS 1.3 early data resumes after EncryptedExtensions.
-    // Action: retain fragmented 0-RTT ciphertext until the server accepts early data.
+static void exercise_tls13_server_resumes_accepted_early_data_after_encrypted_extensions(const binary_t& early_record_wire, size_t first_fragment_size,
+                                                                                         TPrepareServer prepare_server) {
+    // Subscenario: accepted TLS 1.3 early data resumes after EncryptedExtensions.
+    // Exercise: retain fragmented 0-RTT ciphertext until the server accepts early data.
     // Expected: resume the pending record and deliver the accepted plaintext once.
     return_t ret = errorcode_t::success;
     tls_session accepted_server;
@@ -455,10 +453,10 @@ void test_tls13_server_defers_inflight_early_data_until_encrypted_extensions() {
     };
 
     const size_t first_fragment_size = 7;
-    test_tls13_server_resumes_accepted_early_data_after_encrypted_extensions(early_record_wire, first_fragment_size, prepare_server);
+    exercise_tls13_server_resumes_accepted_early_data_after_encrypted_extensions(early_record_wire, first_fragment_size, prepare_server);
 
     const size_t early_record_split_sizes[] = {1, 4, 5, 6, early_record_wire.size() / 2};
-    test_tls13_server_resumes_fragmented_accepted_early_data(early_record_wire, early_record_split_sizes, RTL_NUMBER_OF(early_record_split_sizes), prepare_server);
+    exercise_tls13_server_resumes_fragmented_accepted_early_data(early_record_wire, early_record_split_sizes, RTL_NUMBER_OF(early_record_split_sizes), prepare_server);
 
     // Coalesce multiple complete 0-RTT records with an incomplete trailing
     // record. Resuming after EncryptedExtensions must process each complete
@@ -483,8 +481,8 @@ void test_tls13_server_defers_inflight_early_data_until_encrypted_extensions() {
     }
 
     const size_t third_record_prefix_size = 7;
-    test_tls13_server_delivers_coalesced_early_data(early_record_wire, second_early_record_wire, third_early_record_wire, third_record_prefix_size, prepare_server);
+    exercise_tls13_server_delivers_coalesced_early_data(early_record_wire, second_early_record_wire, third_early_record_wire, third_record_prefix_size, prepare_server);
 
-    test_tls13_server_discards_rejected_inflight_early_data(early_record_wire, first_fragment_size, early_record_split_sizes, RTL_NUMBER_OF(early_record_split_sizes),
-                                                            prepare_server);
+    exercise_tls13_server_discards_rejected_inflight_early_data(early_record_wire, first_fragment_size, early_record_split_sizes, RTL_NUMBER_OF(early_record_split_sizes),
+                                                                prepare_server);
 }

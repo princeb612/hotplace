@@ -24,11 +24,11 @@ class HOTPLACE_CRYPTO_API json_object_signing {
 
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param jws_t method [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] method - (jws_t)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -48,11 +48,11 @@ class HOTPLACE_CRYPTO_API json_object_signing {
                          jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param std::list <jws_t> const& methods [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] methods - (std::list <jws_t> const&)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -76,11 +76,11 @@ class HOTPLACE_CRYPTO_API json_object_signing {
                          jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param const std::string& protected_header [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] protected_header - (const std::string&)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -100,20 +100,20 @@ class HOTPLACE_CRYPTO_API json_object_signing {
                          jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param std::list<std::string> const& headers [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] headers - (std::list<std::string> const&)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      */
     static return_t sign(jose_context_t* context, std::list<std::string> const& headers, const std::string& input, std::string& output,
                          jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief verify
-     * @param jose_context_t* context [in]
-     * @param const std::string& input [in]
-     * @param bool& result [out]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] input - (const std::string&)
+     * @param[out] result - (bool&)
      * @return error code (see error.hpp)
      */
     static return_t verify(jose_context_t* context, const std::string& input, bool& result);
@@ -121,49 +121,49 @@ class HOTPLACE_CRYPTO_API json_object_signing {
    protected:
     /**
      * @brief sign
-     * @param crypto_key* key [in]
-     * @param jws_t method [in]
-     * @param const binary_t& input [in]
-     * @param binary_t& output [out]
+     * @param[in] key - (crypto_key*)
+     * @param[in] method - (jws_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @remarks see json_object_signing_encryption::sign
      */
     static return_t dosign(crypto_key* key, jws_t method, const binary_t& input, binary_t& output);
     /**
      * @brief sign and return signature and kid
-     * @param crypto_key* key [in]
-     * @param jws_t method [in]
-     * @param const binary_t& input [in]
-     * @param binary_t& output [out]
-     * @param std::string& kid [out]
+     * @param[in] key - (crypto_key*)
+     * @param[in] method - (jws_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
+     * @param[out] kid - (std::string&)
      * @remarks see json_object_signing_encryption::sign
      */
     static return_t dosign(crypto_key* key, jws_t method, const binary_t& input, binary_t& output, std::string& kid);
     /**
      * @brief verify
-     * @param crypto_key* key [in]
-     * @param jws_t method [in]
-     * @param const binary_t& input [in]
-     * @param const binary_t& output [in]
-     * @param bool& result [out]
+     * @param[in] key - (crypto_key*)
+     * @param[in] method - (jws_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] output - (const binary_t&)
+     * @param[out] result - (bool&)
      * @remarks see json_object_signing_encryption::verify
      */
     static return_t doverify(crypto_key* key, jws_t method, const binary_t& input, const binary_t& output, bool& result);
     /**
      * @brief verify with kid
-     * @param crypto_key* key [in]
-     * @param const char* kid [in]
-     * @param jws_t method [in]
-     * @param const binary_t& input [in]
-     * @param const binary_t& output [in]
-     * @param bool& result [out]
+     * @param[in] key - (crypto_key*)
+     * @param[in] kid - (const char*)
+     * @param[in] method - (jws_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] output - (const binary_t&)
+     * @param[out] result - (bool&)
      * @remarks see json_object_signing_encryption::verify
      */
     static return_t doverify(crypto_key* key, const char* kid, jws_t method, const binary_t& input, const binary_t& output, bool& result);
 
     /**
      * @brief constraints
-     * @param jws_t sig [in]
-     * @param const EVP_PKEY* pkey [in]
+     * @param[in] sig - (jws_t)
+     * @param[in] pkey - (const EVP_PKEY*)
      */
     static return_t check_constraints(jws_t sig, const EVP_PKEY* pkey);
 
@@ -172,23 +172,23 @@ class HOTPLACE_CRYPTO_API json_object_signing {
         composer();
         /**
          * @brief parse
-         * @param jose_context_t* context [in]
-         * @param const char* signature [in]
+         * @param[in] context - (jose_context_t*)
+         * @param[in] signature - (const char*)
          */
         static return_t parse_signature(jose_context_t* context, const char* signature);
         /**
          * @brief parse
-         * @param jose_context_t* context [in]
-         * @param const char* protected_header [in]
-         * @param jws_t& method [out]
-         * @param std::string& keyid [out]
+         * @param[in] context - (jose_context_t*)
+         * @param[in] protected_header - (const char*)
+         * @param[out] method - (jws_t&)
+         * @param[out] keyid - (std::string&)
          */
         static return_t parse_signature_protected_header(jose_context_t* context, const char* protected_header, jws_t& method, std::string& keyid);
         /**
          * @brief write
-         * @param jose_context_t* context [in]
-         * @param std::string& signature [out]
-         * @param jose_serialization_t type [inopt]
+         * @param[in] context - (jose_context_t*)
+         * @param[out] signature - (std::string&)
+         * @param[in] type - (jose_serialization_t optional)
          */
         static return_t compose_signature(jose_context_t* context, std::string& signature, jose_serialization_t type = jose_serialization_t::jose_compact);
     };

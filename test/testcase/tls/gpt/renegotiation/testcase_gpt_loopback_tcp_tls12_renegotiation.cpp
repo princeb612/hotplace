@@ -16,8 +16,8 @@
 #include "testcase_gpt_loopback_tcp_common.hpp"
 #include "testcase_gpt_loopback_tcp_tls12_helpers.hpp"
 
-
-static return_t test_tls12_send_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_transport, tls_session* session, tls_session* client_session, unsigned timeout) {
+static return_t test_tls12_send_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_transport, tls_session* session,
+                                                      tls_session* client_session, unsigned timeout) {
     if ((nullptr == server_transport) || (nullptr == session) || (nullptr == client_session)) {
         return errorcode_t::invalid_parameter;
     }
@@ -75,6 +75,7 @@ class test_live_tls12_client_socket : public trial_tls_client_socket {
 };
 
 static void test_tls12_socket_hello_request_loopback_tcp() {
+    // Scenario under test: a live TLS 1.2 TCP client receives HelloRequest and sends its renegotiation ClientHello before the peer declines.
     // Scenario: a client and peer have an established, securely renegotiable
     // TLS 1.2 session. The peer sends a protected HelloRequest over loopback TCP.
     // Action: the real socket consumer processes it; client send() initiates
@@ -87,6 +88,7 @@ static void test_tls12_socket_hello_request_loopback_tcp() {
     // limited to HelloRequest and no_renegotiation.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 peer HelloRequest and client ClientHello traverse a loopback TCP connection");
+    timescope elapsed(_test_case, "scope.outer");
 
     tls_session peer_session;
     return_t ret = test_configure_tls12_live_peer_session(peer_session);
@@ -304,6 +306,7 @@ static void test_tls12_renegotiation_cipher_suite_offer_replacement() {
     // Expected: both endpoints replace the old offer and reject selection of its suite.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 renegotiation replaces the prior ClientHello cipher-suite offer");
+    timescope elapsed(_test_case, "scope.outer");
 
     tls_session client_session;
     return_t ret = test_configure_tls12_live_peer_session(client_session);
@@ -381,6 +384,7 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
     // Expected: both peers complete the new handshake and deliver application data under the renegotiated traffic keys.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 server full renegotiation completes over loopback TCP");
+    timescope elapsed(_test_case, "scope.outer");
 
     trial_tls_server_socket server_socket(tls1_2, tls1_2);
 
@@ -665,7 +669,7 @@ static void test_tls12_server_initiated_renegotiation_loopback_tcp_case() {
     }
 }
 
-static void test_tls12_server_initiated_renegotiation_loopback_tcp() { test_tls12_server_initiated_renegotiation_loopback_tcp_case(); }
+static void run_tls12_server_initiated_renegotiation_loopback_tcp() { test_tls12_server_initiated_renegotiation_loopback_tcp_case(); }
 
 static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
     // Scenario under test: a TLS 1.2 client reaches its outbound record reserve and initiates full renegotiation over loopback TCP.
@@ -673,6 +677,7 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
     // Expected: renegotiation completes before the application payload is retried and delivered.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.2 client full renegotiation starts at the application-data reserve over loopback TCP");
+    timescope elapsed(_test_case, "scope.outer");
 
     trial_tls_server_socket server_socket(tls1_2, tls1_2);
 
@@ -933,26 +938,11 @@ static void test_tls12_client_initiated_renegotiation_loopback_tcp() {
 }
 
 void testcase_gpt_loopback_tcp_tls12_renegotiation() {
-    // Start with protected ClientHello offer replacement on a fresh renegotiation.
-    _test_case.begin("gpt.loopback_tcp_tls12.reneg.offer");
-    {
-        timescope elapsed(_test_case, "scope.outer");
-        test_tls12_renegotiation_cipher_suite_offer_replacement();
-    }
-    // Exercise a simple HelloRequest exchange before full client/server initiation flows.
-    _test_case.begin("gpt.loopback_tcp_tls12.reneg.hello_request");
-    {
-        timescope elapsed(_test_case, "scope.outer");
-        test_tls12_socket_hello_request_loopback_tcp();
-    }
-    _test_case.begin("gpt.loopback_tcp_tls12.reneg.client");
-    {
-        timescope elapsed(_test_case, "scope.outer");
-        test_tls12_client_initiated_renegotiation_loopback_tcp();
-    }
-    _test_case.begin("gpt.loopback_tcp_tls12.reneg.server");
-    {
-        timescope elapsed(_test_case, "scope.outer");
-        test_tls12_server_initiated_renegotiation_loopback_tcp();
-    }
+    // Each scenario owns its testcase boundary and outer timing scope.
+    // Begin with offer replacement, then a simple HelloRequest exchange,
+    // followed by client- and server-initiated full renegotiation.
+    test_tls12_renegotiation_cipher_suite_offer_replacement();
+    test_tls12_socket_hello_request_loopback_tcp();
+    test_tls12_client_initiated_renegotiation_loopback_tcp();
+    run_tls12_server_initiated_renegotiation_loopback_tcp();
 }

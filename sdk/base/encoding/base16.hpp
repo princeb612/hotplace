@@ -107,7 +107,7 @@ HOTPLACE_BASE_API binary_t base16_decode(const basic_stream& source);
 
 /**
  * @brief   encode (support various rfc-style)
- * @param   const std::string& source [in]
+ * @param[in] source - (const std::string&)
  * @return  std::string
  * @example
  *      // RFC 7516
@@ -124,13 +124,13 @@ HOTPLACE_BASE_API binary_t base16_decode(const basic_stream& source);
 HOTPLACE_BASE_API std::string base16_encode_rfc(const std::string& source);
 /**
  * @brief   decode
- * @param   const std::string& source [in]
+ * @param[in] source - (const std::string&)
  * @return  binary_t
  * @sample  base16_encode_rfc
  */
 HOTPLACE_BASE_API binary_t base16_decode_rfc(const std::string& source);
 /**
- * @param   const char* source [in]
+ * @param[in] source - (const char*)
  * @example
  *          binary_t key = std::move(base16_decode_rfc("000102030405060708090a0b0c0d0e0f 101112131415161718191a1b1c1d1e1f"));
  * @sample  base16_encode_rfc

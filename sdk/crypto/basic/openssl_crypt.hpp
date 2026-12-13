@@ -80,13 +80,13 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
 
     /**
      * @brief create a context handle (symmetric)
-     * @param crypt_context_t** handle [out]
-     * @param crypt_algorithm_t algorithm [in]
-     * @param crypt_mode_t mode [in]
-     * @param const unsigned char* key [in]
-     * @param unsigned size_key [in]
-     * @param const unsigned char* iv [in] see openssl_chacha20_iv in case of crypt_algorithm_t::chacha20
-     * @param unsigned size_iv [in]
+     * @param[out] handle - (crypt_context_t**)
+     * @param[in] algorithm - (crypt_algorithm_t)
+     * @param[in] mode - (crypt_mode_t)
+     * @param[in] key - (const unsigned char*)
+     * @param[in] size_key - (unsigned)
+     * @param[in] iv - (const unsigned char*) see openssl_chacha20_iv in case of crypt_algorithm_t::chacha20
+     * @param[in] size_iv - (unsigned)
      * @return error code (see error.hpp)
      * @example
      *        openssl_crypt crypt;
@@ -98,18 +98,18 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
                           size_t size_iv) const;
     /**
      * @brief create a context handle (symmetric)
-     * @param crypt_context_t** handle [out]
-     * @param crypt_algorithm_t algorithm [in]
-     * @param crypt_mode_t mode [in]
-     * @param const binary_t& key [in]
-     * @param const binary_t& iv [in]
+     * @param[out] handle - (crypt_context_t**)
+     * @param[in] algorithm - (crypt_algorithm_t)
+     * @param[in] mode - (crypt_mode_t)
+     * @param[in] key - (const binary_t&)
+     * @param[in] iv - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t open(crypt_context_t** handle, crypt_algorithm_t algorithm, crypt_mode_t mode, const binary_t& key, const binary_t& iv) const;
     /**
      * @brief create a context handle (symmetric)
-     * @param crypt_context_t** handle [out]
-     * @param const char* cipher [in]
+     * @param[out] handle - (crypt_context_t**)
+     * @param[in] cipher - (const char*)
      *      "aes-128-cbc", "aes-128-ccm", "aes-128-cfb", "aes-128-cfb1", "aes-128-cfb8", "aes-128-ctr", "aes-128-ecb", "aes-128-gcm", "aes-128-ofb",
      *      "aes-192-cbc", "aes-192-ccm", "aes-192-cfb", "aes-192-cfb1", "aes-192-cfb8", "aes-192-ctr", "aes-192-ecb", "aes-192-gcm", "aes-192-ofb",
      *      "aes-256-cbc", "aes-256-ccm", "aes-256-cfb", "aes-256-cfb1", "aes-256-cfb8", "aes-256-ctr", "aes-256-ecb", "aes-256-gcm", "aes-256-ofb",
@@ -135,8 +135,8 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
      *      openssl 3.0   - bf, cast5, idea, rc2, rc5, seed series
      *      openssl 3.1   - bf, cast5, idea, rc2, rc5, seed series
      *
-     * @param const binary_t& key [in]
-     * @param const binary_t& iv [in]
+     * @param[in] key - (const binary_t&)
+     * @param[in] iv - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t open(crypt_context_t** handle, const char* cipher, const unsigned char* key, size_t size_key, const unsigned char* iv, size_t size_iv) const;
@@ -145,15 +145,15 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
     return_t open(crypt_context_t** handle, const std::string& cipher, const binary_t& key, const binary_t& iv) const;
     /**
      * @brief destroy a context handle
-     * @param crypt_context_t* handle [in]
+     * @param[in] handle - (crypt_context_t*)
      * @return error code (see error.hpp)
      */
     virtual return_t close(crypt_context_t* handle) const;
     /**
      * @brief set
-     * @param crypt_context_t* handle [in]
-     * @param crypt_ctrl_t id [in]
-     * @param uint16 param [in]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] id - (crypt_ctrl_t)
+     * @param[in] param - (uint16)
      * @return  error code (see error.hpp)
      * @sample
      *
@@ -225,11 +225,11 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
 
     /**
      * @brief symmetric encrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* plaintext [in]
-     * @param size_t plainsize [in]
-     * @param unsigned char** ciphertext [out]
-     * @param size_t* ciphersize [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const unsigned char*)
+     * @param[in] plainsize - (size_t)
+     * @param[out] ciphertext - (unsigned char**)
+     * @param[out] ciphersize - (size_t*)
      * @return error code (see error.hpp)
      * @example
      *        crypt.encrypt(handle, plaintext, plainsize, &ciphertext, &ciphersize);
@@ -238,10 +238,10 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
     virtual return_t encrypt(crypt_context_t* handle, const unsigned char* plaintext, size_t plainsize, unsigned char** ciphertext, size_t* ciphersize) const;
     /**
      * @brief symmetric encrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* plaintext [in]
-     * @param size_t plainsize [in]
-     * @param binary_t& ciphertext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const unsigned char*)
+     * @param[in] plainsize - (size_t)
+     * @param[out] ciphertext - (binary_t&)
      * @return error code (see error.hpp)
      * @example
      *        crypt.encrypt(handle, plaintext, plainsize, ciphertext);
@@ -249,41 +249,41 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
     virtual return_t encrypt(crypt_context_t* handle, const unsigned char* plaintext, size_t plainsize, binary_t& ciphertext) const;
     /**
      * @brief encrypt
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& plaintext [in]
-     * @param binary_t& ciphertext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const binary_t&)
+     * @param[out] ciphertext - (binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t encrypt(crypt_context_t* handle, const binary_t& plaintext, binary_t& ciphertext) const;
     /**
      * @brief encrypt (GCM/CCM)
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* plaintext [in]
-     * @param size_t plainsize [in]
-     * @param binary_t& ciphertext [out]
-     * @param const binary_t& aad [in]
-     * @param binary_t& tag [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const unsigned char*)
+     * @param[in] plainsize - (size_t)
+     * @param[out] ciphertext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[out] tag - (binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t encrypt(crypt_context_t* handle, const unsigned char* plaintext, size_t plainsize, binary_t& ciphertext, const binary_t& aad, binary_t& tag) const;
     /**
      * @brief encrypt (GCM/CCM)
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& plaintext [in]
-     * @param binary_t& ciphertext [out]
-     * @param const binary_t& aad [in]
-     * @param binary_t& tag [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const binary_t&)
+     * @param[out] ciphertext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[out] tag - (binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t encrypt(crypt_context_t* handle, const binary_t& plaintext, binary_t& ciphertext, const binary_t& aad, binary_t& tag) const;
 
     /**
      * @brief symmetric decrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* ciphertext [in]
-     * @param size_t ciphersize [in]
-     * @param unsigned char** plaintext [out]
-     * @param size_t* plainsize [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const unsigned char*)
+     * @param[in] ciphersize - (size_t)
+     * @param[out] plaintext - (unsigned char**)
+     * @param[out] plainsize - (size_t*)
      * @return error code (see error.hpp)
      * @example
      *        crypt.decrypt(handle, ciphertext, ciphersize, &plaintext, &plainsize);
@@ -292,10 +292,10 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
     virtual return_t decrypt(crypt_context_t* handle, const unsigned char* ciphertext, size_t ciphersize, unsigned char** plaintext, size_t* plainsize) const;
     /**
      * @brief symmetric decrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* ciphertext [in]
-     * @param size_t ciphersize [in]
-     * @param binary_t& plaintext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const unsigned char*)
+     * @param[in] ciphersize - (size_t)
+     * @param[out] plaintext - (binary_t&)
      * @return error code (see error.hpp)
      * @example
      *        crypt.decrypt(handle, ciphertext, ciphersize, plaintext);
@@ -303,9 +303,9 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
     virtual return_t decrypt(crypt_context_t* handle, const unsigned char* ciphertext, size_t ciphersize, binary_t& plaintext) const;
     /**
      * @brief decrypt
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& ciphertext [in]
-     * @param binary_t& plaintext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const binary_t&)
+     * @param[out] plaintext - (binary_t&)
      * @return error code (see error.hpp)
      * @return error code (see error.hpp)
      */
@@ -313,23 +313,23 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
 
     /**
      * @brief decrypt (GCM/CCOM)
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* ciphertext [in]
-     * @param size_t ciphersize [in]
-     * @param binary_t& plaintext [out]
-     * @param const binary_t& aad [in]
-     * @param const binary_t& tag [in]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const unsigned char*)
+     * @param[in] ciphersize - (size_t)
+     * @param[out] plaintext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[in] tag - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t decrypt(crypt_context_t* handle, const unsigned char* ciphertext, size_t ciphersize, binary_t& plaintext, const binary_t& aad,
                              const binary_t& tag) const;
     /**
      * @brief decrypt (GCM/CCOM)
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& ciphertext [in]
-     * @param binary_t& plaintext [out]
-     * @param const binary_t& aad [in]
-     * @param const binary_t& tag [in]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const binary_t&)
+     * @param[out] plaintext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[in] tag - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t decrypt(crypt_context_t* handle, const binary_t& ciphertext, binary_t& plaintext, const binary_t& aad, const binary_t& tag) const;
@@ -343,10 +343,10 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
 
     /**
      * @brief asymmetric encrypt
-     * @param const EVP_PKEY* pkey [in]
-     * @param const binary_t& plaintext [in]
-     * @param binary_t& ciphertext [out]
-     * @param crypt_enc_t mode [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] plaintext - (const binary_t&)
+     * @param[out] ciphertext - (binary_t&)
+     * @param[in] mode - (crypt_enc_t)
      * @return error code (see error.hpp)
      * @sample
      *         // generate RSA key (2048bits)
@@ -372,10 +372,10 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
     return_t encrypt(const EVP_PKEY* pkey, const byte_t* stream, size_t size, binary_t& ciphertext, crypt_enc_t mode) const;
     /**
      * @brief asymmetric decrypt
-     * @param const EVP_PKEY* pkey [in]
-     * @param const binary_t& ciphertext [in]
-     * @param binary_t& plaintext [out]
-     * @param crypt_enc_t mode [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] ciphertext - (const binary_t&)
+     * @param[out] plaintext - (binary_t&)
+     * @param[in] mode - (crypt_enc_t)
      * @return error code (see error.hpp)
      */
     return_t decrypt(const EVP_PKEY* pkey, const binary_t& ciphertext, binary_t& plaintext, crypt_enc_t mode) const;
@@ -429,9 +429,9 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
 
     /**
      * @brief deprecated - expect block operation size
-     * @param crypt_context_t* handle [in]
-     * @param size_t size_data [in]
-     * @param size_t* size_expect [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] size_data - (size_t)
+     * @param[out] size_expect - (size_t*)
      * @return error code (see error.hpp)
      */
     // virtual return_t expect(crypt_context_t* handle, size_t size_data, size_t* size_expect);
@@ -443,9 +443,9 @@ class HOTPLACE_CRYPTO_API openssl_crypt : public crypt_t {
 
     /**
      * @brief query
-     * @param crypt_context_t* handle [in]
-     * @param size_t cmd [in] 1 key size, 2 iv size
-     * @param size_t& value [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] cmd - (size_t) 1 key size, 2 iv size
+     * @param[out] value - (size_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t query(crypt_context_t* handle, size_t cmd, size_t& value) const;

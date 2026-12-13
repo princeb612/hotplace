@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_end_of_early_data.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.3 EndOfEarlyData message codec used by the client after the
+ *         server accepts early data.
  *
  */
 
@@ -19,7 +20,8 @@ namespace net {
  *
  * This message has an empty body and is sent by the client only when the
  * server accepted 0-RTT. It closes the client's early-data protection epoch
- * before the client switches to handshake traffic keys for Finished.
+ * before the client switches to handshake traffic keys for Finished. It is not sent
+ * when early data was rejected or when the connection did not offer 0-RTT.
  */
 class HOTPLACE_NET_API tls_handshake_end_of_early_data : public tls_handshake {
    public:

@@ -102,8 +102,37 @@ return_t crypto_keygen::add_dh(crypto_key* cryptokey, uint32 nid, const binary_t
 
         BN_ptr bn_x;
         BN_ptr bn_y(BN_bin2bn(y.data(), t_narrow_cast(y.size()), nullptr));
+        if (nullptr == bn_y.get()) {
+            ret = errorcode_t::internal_error;
+            __leave2;
+        }
         if (x.size()) {
             bn_x = std::move(BN_ptr(BN_bin2bn(x.data(), t_narrow_cast(x.size()), nullptr)));
+            if (nullptr == bn_x.get()) {
+                ret = errorcode_t::internal_error;
+                __leave2;
+            }
+        }
+
+        const bool is_rfc7919_ffdhe = (NID_ffdhe2048 == nid) || (NID_ffdhe3072 == nid) || (NID_ffdhe4096 == nid) || (NID_ffdhe6144 == nid) || (NID_ffdhe8192 == nid);
+        if (is_rfc7919_ffdhe) {
+            // RFC 7919 Section 5.1: a peer's FFDHE public value MUST satisfy 1 < Y < p-1.
+            // The named RFC 7919 groups use safe primes, so this range check is sufficient.
+            const BIGNUM* bn_p = nullptr;
+            DH_get0_pqg(dh.get(), &bn_p, nullptr, nullptr);
+            if (nullptr == bn_p) {
+                ret = errorcode_t::internal_error;
+                __leave2;
+            }
+            BN_ptr bn_p_minus_one(BN_dup(bn_p));
+            if (nullptr == bn_p_minus_one.get() || 1 != BN_sub_word(bn_p_minus_one.get(), 1)) {
+                ret = errorcode_t::internal_error;
+                __leave2;
+            }
+            if ((BN_cmp(bn_y.get(), BN_value_one()) <= 0) || (BN_cmp(bn_y.get(), bn_p_minus_one.get()) >= 0)) {
+                ret = errorcode_t::bad_data;
+                __leave2;
+            }
         }
 
         ret_openssl = DH_set0_key(dh.get(), bn_y.get(), bn_x.get());

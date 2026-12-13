@@ -351,9 +351,9 @@ class t_trie {
 
     /**
      * @brief   lookup longest prefix match
-     * @param   const T* pattern [in]
-     * @param   size_t size [in]
-     * @param   TP** tag [outopt] nullptr
+     * @param[in] input - (const T*)
+     * @param[in] size - (size_t)
+     * @param[out] tag - (TP** optional) nullptr
      * @return  length, 0 if not found
      * @sample
      *          t_trieindexer<char> trie;

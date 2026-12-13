@@ -19,9 +19,8 @@
 namespace hotplace {
 namespace io {
 
-/*
- * @brief encode
- * @param
+/**
+ * @brief Encode CBOR values into their binary representation.
  * @example
  *          cbor_encode cbor;
  *          binary_t bin;

@@ -6,9 +6,9 @@
 
 ## Review scope
 
-This review describes the relationship between `sdk/crypto/advisor`, `sdk/net/tls/advisor`, and the OpenSSL-facing crypto layer as they exist in Revision 1146.
+This review describes the relationship between `sdk/crypto/advisor`, `sdk/net/tls/advisor`, and the OpenSSL-facing crypto layer as they exist in Revision 1149.
 
-> Source base : Revision 1146
+> Source base : Revision 1149
 
 The important distinction is that these are **two related vocabulary/metadata layers**, not a single generic dictionary:
 
@@ -18,7 +18,7 @@ The important distinction is that these are **two related vocabulary/metadata la
 
 ## Historical review context
 
-The initial architecture review established the relationship model at revision 1097. That earlier pass is retained here as review history; the current document-wide assessment is based on Revision 1146.
+The initial architecture review established the relationship model at revision 1097. That earlier pass is retained here as review history; the current document-wide assessment is based on Revision 1149.
 
 ## 1. Two advisor domains
 
@@ -389,10 +389,13 @@ The relevant implementation gates reinforce this separation:
 - The server-side ServerHello cipher-suite setter rejects entries without `tls_flag_support` by default. The explicit `session_debug_deprecated_ciphersuite` option is intended for validating older test vectors that contain deprecated cipher suites, rather than for real-world TLS negotiation or as a way to enable those suites for ordinary use. It is a test/diagnostic compatibility switch, not an operational security-policy recommendation.
 - The supported-versions extension only adds versions whose resource hint has `support` enabled.
 - The version resource table marks TLS 1.0/1.1 and DTLS 1.0/1.1 unsupported, while TLS 1.2/1.3 and DTLS 1.2/1.3 are marked supported.
+- `tls_protection::negotiate()` defaults to TLS specification level 1.2 through 1.3. The explicit-range path cannot lower the effective floor: `protection_context::select_from()` raises a TLS/DTLS lower bound below 1.2, filters offers by the support flag and transport family, and returns `low_version` when no eligible overlap exists.
+- DTLS version hints map the DTLS wire value to a TLS specification level. Selection and ServerHello validation use that mapping rather than comparing the DTLS wire values numerically.
+- On client-side ServerHello receipt, the selected version is checked whether it came from `supported_versions` or the legacy version field. A TLS/DTLS selection below specification level 1.2 queues fatal `protocol_version` and fails the handshake.
 
 ### RFC policy cross-check
 
-The earlier RFC 8996, RFC 9852, and RFC 10015 cross-check remains consistent with the Revision 1146 resource flags. Retaining an identifier in the catalogue does not by itself make it eligible for ordinary negotiation.
+The earlier RFC 8996, RFC 9852, and RFC 10015 cross-check remains consistent with the Revision 1149 resource flags. Retaining an identifier in the catalogue does not by itself make it eligible for ordinary negotiation.
 
 - **RFC 8996** deprecates TLS 1.0, TLS 1.1, and DTLS 1.0. The current version-support flags already exclude these from ordinary supported-version advertisement/selection.
 - **RFC 9852** updates the TLS security baseline for new protocols using TLS and requires TLS 1.3 for such new protocol designs. This does not mean that an existing general-purpose TLS implementation must remove TLS 1.2 compatibility. DTLS has a distinct deployment and transition context.
@@ -404,7 +407,7 @@ Accordingly, the retained legacy entries should be understood as protocol-identi
 
 The trial `tls_composer_construct` ClientHello builder applies a mask containing both `tls_flag_secure` and `tls_flag_support`. Read in isolation, that expression could appear to include secure-only entries. However, the builder obtains entries through `tls_advisor::enum_cipher_suites()`, and that enumeration function already filters the resource table to entries with `tls_flag_support`.
 
-Therefore the effective ClientHello list is still support-gated. The additional `tls_flag_secure` bit in the later mask is redundant; it does not broaden the advertised set to secure-only entries. This resolves the earlier policy-consistency question for the Revision 1146 source.
+Therefore the effective ClientHello list is still support-gated. The additional `tls_flag_secure` bit in the later mask is redundant; it does not broaden the advertised set to secure-only entries. This resolves the earlier policy-consistency question for the Revision 1149 source.
 
 ### Review conclusion
 
@@ -444,15 +447,15 @@ References:
 
 ## Review status
 
-This document reviews the advisor architecture against Revision 1146 source. It retains the earlier Revision 1097 observations as historical context and rechecks the TLS resource-policy assessment against the current resource tables and negotiation gates. The review distinguishes identifier recognition, support eligibility, security recommendation, and diagnostic override. The Revision 1146 source uses the documented support/secure gates. The ClientHello mask question is resolved by the support filter in `tls_advisor::enum_cipher_suites()`; the mask's secure bit is redundant after that filter. Future revisions may add or reorganize resource tables, but the separation between protocol identity and cryptographic identity remains the central architectural point.
+This document reviews the advisor architecture against Revision 1149 source. It retains the earlier Revision 1097 observations as historical context and rechecks the TLS resource-policy assessment against the current resource tables, offer filtering, minimum-version floor, and ServerHello validation gates. The review distinguishes identifier recognition, support eligibility, security recommendation, and diagnostic override. The Revision 1149 source uses the documented support/secure gates. The ClientHello mask question is resolved by the support filter in `tls_advisor::enum_cipher_suites()`; the mask's secure bit is redundant after that filter. Future revisions may add or reorganize resource tables, but the separation between protocol identity and cryptographic identity remains the central architectural point.
 
 ## Publication
 
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace architecture review                 │
-│ Revision 1146                                │
-│ Source base : Revision 1146                  │
+│ Revision 1149                                │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — architecture, evolution & relationships    │
 └──────────────────────────────────────────────┘

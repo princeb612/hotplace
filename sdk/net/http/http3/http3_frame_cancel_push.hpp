@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_cancel_push.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 CANCEL_PUSH control frame used by a client to cancel a server push
+ *         identified by its push ID.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 7.2.3.  CANCEL_PUSH
+ * @brief HTTP/3 CANCEL_PUSH frame.
+ * @details Represents the HTTP/3 control-stream frame defined by RFC 9114 §7.2.3.
+ *          This declaration exposes the frame type and inherited wire read/write API;
+ *          it does not add a separate push-ID accessor.
  */
 class HOTPLACE_NET_API http3_frame_cancel_push : public http3_frame {
    public:

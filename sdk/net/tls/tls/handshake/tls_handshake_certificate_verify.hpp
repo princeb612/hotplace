@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_certificate_verify.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS CertificateVerify handshake-message codec for signing or verifying
+ *         the transcript with the identity selected for the peer.
  *
  */
 
@@ -24,11 +25,12 @@ namespace net {
  * @remarks
  *          RFC 5246 7.4.8.  Certificate Verify
  * @example
- *          tls_record_application_data record(session);
+ *          tls_record_application_data record(session);  // TLS 1.3 protected handshake content
  *          auto handshake = new tls_handshake_certificate_verify(session);
  *
  *          record.get_handshakes().add(handshake);
- *          record.write(dir, bin);
+ *          binary_t bin;
+ *          record.write(from_server, bin);
  */
 class HOTPLACE_NET_API tls_handshake_certificate_verify : public tls_handshake {
    public:

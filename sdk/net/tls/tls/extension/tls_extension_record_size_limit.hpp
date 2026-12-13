@@ -1,8 +1,8 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
  * @file   tls_extension_record_size_limit.hpp
- * @author OpenAI
- * @desc   RFC 8449 Record Size Limit Extension
+ * @desc   RFC 8449 Record Size Limit extension codec for the maximum record size
+ *         an endpoint is willing to receive.
  */
 
 #ifndef __HOTPLACE_SDK_NET_TLS_TLS_EXTENSION_RECORDSIZELIMIT__
@@ -25,7 +25,9 @@ class HOTPLACE_NET_API tls_extension_record_size_limit : public tls_extension {
     explicit tls_extension_record_size_limit(tls_handshake* handshake);
     virtual ~tls_extension_record_size_limit();
 
+    /** @brief Return the configured or parsed receive record-size limit. */
     uint16 get_record_size_limit() const;
+    /** @brief Set the local receive record-size limit advertised by this extension. */
     void set_record_size_limit(uint16 value);
 
    protected:

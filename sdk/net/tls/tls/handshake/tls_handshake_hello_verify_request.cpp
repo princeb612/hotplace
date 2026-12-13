@@ -36,8 +36,15 @@ return_t tls_handshake_hello_verify_request::do_preprocess(tls_direction_t dir, 
         }
 
         auto session = get_session();
+        if (session_type_t::dtls != session->get_type()) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+            session->reset_session_status();
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
+
         auto session_status = session->get_session_status();
-        if (0 == (session_status_client_hello & session_status)) {
+        if ((0 == (session_status_client_hello & session_status)) || (0 != (session_status_server_hello & session_status))) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
             session->reset_session_status();
             ret = errorcode_t::handshake_failure;

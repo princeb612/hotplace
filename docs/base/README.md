@@ -31,13 +31,11 @@ The build structure confirms this role: `sdk-io` depends on `sdk-base`, `sdk-cry
 
 Base should therefore be understood as a **foundation of reusable semantics and portability mechanisms**, rather than as a miscellaneous utility directory.
 
-## History
+## Learning Path
 
-The base layer has grown alongside the rest of hotplace. Early reusable facilities such as strings, streams, encoding, callbacks, errors, tracing, pattern matching, and system abstraction later became prerequisites for parser, cryptographic, and network work.
+Study the base layer by grouping its facilities according to the problem they solve: common types and portability, representation and streams, algorithms, runtime/platform services, callbacks, errors, and tracing. Follow one higher-level consumer at a time to see why a facility is reusable rather than tied to a single protocol.
 
-The historical record also shows repeated optimization and portability work in these areas. The resulting `nostd`, system abstractions, and compatibility-oriented code now provide a useful boundary for environments where newer language/library facilities cannot be assumed.
-
-The source history should not be read as evidence that every base facility was designed as one unified subsystem from the beginning. The current structure is better understood as the accumulated common foundation that higher layers came to depend on.
+The `nostd` and system abstractions are especially useful to study together: they explain how the project preserves a consistent programming model across environments where newer language or library facilities cannot be assumed. The current structure is an accumulated common foundation, not evidence that every facility began as one unified subsystem.
 
 ## Conceptual
 
@@ -414,7 +412,7 @@ higher protocol
 
 Base is therefore usually **inside the flow**, not the endpoint of the flow.
 
-## Study & Verification
+## Study Path
 
 Base facilities are indirectly verified by the higher layers that depend on them, while reusable facilities also have their own tests where appropriate.
 
@@ -461,24 +459,6 @@ test vector
 ```
 
 This layered verification is important because a base component can be locally correct while a higher layer uses its contract incorrectly.
-
-## Status
-
-At Revision 1105 (historical snapshot):
-
-- `sdk/base` is the common dependency root for the higher SDK layers.
-- Its role is broader than a generic utility collection: it provides reusable representation, algorithm, runtime, portability, diagnostics, and verification mechanisms.
-- `nostd` is a collection of project-local utilities outside the C++ standard library. Its use can also help isolate environment-dependent functionality, which is useful for hotplace's portability goals.
-- Base representation facilities are reused by IO, parser, crypto, and network code.
-- Pattern/algorithm facilities support parser/lexical processing without becoming parser-specific.
-- Error/trace/runtime facilities provide common mechanisms while higher layers retain domain semantics.
-- `process` provides a base-level external-process execution facility used by higher-level workflows such as Authenticode CRL retrieval; it is execution support, not protocol semantics.
-- `t_value<T>` provides a deferred-value mechanism used by the ASN.1 parameterized-semantic prototype. Its promise/future behavior is deliberately not exception-sensitive and does not imply that parameterized ASN.1 instantiation is complete.
-- The C++11/C++14 distinction is best treated as an implementation/compatibility dimension rather than two unrelated architectural layers.
-
-At Revision 1132, `t_value<T>` is an immediate value holder with an optional name. Revision 1122 removed its future/promise behavior; it does not provide deferred evaluation, caching, or synchronization. The ASN.1 parameterized-semantic prototype uses the name to represent formal-parameter metadata, while actual argument collection and specialization belong to the publisher path.
-
-At this point, a file-by-file inventory of every base utility would add little to the architectural document. Individual facilities should be documented when a higher-level topic needs their specific contract.
 
 ## Related topics
 

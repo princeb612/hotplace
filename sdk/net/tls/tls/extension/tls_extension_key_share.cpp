@@ -21,6 +21,7 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
+#include <hotplace/sdk/net/tls/tls_secret_buffer_guard.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
 
 namespace hotplace {
@@ -441,7 +442,7 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
         bool group_only = false;
         auto advisor = crypto_advisor::get_instance();
         auto& protection = session->get_tls_protection();
-        protection.get_secrets().erase(tls_secret_t::shared_secret);
+        protection.get_secrets().erase_secure(tls_secret_t::shared_secret);
 
         {
             ret = read_keyshare_entry(stream, endpos_extension(), pos, group, pubkey, true, group_only);
@@ -488,6 +489,8 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
                 crypto_keyexchange keyexchange;
                 auto& tlskey = protection.get_key();
                 binary_t shared_secret;
+                hotplace::detail::tls_secret_buffer_guard shared_secret_buffers(0 != session->get_keyvalue().get(session_conf_lightweight_session));
+                shared_secret_buffers.watch(shared_secret);
                 if (tls_flag_pqc & hint->flags) {
                     // Keep the fixed key-share length check even when parsing a passive capture
                     // without the ClientHello private key needed for decapsulation.
@@ -722,6 +725,8 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
                 }
 
                 binary_t sharedsecret;
+                hotplace::detail::tls_secret_buffer_guard encapsulated_secret_buffers(0 != session->get_keyvalue().get(session_conf_lightweight_session));
+                encapsulated_secret_buffers.watch(sharedsecret);
                 ret = keyexchange.encaps((tls_group_t)group, share, keycapsule, sharedsecret);
                 if (errorcode_t::success != ret) {
                     __leave2_trace(ret);
@@ -753,7 +758,7 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
             server_state.set(session_key_share_group, static_cast<unsigned long long>(group));
             if (false == correct_group) {
                 if (iskindof_mlkem) {
-                    protection.get_secrets().erase(tls_secret_t::shared_secret);
+                    protection.get_secrets().erase_secure(tls_secret_t::shared_secret);
                 }
                 server_state.set(session_hrr, static_cast<unsigned long long>(group));
             } else {

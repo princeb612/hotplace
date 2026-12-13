@@ -39,6 +39,9 @@ void test_tls12_client_hello_signature_algorithms_vector() {
 
     // A complete SHA256/RSA pair is accepted and retained in the ClientHello offer.
     {
+        // Scenario under test: a TLS 1.2 ClientHello contains one complete SignatureAndHashAlgorithm pair.
+        // Action: parse the ClientHello and inspect the session's negotiated signature-scheme offer.
+        // Expected: accept the message, retain RSA/SHA-256 as offered, and consume the complete handshake message.
         _test_case.begin("TLS 1.2 ClientHello accepts one complete SignatureAndHashAlgorithm pair");
         tls_session session;
         session.get_tls_protection().set_tls_version(tls1_2);
@@ -119,7 +122,7 @@ static void test_configure_tls12_server_key_exchange_reader(tls_session& session
         protection.get_protection_context().add_signature_algorithm(offered_scheme);
     }
     protection.get_key().add(pkey, KID_TLS_SERVER_CERTIFICATE_PUBLIC, crypto_use_t::use_sig, true);
-    session.update_session_status(session_status_server_cert);
+    session.update_session_statuses(session_status_server_hello | session_status_server_cert);
 }
 
 class testable_tls_handshake_server_key_exchange : public tls_handshake_server_key_exchange {
@@ -145,8 +148,16 @@ void test_tls12_server_key_exchange_signature_algorithms() {
         return;
     }
 
+    // Every variant gets a fresh tls_session. The key material is shared only as
+    // immutable signing input; offer state, alerts, and handshake status never
+    // leak from one reader case into the next.
     const auto run_reader = [&](EVP_PKEY* signing_key, uint16 cipher_suite, bool offer, tls_sigscheme_t offered_scheme, tls_sigscheme_t wire_scheme,
                                 bool expected_success, bool apply_debug_override, const char* label) -> void {
+        // Scenario under test: `label` identifies one TLS 1.2 ServerKeyExchange
+        // signature, cipher-suite authentication type, and peer-offer/default combination.
+        // Action: create an isolated session, construct a valid signed message, and parse it.
+        // Expected: accept only a scheme permitted by the suite, peer offer/default, and local policy;
+        // otherwise reject without advancing the ServerKeyExchange state.
         _test_case.begin(label);
         tls_session session;
         test_configure_tls12_server_key_exchange_reader(session, signing_key, cipher_suite, offer, offered_scheme);
@@ -186,6 +197,8 @@ void test_tls12_server_key_exchange_signature_algorithms() {
         }
     };
 
+    // RSA cases: exact offered pair, valid-but-unoffered pairs, deprecated SHA-1,
+    // and the extension-absent TLS 1.2 default are deliberately adjacent.
     run_reader(pkey.get(), 0xc02f, true, tls_sigscheme_t::rsa_pkcs1_sha256, tls_sigscheme_t::rsa_pkcs1_sha256, true, false,
                "TLS 1.2 ServerKeyExchange accepts an offered RSA/SHA-256 pair");
     run_reader(pkey.get(), 0xc02f, true, tls_sigscheme_t::rsa_pkcs1_sha256, tls_sigscheme_t::rsa_pkcs1_sha384, false, false,
@@ -203,6 +216,8 @@ void test_tls12_server_key_exchange_signature_algorithms() {
     run_reader(pkey.get(), 0xc02f, false, tls_sigscheme_t::unknown, tls_sigscheme_t::rsa_pkcs1_sha256, false, false,
                "TLS 1.2 ServerKeyExchange rejects a non-default pair when the extension is omitted");
 
+    // ECDSA cases additionally prove that the selected cipher-suite
+    // authentication type and the peer certificate key type must agree.
     EVP_PKEY_CTX_ptr ec_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
     EVP_PKEY_ptr ec_pkey;
     EVP_PKEY* generated_ec_key = nullptr;
@@ -225,6 +240,8 @@ void test_tls12_server_key_exchange_signature_algorithms() {
     run_reader(ec_pkey.get(), 0xc02b, false, tls_sigscheme_t::unknown, tls_sigscheme_t::ecdsa_secp256r1_sha256, false, false,
                "TLS 1.2 ServerKeyExchange rejects a non-default ECDSA pair when the extension is omitted");
 
+    // TLS 1.2 ECDSA/SHA-256 is not restricted to a P-256 certificate key;
+    // the P-384 key here contrasts with TLS 1.3's curve-specific scheme rule.
     EVP_PKEY_CTX_ptr ec384_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
     EVP_PKEY_ptr ec384_pkey;
     EVP_PKEY* generated_ec384_key = nullptr;
@@ -234,10 +251,21 @@ void test_tls12_server_key_exchange_signature_algorithms() {
     ec384_pkey.reset(generated_ec384_key);
     _test_case.assert(ec384_key_generated, __FUNCTION__, "generate a P-384 ECDSA test key");
     if (ec384_key_generated) {
-        run_reader(ec384_pkey.get(), 0xc02b, true, tls_sigscheme_t::ecdsa_secp256r1_sha256, tls_sigscheme_t::ecdsa_secp256r1_sha256, false, false,
-                   "TLS 1.2 ServerKeyExchange rejects ECDSA/P-256/SHA-256 when the peer Certificate key is P-384");
+        run_reader(ec384_pkey.get(), 0xc02b, true, tls_sigscheme_t::ecdsa_secp256r1_sha256, tls_sigscheme_t::ecdsa_secp256r1_sha256, true, false,
+                   "TLS 1.2 ServerKeyExchange accepts ECDSA/SHA-256 with a P-384 peer Certificate key");
     }
 
+    if (ec384_key_generated) {
+        hint_advisor_t ec384_hint;
+        crypto_advisor::get_instance()->hintof_pkey(ec384_pkey.get(), ec384_hint);
+        protection_context tls13_context;
+        _test_case.assert(false == tls13_context.is_signature_algorithm_compatible(tls_sigscheme_t::ecdsa_secp256r1_sha256, ec384_hint.kty, ec384_hint.nid, true),
+                          __FUNCTION__, "TLS 1.3 keeps the curve-specific ECDSA/P-256 scheme restriction for a P-384 key");
+    }
+
+    // Scenario under test: a compatible signing key exists only in the process-wide certificate store, not the session.
+    // Action: parse a valid RSA/SHA-256 ServerKeyExchange without first receiving a peer Certificate.
+    // Expected: reject the signature because the session has no authenticated peer certificate key; do not advance handshake state.
     _test_case.begin("TLS 1.2 ServerKeyExchange does not use a global key without a peer Certificate");
     auto& global_keys = tls_advisor::get_instance()->get_certs();
 
@@ -273,6 +301,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
         }
     }
 
+    // Scenario under test: TLS 1.2 omits signature_algorithms for an RSA-authenticated cipher suite.
+    // Action: ask the ServerKeyExchange writer to use the legacy RSA/SHA-1 default.
+    // Expected: fail with handshake_failure and emit no ServerKeyExchange body.
     _test_case.begin("TLS 1.2 ServerKeyExchange writer refuses the RSA/SHA-1 default without the extension");
     tls_session writer;
     auto& writer_protection = writer.get_tls_protection();
@@ -287,6 +318,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
     _test_case.assert(errorcode_t::handshake_failure == writer_ret, __FUNCTION__, "do not emit the deprecated RSA/SHA-1 default");
     _test_case.assert(writer_body.empty(), __FUNCTION__, "do not serialize a ServerKeyExchange body with RSA/SHA-1");
 
+    // Scenario under test: the peer explicitly offers RSA-PSS/RSAE/SHA-256 for an RSA-authenticated suite.
+    // Action: configure an RSA signing key and serialize ServerKeyExchange.
+    // Expected: succeed and encode the offered 0x0804 signature scheme.
     _test_case.begin("TLS 1.2 ServerKeyExchange writer selects an offered RSA-PSS/RSAE/SHA-256 pair");
     tls_session pss_writer;
     auto& pss_writer_protection = pss_writer.get_tls_protection();
@@ -306,6 +340,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
         _test_case.assert(false, __FUNCTION__, "serialize the offered RSA-PSS/RSAE/SHA-256 scheme");
     }
 
+    // Scenario under test: TLS 1.2 omits signature_algorithms for an ECDSA-authenticated cipher suite.
+    // Action: ask the ServerKeyExchange writer to use the legacy ECDSA/SHA-1 default.
+    // Expected: fail with handshake_failure and emit no ServerKeyExchange body.
     _test_case.begin("TLS 1.2 ServerKeyExchange writer refuses the ECDSA/SHA-1 default without the extension");
     tls_session ec_writer;
     auto& ec_writer_protection = ec_writer.get_tls_protection();
@@ -320,6 +357,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
     _test_case.assert(errorcode_t::handshake_failure == ec_writer_ret, __FUNCTION__, "do not emit the deprecated ECDSA/SHA-1 default");
     _test_case.assert(ec_writer_body.empty(), __FUNCTION__, "do not serialize a ServerKeyExchange body with ECDSA/SHA-1");
 
+    // Scenario under test: a TLS 1.2 RSA-authenticated suite uses an RSASSA-PSS-restricted certificate key.
+    // Action: generate an RSA-PSS key and verify a ServerKeyExchange signed with the offered PSS/PSS scheme.
+    // Expected: treat the restricted key as a valid RSA authentication identity and verify its signature.
     _test_case.begin("TLS 1.2 RSA-PSS/PSS certificate key is selectable for RSA authentication");
     EVP_PKEY_CTX_ptr pss_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA_PSS, nullptr));
     EVP_PKEY_ptr pss_pkey;
@@ -335,6 +375,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
     run_reader(pss_pkey.get(), 0xc02f, true, tls_sigscheme_t::rsa_pss_pss_sha256, tls_sigscheme_t::rsa_pss_pss_sha256, true, false,
                "TLS 1.2 ServerKeyExchange accepts offered RSA-PSS/PSS/SHA-256 with an RSASSA-PSS key");
 
+    // Scenario under test: the peer offers RSA-PSS/PSS/SHA-256 and the server owns an RSASSA-PSS private key.
+    // Action: serialize the TLS 1.2 ServerKeyExchange with that key and offer.
+    // Expected: succeed and encode the offered 0x0809 scheme.
     _test_case.begin("TLS 1.2 ServerKeyExchange writer selects offered RSA-PSS/PSS/SHA-256");
     tls_session pss_pss_writer;
     auto& pss_pss_protection = pss_pss_writer.get_tls_protection();
@@ -354,6 +397,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
         _test_case.assert(false, __FUNCTION__, "serialize RSA-PSS/PSS/SHA-256");
     }
 
+    // Scenario under test: an RSA-authenticated TLS 1.2 suite has an RSASSA-PSS certificate object.
+    // Action: register the PSS key/certificate in the session and resolve the server certificate identity.
+    // Expected: return the RSASSA-PSS public key and its associated certificate.
     _test_case.begin("TLS 1.2 RSA authentication certificate lookup includes an RSASSA-PSS key");
     tls_session pss_certificate_session;
     pss_certificate_session.get_tls_protection().set_tls_version(tls1_2);
@@ -377,6 +423,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
     _test_case.assert(pss_pkey.get() == pss_selected_key, __FUNCTION__, "select the RSASSA-PSS public key for an RSA-authenticated suite");
     _test_case.assert(nullptr != pss_selected_cert, __FUNCTION__, "select the RSASSA-PSS certificate for an RSA-authenticated suite");
 
+    // Scenario under test: conventional RSA and RSASSA-PSS public keys share the server certificate identifier.
+    // Action: parse a PSS/PSS-signed ServerKeyExchange using the registered candidate keys.
+    // Expected: identify the key type from the received signature scheme and verify with the RSASSA-PSS key.
     _test_case.begin("TLS 1.2 ServerKeyExchange selects RSA-PSS/PSS when RSA and RSA-PSS keys coexist");
     tls_session coexist_reader;
     test_configure_tls12_server_key_exchange_reader(coexist_reader, pkey.get(), 0xc02f, true, tls_sigscheme_t::rsa_pss_pss_sha256);
@@ -396,6 +445,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
         }
     }
 
+    // Scenario under test: the server key store contains ECDSA, conventional RSA, and RSA-PSS candidates under one identifier.
+    // Action: offer ECDSA/SHA-256 and RSA-PSS/PSS/SHA-256, then serialize ServerKeyExchange.
+    // Expected: select the offered RSA-PSS/PSS identity and encode 0x0809 rather than an earlier incompatible key.
     _test_case.begin("TLS 1.2 ServerKeyExchange writer selects RSA-PSS/PSS when RSA and RSA-PSS keys coexist");
     tls_session coexist_writer;
     auto& coexist_protection = coexist_writer.get_tls_protection();
@@ -424,6 +476,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
         }
     }
 
+    // Scenario under test: RSA and RSA-PSS private keys/certificates coexist while the peer offers RSA-PSS/PSS.
+    // Action: serialize the server Certificate after signature-identity selection.
+    // Expected: emit the RSASSA-PSS certificate matching the selected PSS/PSS ServerKeyExchange identity.
     _test_case.begin("TLS 1.2 Certificate writer keeps the certificate key type aligned with the offered PSS/PSS scheme");
     auto make_test_certificate = [](EVP_PKEY* key, long serial) -> X509_ptr {
         X509_ptr cert(X509_new());
@@ -522,6 +577,9 @@ void test_tls12_server_key_exchange_signature_algorithms() {
                 _test_case.assert(false, __FUNCTION__, "serialize the RSA-PSS certificate matching the selected PSS/PSS ServerKeyExchange key");
             }
         }
+        // Scenario under test: the first offered compatible RSA-PSS key has no certificate, but a later RSA key does.
+        // Action: select the first PSS/PSS identity and attempt to serialize its Certificate.
+        // Expected: fail with missing_certificate and no_certificate alert; do not silently substitute the later RSA certificate.
         _test_case.begin("TLS 1.2 Certificate writer does not fall through when the first compatible key has no certificate");
         tls_session missing_certificate_session;
         auto& missing_certificate_protection = missing_certificate_session.get_tls_protection();
@@ -605,7 +663,10 @@ void test_tls12_client_hello_without_signature_algorithms_clears_prior_offer() {
 }
 
 void testcase_gpt_signature_algorithms_tls12() {
-    // Exercise the TLS 1.2 offer vector, ServerKeyExchange enforcement, and offer-reset lifecycle.
+    // Scenario under test: TLS 1.2 signature-scheme negotiation across a ClientHello and ServerKeyExchange.
+    // Action: validate the wire vector, enforce the offered/default pair against peer keys, then parse a new ClientHello.
+    // Expected: malformed vectors and disallowed signatures fail; an omitted extension clears stale offer state.
+    // Study order: wire shape -> signature-policy enforcement -> offer lifecycle/reset.
     test_tls12_client_hello_signature_algorithms_vector();
     test_tls12_server_key_exchange_signature_algorithms();
     test_tls12_client_hello_without_signature_algorithms_clears_prior_offer();

@@ -730,3 +730,90 @@ void test_tls13_certificate_request_rejects_after_server_certificate() {
         _test_case.assert(message.empty(), __FUNCTION__, "emit no bytes for the out-of-order CertificateRequest");
     }
 }
+
+void test_tls13_certificate_request_rejects_before_server_hello() {
+    // Scenario: a TLS 1.3 client has sent ClientHello but has not received ServerHello.
+    // Action: parse and attempt to serialize an otherwise valid main-handshake CertificateRequest.
+    // Expected: reject the peer message with one fatal unexpected_message and emit no local bytes.
+    _test_case.begin("TLS 1.3 CertificateRequest is rejected before ServerHello");
+
+    binary_t request_message;
+    return_t ret = make_test_tls13_main_handshake_certificate_request(request_message);
+    _test_case.test(ret, __FUNCTION__, "construct a valid TLS 1.3 main-handshake CertificateRequest");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session reader;
+    reader.set_type(session_type_t::tls);
+    reader.get_tls_protection().set_tls_version(tls1_3);
+    reader.get_tls_protection().set_cipher_suite(0x1301);
+    reader.update_session_status(session_status_client_hello);
+
+    size_t pos = 0;
+    auto parsed = tls_handshake::read(&reader, from_server, request_message.data(), request_message.size(), pos);
+    _test_case.assert(nullptr == parsed, __FUNCTION__, "reject CertificateRequest before ServerHello");
+    if (nullptr != parsed) {
+        parsed->release();
+    }
+
+    std::set<tls_alertdesc_t> fatal_alerts;
+    size_t fatal_count = test_collect_fatal_alerts(reader, from_server, fatal_alerts);
+    _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert for pre-ServerHello CertificateRequest");
+    _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unexpected_message}, __FUNCTION__,
+                      "use unexpected_message for pre-ServerHello CertificateRequest");
+    _test_case.assert(session_status_client_hello == reader.get_session_status(), __FUNCTION__, "retain the handshake state until the protected fatal alert is flushed");
+
+    tls_session writer;
+    writer.set_type(session_type_t::tls);
+    writer.get_tls_protection().set_tls_version(tls1_3);
+    writer.get_tls_protection().set_cipher_suite(0x1301);
+    writer.update_session_status(session_status_client_hello);
+
+    binary_t message;
+    ret = write_test_tls13_certificate_request(writer, message);
+    _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "refuse to serialize CertificateRequest before ServerHello");
+    _test_case.assert(message.empty(), __FUNCTION__, "emit no CertificateRequest bytes before ServerHello");
+}
+
+void test_tls12_certificate_request_rejects_before_server_hello() {
+    // Scenario: a TLS 1.2 client has sent ClientHello but has not received ServerHello.
+    // Action: parse an otherwise valid server CertificateRequest at that point.
+    // Expected: reject the out-of-order handshake message with one fatal unexpected_message.
+    _test_case.begin("TLS 1.2 CertificateRequest is rejected before ServerHello");
+
+    const binary_t tls12_request{0x0d, 0x00, 0x00, 0x08, 0x01, 0x01, 0x00, 0x02, 0x04, 0x01, 0x00, 0x00};
+    tls_session reader;
+    reader.set_type(session_type_t::tls);
+    reader.get_tls_protection().set_tls_version(tls1_2);
+    reader.update_session_status(session_status_client_hello);
+
+    size_t pos = 0;
+    auto parsed = tls_handshake::read(&reader, from_server, tls12_request.data(), tls12_request.size(), pos);
+    _test_case.assert(nullptr == parsed, __FUNCTION__, "reject CertificateRequest before ServerHello");
+    if (nullptr != parsed) {
+        parsed->release();
+    }
+
+    std::set<tls_alertdesc_t> fatal_alerts;
+    size_t fatal_count = test_collect_fatal_alerts(reader, from_server, fatal_alerts);
+    _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert for pre-ServerHello CertificateRequest");
+    _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unexpected_message}, __FUNCTION__,
+                      "use unexpected_message for pre-ServerHello CertificateRequest");
+    _test_case.assert(0 == reader.get_session_status(), __FUNCTION__, "terminate the invalid unfinished handshake");
+
+    tls_session writer;
+    writer.set_type(session_type_t::tls);
+    writer.get_tls_protection().set_tls_version(tls1_2);
+    writer.get_tls_protection().set_cipher_suite(0x002f);  // TLS_RSA_WITH_AES_128_CBC_SHA selects the TLS 1.2 transcript hash.
+    writer.update_session_status(session_status_client_hello);
+    tls_handshake_certificate_request request(&writer);
+    auto algorithms = new tls_extension_signature_algorithms(&request);
+    algorithms->add(tls_sigscheme_t::rsa_pkcs1_sha256);
+    request.get_extensions().add(algorithms);
+
+    binary_t message;
+    return_t ret = request.write(from_server, message);
+    _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "refuse to serialize CertificateRequest before ServerHello");
+    _test_case.assert(message.empty(), __FUNCTION__, "emit no CertificateRequest bytes before ServerHello");
+}

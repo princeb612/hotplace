@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -41,6 +41,8 @@ network_stream
 - `protocol_state_t` distinguishes states including `complete`, `more_data` via return status, `forged`, `crash`, and `large`.
 
 The group is a registry/selector, not the parser itself. The selected protocol interprets the buffer and establishes message boundaries. The generic `use_alpn()` implementation returns false; protocol-specific implementations may override ALPN behavior.
+
+Registration retains a reference to the protocol object. There is a current removal caveat: `network_protocol_group::remove()` locates an entry by `protocol_id()` and releases the stored object reference, but it does not erase the map entry. A later lookup/selection can therefore encounter an entry whose registered reference has already been released. Do not rely on `remove()` as a safe unregister operation in this source state; `clear()` is the operation that releases entries and clears the registry. This is a source-review finding, not the intended registry contract.
 
 ## 3. Behavior Model
 

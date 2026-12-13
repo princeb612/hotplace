@@ -2,7 +2,8 @@
 /**
  * @file   network_protocol.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Protocol-identification and incremental stream-reading interfaces used
+ *         by network_server to dispatch incoming connections to protocol handlers.
  *
  * Revision History
  * Date         Name                Description
@@ -19,6 +20,7 @@ namespace hotplace {
 class basic_stream;
 namespace net {
 
+/** Progress states returned by a network_protocol stream parser. */
 enum protocol_state_t {
     invalid = 0, /* unknown state */
     ident,       /* iskindof returns IDENT */
@@ -30,13 +32,21 @@ enum protocol_state_t {
     large,       /* constraints */
 };
 
+/** Constraint identifiers configured on a network_protocol implementation. */
 enum protocol_constraints_t {
     protocol_packet_size = 0,
     protocol_constraints_the_end,
 };
 
 /**
- * @brief   protocol interpreter
+ * @brief Base interface for an incremental network-protocol interpreter.
+ * @details is_kind_of() identifies a protocol from the bytes currently available;
+ *          read_stream() consumes buffered input and reports whether a header, message,
+ *          or complete request is ready. Concrete interpreters supply protocol_id().
+ * @example
+ *          if (protocol->use_alpn()) {
+ *              ret = protocol->is_kind_of(buffer, available);
+ *          }
  */
 class HOTPLACE_NET_API network_protocol {
    public:
@@ -44,29 +54,29 @@ class HOTPLACE_NET_API network_protocol {
     virtual ~network_protocol();
 
     /**
-     * @brief check protocol
-     * @param   void*           stream          [IN]
-     * @param   size_t          stream_size     [IN]
+     * @brief Identify whether the supplied bytes belong to this protocol.
+     * @param[in] stream - (void*)
+     * @param[in] stream_size - (size_t)
      * @return  errorcode_t::success
      *          errorcode_t::not_supported (if error, do not return errorcode_t::success)
      */
     virtual return_t is_kind_of(void* stream, size_t stream_size) const;
     /**
-     * @brief read stream
-     * @param   IBufferStream*      stream          [IN]
-     * @param   size_t*             request_size    [IN]
-     * @param   protocol_state_t*   state           [OUT]
-     * @param   int*                priority        [OUTOPT]
+     * @brief Consume buffered bytes and report parser progress and the next required size.
+     * @param[in] stream - (IBufferStream*)
+     * @param[in] request_size - (size_t*)
+     * @param[out] state - (protocol_state_t*)
+     * @param[out] priority - (int* optional)
      */
     virtual return_t read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority = nullptr);
     /**
-     * @brief   constraints
+     * @brief   Set or retrieve a protocol-specific input constraint.
      */
     virtual return_t set_constraints(protocol_constraints_t id, size_t value);
     virtual size_t get_constraints(protocol_constraints_t id) const;
 
     /**
-     * @brief   id
+     * @brief   Return the stable protocol identifier used for registration and lookup.
      */
     virtual const char* protocol_id() const = 0;
     /**
@@ -93,21 +103,22 @@ class HOTPLACE_NET_API network_protocol_group {
 
     /**
      * @brief   add protocol
-     * @param   network_protocol*    protocol        [IN] add protocol and increase reference counter
+     * @param[in] protocol - (network_protocol*) add protocol and increase reference counter
      * @return  error code (see error.hpp)
      */
     virtual return_t add(network_protocol* protocol);
     /**
      * @brief   operator <<
-     * @param   network_protocol*    protocol        [IN]
+     * @param[in] protocol - (network_protocol*)
      * @remarks
      *          add method replacement wo checking return code
      */
     virtual network_protocol_group& operator<<(network_protocol* protocol);
     /**
      * @brief   find
-     * @param   const std::string&   protocol_id     [IN]
-     * @param   network_protocol**   ptr_protocol    [OUT] referenced, call release
+     * @param[in] protocol_id - (const std::string&)
+     * @param[out] ptr_protocol - (network_protocol**) referenced, call release
+     * @param[out] ptr_protocol - (network_protocol**) Receives the matching protocol, or null when not found.
      * @return  error code (see error.hpp)
      */
     virtual return_t find(const std::string& protocol_id, network_protocol** ptr_protocol);
@@ -118,13 +129,13 @@ class HOTPLACE_NET_API network_protocol_group {
      *          if (nullptr != protocol)
      *          {
      *              //...
-     *              prtotocol->release (); // decrease reference counter
+     *              protocol->release(); // decrease reference counter
      *          }
      */
     virtual network_protocol* operator[](const std::string& protocol_id);
     /**
      * @brief   remove protocol
-     * @param   network_protocol*   protocol        [IN] remove protocol and decrease reference counter
+     * @param[in] protocol - (network_protocol*) remove protocol and decrease reference counter
      * @return  error code (see error.hpp)
      */
     virtual return_t remove(network_protocol* protocol);
@@ -139,10 +150,10 @@ class HOTPLACE_NET_API network_protocol_group {
     virtual bool empty();
 
     /**
-     * @brief   find appropriate protocol
-     * @param   void*               stream          [IN]
-     * @param   size_t              stream_size     [IN]
-     * @param   network_protocol**  ptr_protocol    [OUT] referenced, use release to free (important)
+     * @brief   Find the first registered protocol that recognizes the supplied bytes.
+     * @param[in] stream - (void*)
+     * @param[in] stream_size - (size_t)
+     * @param[out] ptr_protocol - (network_protocol**) referenced, use release to free (important)
      * @return  error code (see error.hpp)
      * @remarks
      *          if input stream is too short, return errorcode_t::more_data

@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_renegotiation_info.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS secure-renegotiation binding extension codec for the Finished
+ *         verify_data values defined by RFC 5746.
  *
  * Revision History
  * Date         Name                Description
@@ -23,7 +24,8 @@ namespace net {
  * Encodes or verifies the concatenated Finished verify_data values appropriate
  * to the client or server side of renegotiation. Outside renegotiation, the
  * initial-handshake form must be empty; inconsistent bindings raise a fatal
- * illegal_parameter alert.
+ * illegal_parameter alert. The extension is relevant to TLS 1.2 renegotiation and
+ * the initial secure-renegotiation indication; it is not a TLS 1.3 negotiation feature.
  */
 class HOTPLACE_NET_API tls_extension_renegotiation_info : public tls_extension {
    public:

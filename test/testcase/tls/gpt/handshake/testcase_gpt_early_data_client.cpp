@@ -7,6 +7,13 @@
 
 #include "testcase_gpt_common.hpp"
 
+static void test_prepare_ee_after_final_server_hello(tls_session& session) {
+    session.update_session_status(session_status_client_hello);
+    session.update_session_status(session_status_server_hello);
+    session.get_session_info(from_client).set_status(tls_handshake_type_t::server_hello);
+    session.get_session_info(from_server).set_status(tls_handshake_type_t::server_hello);
+}
+
 void test_tls13_client_requires_psk_for_early_data_offer() {
     // Scenario under test: TLS 1.3 client requires pre_shared_key before offering early_data.
     // Action: serialize ClientHello with early_data but no pre_shared_key.
@@ -126,6 +133,7 @@ void test_tls13_client_validates_early_data_acceptance_parameters() {
         ticket.alpn = ticket_alpn;
         ticket.max_early_data_size = static_cast<uint32>(early_data_limit);
         session.set_early_data_ticket(ticket);
+        test_prepare_ee_after_final_server_hello(session);
 
         binary_stream extensions_builder;
         if ((false == negotiated_alpn.empty())) {
@@ -176,9 +184,7 @@ void test_tls13_client_validates_early_data_acceptance_parameters() {
     rejected_protection.set_cipher_suite(0x1301);
     rejected_protection.set_flow(tls_flow_t::zero_rtt);
     rejected_protection.reset_transcript_hash(&rejected_session);
-    rejected_session.update_session_status(session_status_server_hello);
-    rejected_session.get_session_info(from_server).set_status(tls_handshake_type_t::server_hello);
-    rejected_session.get_session_info(from_client).set_status(tls_handshake_type_t::client_hello);
+    test_prepare_ee_after_final_server_hello(rejected_session);
     rejected_session.get_session_info(from_client).begin_protection();
     rejected_session.set_recordno(from_client, 7);
     auto& rejected_client_usage = rejected_session.get_session_info(from_client).get_keyvalue();
@@ -223,6 +229,7 @@ void test_tls13_client_validates_early_data_acceptance_parameters() {
     // so an invalid EncryptedExtensions fatal alert must use handshake keys.
     failed_acceptance_protection.get_secrets().assign(tls_secret_t::c_hs_traffic, binary_t(32, 0x33));
     failed_acceptance_protection.reset_transcript_hash(&failed_acceptance_session);
+    test_prepare_ee_after_final_server_hello(failed_acceptance_session);
     failed_acceptance_session.get_session_info(from_client).begin_protection();
     failed_acceptance_session.set_recordno(from_client, 7);
     failed_acceptance_session.get_keyvalue().set(session_server_psk_selected_identity, 1);
@@ -266,6 +273,7 @@ void test_tls13_client_validates_early_data_acceptance_parameters() {
     unsolicited_protection.set_cipher_suite(0x1301);
     unsolicited_protection.set_flow(tls_flow_t::one_rtt);
     unsolicited_protection.reset_transcript_hash(&unsolicited_acceptance_session);
+    test_prepare_ee_after_final_server_hello(unsolicited_acceptance_session);
     unsolicited_acceptance_session.get_session_info(from_client).begin_protection();
     unsolicited_acceptance_session.set_recordno(from_client, 3);
     unsolicited_acceptance_session.get_keyvalue().set(session_server_psk_selected_identity, 0xffff);

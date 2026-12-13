@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1146
-- Source base : Revision 1146
+- Source revision: 1149
+- Source base : Revision 1149
 - Review question: how does the wire representation change as the study moves from TLS records to DTLS datagrams and then to QUIC packets?
 
 ## 1. Perspective
@@ -714,11 +714,68 @@ The focused source-level regression groups are organized under
 registered regression scenarios; this review does not treat source presence
 as proof that each test was executed.
 
-The project handoff records a user-reported public Release CTest run at
-Revision 1146 passing all 12 targets, including `test-tls`. This documentation
-audit did not rerun that test suite. Revision 1146 itself fixes a callback
-session lifetime in the external-PSK loopback regression and does not introduce
-another protocol feature.
+The earlier public Release CTest result at Revision 1146 is historical
+evidence for that exact public source baseline. It does not establish test
+status for Revision 1149 or a later source state. This review is a
+source/documentation audit and did not rerun the test suite. Revision 1146
+itself fixes a callback-session lifetime in an external-PSK loopback regression
+and does not introduce another protocol feature.
+
+Revision 1149 adds RFC 9258 imported-PSK processing to the in-tree TLS session
+and handshake path. This is an additional credential-provenance path, not a
+replacement for the earlier PQC/hybrid negotiation, KeyUpdate,
+post-handshake-authentication, or TLS 1.2 renegotiation work.
+
+The three TLS 1.3 PSK classes remain distinct:
+
+| Credential class | Binder label | Provenance |
+|---|---|---|
+| Resumption ticket | `res binder` | Server-issued ticket and its original suite/hash/lifetime metadata |
+| Ordinary external PSK | `ext binder` | Application-configured external identity and hash/scope |
+| RFC 9258 imported PSK | `imp binder` | ImportedIdentity, application context, target protocol/KDF, and target hash |
+
+The imported-PSK runtime path is currently limited to TLS 1.3 and DTLS 1.3.
+This source review does not establish imported-PSK runtime support for TLS/DTLS
+1.2, 0-RTT, or QUIC. QUIC's use of TLS 1.3 handshake semantics does not by
+itself enable this credential path in the QUIC integration.
+
+The cache-selection order also matters independently of credential class:
+
+```text
+ClientHello identities (wire order)
+              |
+              v
+       match cached ticket
+              |
+              v
+ server timestamp + bounded lifetime
+        /                 \\
+   expired                 live
+      |                     |
+ retire / clear       suite + hash + binder
+      |                 length + HRR checks
+      |                     |
+      |                verify binder
+      |                     |
+      +------ continue -----+
+                            |
+                            v
+             selected_identity = ClientHello index
+```
+
+Ticket expiration is evaluated before suite/hash and binder-length
+compatibility filtering. Thus an expired SHA-384 ticket can be retired even
+when the current offer carries a SHA-256 binder that cannot match it, and a
+later valid ticket can still be selected. The resulting `selected_identity`
+is always the position in the ClientHello identity vector, not an index into
+the server's ticket, ordinary external-PSK, or imported-PSK store. HRR further
+constrains ClientHello2 candidates to the already-selected cipher-suite hash.
+
+Credential storage and handshake-temporary state have separate cleanup
+boundaries: stored PSK bytes are cleared on replacement, removal, and store
+destruction; transient offer copies and provisional Early Secret/binder values
+are cleared on failure, rollback, and ordinary-to-imported identity-collision
+fallback before the alternate credential is tried.
 
 Throughout this process, test vectors, packet captures, debug logs, and OpenSSL comparisons have served as important validation methods.
 

@@ -2,7 +2,8 @@
 /**
  * @file   http_resource.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Lookup tables and names for HTTP status codes, methods, HTTP/2 frames,
+ *         HPACK entries, HTTP/3 frames, QPACK entries, settings, and errors.
  *
  * Revision History
  * Date         Name                Description
@@ -27,6 +28,15 @@ struct http_static_table_entry {
     const char* value;
 };
 
+/**
+ * @brief Shared HTTP protocol resource tables.
+ * @details Provides read-only names and static-table entries used by HTTP/1.x,
+ *          HTTP/2, and HTTP/3 parsers, serializers, and diagnostics.
+ * @example
+ *          auto resource = http_resource::get_instance();
+ *          std::string method = resource->get_method(http_method_t::HTTP_GET);
+ *          std::string status = resource->load(200);
+ */
 class HOTPLACE_NET_API http_resource {
    public:
     /**
@@ -35,20 +45,20 @@ class HOTPLACE_NET_API http_resource {
     static http_resource* get_instance();
 
     /**
-     * @brief   status code message
+     * @brief   Return the reason phrase associated with an HTTP status code.
      * @remarks RFC 2616 HTTP/1.1 6.1.1 Status Code and Reason Phrase
      */
     std::string load(int status);
     /**
-     * @brief   method
+     * @brief   Return the textual name of an HTTP method.
      */
     std::string get_method(http_method_t method) const;
     /**
-     * @brief   frame name
+     * @brief   Return the HTTP/2 frame name for a frame type.
      */
     std::string get_h2_frame_name(uint8 type) const;
     /**
-     * @brief   frame flag
+     * @brief   Return the textual names of HTTP/2 frame flags.
      */
     std::string get_h2_frame_flag(uint8 flag) const;
     void for_each_h2_frame_flag_names(uint8 type, uint8 flags, std::function<void(uint8, const std::string&)> func) const;

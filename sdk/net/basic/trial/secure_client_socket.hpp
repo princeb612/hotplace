@@ -2,8 +2,8 @@
 /**
  * @file   secure_client_socket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
- *      insecure simple implementation to understand TLS
+ * @desc   Shared client-side base for Trial secure transports, owning the TLS session
+ *         and connecting transport events to secure record processing.
  *
  * Revision History
  * Date         Name                Description
@@ -43,9 +43,12 @@ class HOTPLACE_NET_API secure_client_socket : public client_socket_prosumer {
    public:
     virtual ~secure_client_socket();
 
+    /** @brief Access the TLS/DTLS session owned by this secure client socket. */
     tls_session* get_session();
+    /** @brief Return the configured TLS/DTLS protocol version. */
     tls_version_t get_version();
     virtual bool support_tls() const;
+    /** @brief Access the secure-prosumer that queues decrypted application data. */
     secure_prosumer* get_secure_prosumer();
 
    protected:

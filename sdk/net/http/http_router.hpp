@@ -2,7 +2,8 @@
 /**
  * @file   http_router.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   URI-to-handler dispatcher for HTTP requests, including status handlers,
+ *         authentication providers, static documents, and HTTP/2 server push.
  *
  * Revision History
  * Date         Name                Description
@@ -26,6 +27,17 @@ namespace net {
 typedef void (*http_request_handler_t)(network_session*, http_request*, http_response*, http_router*);
 typedef std::function<void(network_session*, http_request*, http_response*, http_router*)> http_request_function_t;
 
+/**
+ * @brief HTTP request router.
+ * @details Register URI handlers with add(uri, handler), then pass parsed requests
+ *          to route(). A status-code handler can be registered as a fallback for
+ *          responses such as 404 Not Found.
+ * @example
+ *          http_router router;
+ *          router.add("/health", [](network_session*, http_request*, http_response* response, http_router*) {
+ *              response->compose(200, "text/plain", "ok");
+ *          });
+ */
 class HOTPLACE_NET_API http_router {
     friend class http_server;  // set_owner
    public:
@@ -33,27 +45,27 @@ class HOTPLACE_NET_API http_router {
     ~http_router();
 
     /**
-     * @brief   register a handler
+     * @brief   Register a handler for a URI, optionally guarded by an authentication provider.
      */
     http_router& add(const char* uri, http_request_handler_t handler, http_authentication_provider* auth_provider = nullptr, bool upref = false);
     http_router& add(const char* uri, http_request_function_t handler, http_authentication_provider* auth_provider = nullptr, bool upref = false);
     http_router& add(const std::string& uri, http_request_handler_t handler, http_authentication_provider* auth_provider = nullptr, bool upref = false);
     http_router& add(const std::string& uri, http_request_function_t handler, http_authentication_provider* auth_provider = nullptr, bool upref = false);
     /**
-     * @brief   register a handler
-     * @sample
-     *          router.add(404, [&](http_request* request, http_response* response) -> void {
-     *                  response->compose(404, "text/html", "<html><body>404 Not Found</body></html>";
-     *              });
+     * @brief   Register a handler for a response status code.
+     * @example
+     *          router.add(404, [](network_session*, http_request*, http_response* response, http_router*) -> void {
+     *              response->compose(404, "text/html", "<html><body>404 Not Found</body></html>");
+     *          });
      */
     http_router& add(int status_code, http_request_handler_t handler);
     http_router& add(int status_code, http_request_function_t handler);
 
     /**
-     * @brief   route
-     * @param   network_session* session [in]
-     * @param   http_request* request [in]
-     * @param   http_response* response [in]
+     * @brief   Resolve and invoke the handler for a parsed request.
+     * @param[in] session - (network_session*)
+     * @param[in] request - (http_request*)
+     * @param[in] response - (http_response*)
      */
     return_t route(network_session* session, http_request* request, http_response* response);
     /**
@@ -65,8 +77,10 @@ class HOTPLACE_NET_API http_router {
      */
     http_authentication_resolver& get_authenticate_resolver();
 
+    /** @brief Access the static-document service associated with this router. */
     html_documents& get_html_documents();
 
+    /** @brief Access the OAuth 2.0 provider used by registered authentication flows. */
     oauth2_provider& get_oauth2_provider();
 
     http2_serverpush& get_http2_serverpush();
@@ -76,10 +90,10 @@ class HOTPLACE_NET_API http_router {
    protected:
     /**
      * @brief   http_authentication_provider
-     * @param   http_request* request [in]
-     * @param   http_response* response [in]
-     * @param   http_authentication_provider** provider [out]
-     * @return  result
+     * @param[in] request - (http_request*)
+     * @param[in] response - (http_response*)
+     * @param[out] provider - (http_authentication_provider**)
+     * @return True when a provider is registered for the request URI and stored in provider; false otherwise.
      */
     bool get_auth_provider(http_request* request, http_response* response, http_authentication_provider** provider) const;
 

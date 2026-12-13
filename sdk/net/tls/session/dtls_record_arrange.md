@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -95,6 +95,42 @@ The later record (sequence 2) remains buffered until the expected sequence 1 is 
 6. A ChangeCipherSpec transition updates the expected epoch and resets its sequence position; ordinary records advance the sequence within the current epoch.
 
 Records older than the current expected position are treated as stale/retransmitted input. The pool provides bounded ordering of records that arrived; it does not reconstruct missing records, guarantee complete retransmission behavior, or replace DTLS handshake-flight management.
+
+### Bounded reorder window, duplicate handling, and epoch transition
+
+The receive pool is bounded per peer to 100 queued records. The limit is not a simple “drop everything when full” rule: the record at the exact next expected (epoch, sequence) is always admitted, even when the pool is full. Other out-of-order records are dropped while the window is full. This allows the missing record that unblocks the queue to enter without allowing arbitrary future records to grow the pool.
+
+- **Duplicate key:** if the same peer already has a queued record with the same epoch and record sequence, the first queued copy is retained. A later duplicate does not replace it.
+- **Stale key:** records older than the peer's current expected position are ignored.
+- **Gap:** consume() does not skip a missing sequence. If the earliest queued record is not the expected one, it returns not_ready.
+- **Epoch change:** consuming ChangeCipherSpec increments the expected epoch and resets the expected record sequence to zero. The next consume therefore looks for the first record of the new epoch.
+- **Coalesced datagram:** produce() walks each complete record in the datagram, so one UDP datagram can enqueue multiple records. The peer cookie and each record's own epoch/sequence keep their ordering identity separate.
+
+~~~text
+peer A: epoch 0 / seq 0, 2, 1       peer B: epoch 0 / seq 0
+             |                                  |
+             v                                  v
+       separate bounded pools             separate pool
+             |
+             v
+       consume expected seq 0
+             |
+             v
+       expected seq 1; seq 2 waits
+             |
+             v
+       seq 1 arrives (even if window full)
+             |
+             v
+       consume seq 1, then seq 2
+             |
+       ChangeCipherSpec consumed
+             |
+             v
+       expected epoch + 1 / seq 0
+~~~
+
+These rules order records already received; they do not infer a missing record, perform handshake-flight retransmission, or merge peer state. The pool key is the DTLS record sequence, not the DTLS handshake message sequence.
 
 ### Real-code example: out-of-order DTLS records are not a TCP stream
 

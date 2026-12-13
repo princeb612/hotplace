@@ -68,10 +68,10 @@ class HOTPLACE_NET_API tls_record_alert : public tls_record {
  * @details Drains the alerts queued for `inbound_dir`, builds alert records in
  *          `outbound_dir`, and invokes `sender` once with the combined wire bytes.
  *          An empty alert queue is a successful no-op.
- * @param session Session containing the queued alerts.
- * @param inbound_dir Direction whose alert queue is drained.
- * @param outbound_dir Direction used to serialize the alert records.
- * @param sender Transport callback receiving the serialized bytes.
+ * @param[in] session - (tls_session*) Session containing the queued alerts.
+ * @param[in] inbound_dir - (tls_direction_t) Direction whose alert queue is drained.
+ * @param[in] outbound_dir - (tls_direction_t) Direction used to serialize the alert records.
+ * @param[in] sender - (std::function<return_t(binary_t&)>) Transport callback receiving the serialized bytes.
  */
 HOTPLACE_NET_API return_t tls_flush_alerts(tls_session* session, tls_direction_t inbound_dir, tls_direction_t outbound_dir, std::function<return_t(binary_t&)> sender);
 

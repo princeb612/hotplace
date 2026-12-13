@@ -56,10 +56,10 @@ class HOTPLACE_BASE_API wide_string : public stream_t {
 
     /**
      * @brief replace
-     * @param const wchar_t* from [in]
-     * @param const wchar_t* to [in]
-     * @param size_t begin [inopt]
-     * @param int flag [inopt] bufferio_flag_t::run_once
+     * @param[in] from - (const wchar_t*)
+     * @param[in] to - (const wchar_t*)
+     * @param[in] begin - (size_t optional)
+     * @param[in] flag - (int optional) bufferio_flag_t::run_once
      */
     return_t replace(const wchar_t* from, const wchar_t* to, size_t begin = 0, int flag = 0);
     wide_string substr(size_t begin, size_t len);
@@ -78,9 +78,9 @@ class HOTPLACE_BASE_API wide_string : public stream_t {
 
     /**
      * @brief
-     * @param size_t pos [in] current position
-     * @param size_t* brk [out] next line position
-     * @param wide_string& line [out] temporary
+     * @param[in] pos - (size_t) current position
+     * @param[out] brk - (size_t*) next line position
+     * @param[out] line - (wide_string&) temporary
      * @example
      *        size_t pos = 0;
      *        size_t brk = 0;

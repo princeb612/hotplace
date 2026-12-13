@@ -19,6 +19,7 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake.hpp>
 #include <hotplace/sdk/net/tls/tls/tls.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
+#include <hotplace/sdk/net/tls/tls_secret_buffer_guard.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
 
 namespace hotplace {
@@ -184,7 +185,10 @@ return_t tls_extension_early_data::do_write_body(tls_direction_t dir, binary_t& 
         auto& early_state = session->get_session_info(from_server).get_keyvalue();
         uint16 selected_identity = t_narrow_cast(session->get_keyvalue().get(session_server_psk_selected_identity));
         uint16 ticket_cipher_suite = t_narrow_cast(session->get_keyvalue().get(session_server_psk_ticket_cipher_suite));
+        const bool lightweight = (0 != session->get_keyvalue().get(session_conf_lightweight_session));
         tls13_resumption_ticket early_ticket = session->get_early_data_ticket();
+        hotplace::detail::tls_secret_buffer_guard early_ticket_buffers(lightweight);
+        early_ticket_buffers.watch(early_ticket.psk);
         auto alpn_extension = static_cast<tls_extension_alpn*>(handshake->get_extensions().get(tls_extension_type_t::application_layer_protocol_negotiation));
         binary_t negotiated_alpn = (nullptr != alpn_extension) ? alpn_extension->get_protocols() : binary_t();
         bool ticket_parameters_match = (false == early_ticket.identity.empty()) && (early_ticket.version == static_cast<uint16>(protection.get_tls_version())) &&

@@ -18,10 +18,9 @@ struct tls13_server_client_ticket_psk_context {
     binary_t empty_hash;
 };
 
-static bool test_tls13_ticket_psk_issue_and_first_identity_resumption(const char* function_name, tls13_server_client_ticket_psk_context& context) {
-    // Scenario under test: TLS 1.3 server-issued ticket PSKs are identical on the client and server.
-    // Action: issue two tickets, compare their derived PSKs, and resume a fresh connection with the first identity.
-    // Expected: preserve active early secrets and restore the selected ticket's PSK on the new server connection.
+static bool prepare_tls13_server_client_ticket_psk_context(const char* function_name, tls13_server_client_ticket_psk_context& context) {
+    // Fixture setup: create fresh TLS 1.3 issuing endpoints and cache two independently issued tickets.
+    // Verify that both endpoints retain matching ticket identities, nonces, PSKs, and active early secrets.
     auto& server = context.server;
     server.set_type(session_type_t::tls);
     auto& server_protection = server.get_tls_protection();
@@ -72,6 +71,9 @@ static bool test_tls13_ticket_psk_issue_and_first_identity_resumption(const char
     auto& client_tickets = context.client_tickets;
     _test_case.assert(2 == server_tickets.size(), function_name, "server retains both independently issued tickets");
     _test_case.assert(2 == client_tickets.size(), function_name, "client caches both received tickets independently");
+    if ((2 != server_tickets.size()) || (2 != client_tickets.size())) {
+        return false;
+    }
     _test_case.assert(server_active_early_secret == server_protection.get_secrets().get(tls_secret_t::resumption_early), function_name,
                       "issuing tickets does not overwrite the server's active early secret");
     _test_case.assert(client_active_early_secret == client_protection.get_secrets().get(tls_secret_t::resumption_early), function_name,
@@ -88,6 +90,20 @@ static bool test_tls13_ticket_psk_issue_and_first_identity_resumption(const char
         }
     }
 
+    openssl_digest digest;
+    binary_t empty;
+    return_t digest_ret = digest.digest("sha256", empty, context.empty_hash);
+    _test_case.test(digest_ret, function_name, "prepare the empty transcript hash for independent fresh-connection PSK binders");
+    if (errorcode_t::success != digest_ret) {
+        return false;
+    }
+    return true;
+}
+
+static bool exercise_tls13_ticket_psk_first_identity_resumption(const char* function_name, tls13_server_client_ticket_psk_context& context) {
+    const auto& server_tickets = context.server_tickets;
+    const auto& client_tickets = context.client_tickets;
+    const auto& empty_hash = context.empty_hash;
     // Model a new connection on both endpoints. The client restores its
     // cached tickets, while the server restores its independently retained
     // ticket records into a fresh tls_session before validating the binder.
@@ -101,14 +117,7 @@ static bool test_tls13_ticket_psk_issue_and_first_identity_resumption(const char
         resumed_client.store_resumption_ticket(ticket);
     }
 
-    openssl_digest digest;
-    binary_t empty;
-    auto& empty_hash = context.empty_hash;
-    return_t ret = digest.digest("sha256", empty, empty_hash);
-    _test_case.test(ret, function_name, "prepare the empty transcript hash for a fresh-connection PSK binder");
-    if (errorcode_t::success != ret) {
-        return false;
-    }
+    return_t ret = errorcode_t::success;
     resumed_client_protection.get_secrets().assign(tls_secret_t::empty_hash, empty_hash);
 
     auto resumed_client_hello = new tls_handshake_client_hello(&resumed_client);
@@ -186,8 +195,7 @@ static bool test_tls13_ticket_psk_issue_and_first_identity_resumption(const char
 
     return true;
 }
-
-static bool test_tls13_ticket_psk_second_identity_early_data_rejection(const char* function_name, tls13_server_client_ticket_psk_context& context) {
+static bool exercise_tls13_ticket_psk_second_identity_early_data_rejection(const char* function_name, tls13_server_client_ticket_psk_context& context) {
     return_t ret = errorcode_t::success;
     // Scenario under test: TLS 1.3 resumption selects the second cached PSK identity.
     // Action: offer both tickets with early_data while the server restores only identity one.
@@ -288,7 +296,7 @@ static bool test_tls13_ticket_psk_second_identity_early_data_rejection(const cha
     return true;
 }
 
-static bool test_tls13_ticket_psk_store_backed_early_data_decline(const char* function_name, tls13_server_client_ticket_psk_context& context) {
+static bool exercise_tls13_ticket_psk_store_backed_early_data_decline(const char* function_name, tls13_server_client_ticket_psk_context& context) {
     // Scenario under test: a valid store-backed early-data ticket is declined by the final full-handshake ServerHello.
     // Action: validate identity zero and early_data, then send a ServerHello without pre_shared_key and deliver an in-flight 0-RTT record.
     // Expected: clear the provisional PSK, discard delayed early data, and keep the client on the full-handshake path.
@@ -440,7 +448,7 @@ static bool test_tls13_ticket_psk_store_backed_early_data_decline(const char* fu
     return true;
 }
 
-static void test_tls13_ticket_psk_zero_lifetime_discard_preserves_metadata(const char* function_name, tls13_server_client_ticket_psk_context& context) {
+static void exercise_tls13_ticket_psk_zero_lifetime_discard_preserves_metadata(const char* function_name, tls13_server_client_ticket_psk_context& context) {
     // Scenario under test: zero-lifetime NewSessionTicket is discarded independently of other cached tickets.
     // Action: receive a zero-lifetime ticket with a different identity after usable tickets are cached.
     // Expected: discard only the zero-lifetime ticket and preserve the latest usable ticket metadata.
@@ -455,10 +463,11 @@ static void test_tls13_ticket_psk_zero_lifetime_discard_preserves_metadata(const
     ret = zero_lifetime_issued.write(from_server, zero_lifetime_wire);
     _test_case.test(ret, function_name, "issue a ticket that will be changed to zero lifetime for the discard-path test");
     if (errorcode_t::success == ret && zero_lifetime_wire.size() >= 8) {
-        zero_lifetime_wire[4] = 0;
-        zero_lifetime_wire[5] = 0;
-        zero_lifetime_wire[6] = 0;
-        zero_lifetime_wire[7] = 0;
+        const binary_t zero_lifetime_value(4, 0);
+        if (false == test_replace_wire_bytes(zero_lifetime_wire, 4, zero_lifetime_value)) {
+            _test_case.assert(false, function_name, "rewrite the NewSessionTicket lifetime field through the binary_stream fixture helper");
+            return;
+        }
 
         const auto latest_ticket_before_discard = context.client_tickets.back();
         auto& client_ticket_kv = client.get_session_info(from_server).get_keyvalue();
@@ -482,23 +491,61 @@ static void test_tls13_ticket_psk_zero_lifetime_discard_preserves_metadata(const
     }
 }
 
-static void test_tls13_server_client_ticket_psk_roundtrip() {
-    // Scenario under test: TLS 1.3 server-issued tickets derive identical per-ticket PSKs on the client.
-    // Action: issue tickets, resume with different identities, and exercise early-data acceptance and decline.
-    // Expected: preserve ticket isolation, select the matching PSK, and enforce early-data limits.
-    _test_case.begin("TLS 1.3 server-issued tickets derive identical per-ticket PSKs on the client");
-
+static void test_tls13_ticket_psk_issue_and_agreement() {
+    // Scenario under test: the TLS 1.3 server issues multiple tickets after the main handshake.
+    // Action: deliver both NewSessionTicket messages to the client and compare independently derived ticket PSKs.
+    // Expected: preserve matching ticket metadata and leave both endpoints' active early secrets unchanged.
+    _test_case.begin("TLS 1.3 NewSessionTicket issuance preserves per-ticket PSK agreement");
     tls13_server_client_ticket_psk_context context;
-    if (false == test_tls13_ticket_psk_issue_and_first_identity_resumption(__FUNCTION__, context)) {
+    prepare_tls13_server_client_ticket_psk_context(__FUNCTION__, context);
+}
+
+static void test_tls13_ticket_psk_first_identity_resumption() {
+    // Scenario under test: a fresh TLS 1.3 connection resumes with the first cached ticket identity.
+    // Action: restore ticket records into new client/server sessions and validate the ClientHello binder.
+    // Expected: select identity zero, retain the ticket's original suite metadata, and derive its early secret.
+    _test_case.begin("TLS 1.3 fresh connection resumes with the first ticket identity");
+    tls13_server_client_ticket_psk_context context;
+    if (false == prepare_tls13_server_client_ticket_psk_context(__FUNCTION__, context)) {
         return;
     }
-    if (false == test_tls13_ticket_psk_second_identity_early_data_rejection(__FUNCTION__, context)) {
+    exercise_tls13_ticket_psk_first_identity_resumption(__FUNCTION__, context);
+}
+
+static void test_tls13_ticket_psk_second_identity_early_data_rejection_case() {
+    // Scenario under test: a fresh TLS 1.3 connection selects the second offered ticket while early_data is present.
+    // Action: restore only identity one on the server, validate the binder, and deliver a rejected 0-RTT record.
+    // Expected: select identity one, reject early data, and account for discarded ciphertext without application delivery.
+    _test_case.begin("TLS 1.3 second ticket identity rejects early data");
+    tls13_server_client_ticket_psk_context context;
+    if (false == prepare_tls13_server_client_ticket_psk_context(__FUNCTION__, context)) {
         return;
     }
-    if (false == test_tls13_ticket_psk_store_backed_early_data_decline(__FUNCTION__, context)) {
+    exercise_tls13_ticket_psk_second_identity_early_data_rejection(__FUNCTION__, context);
+}
+
+static void test_tls13_ticket_psk_store_backed_early_data_decline_case() {
+    // Scenario under test: the server has a valid store-backed early-data ticket candidate but declines PSK in ServerHello.
+    // Action: validate the binder, send a full-handshake ServerHello, then deliver the already-written 0-RTT record.
+    // Expected: clear provisional PSK state and discard delayed early data without exposing plaintext.
+    _test_case.begin("TLS 1.3 store-backed early data is discarded after PSK decline");
+    tls13_server_client_ticket_psk_context context;
+    if (false == prepare_tls13_server_client_ticket_psk_context(__FUNCTION__, context)) {
         return;
     }
-    test_tls13_ticket_psk_zero_lifetime_discard_preserves_metadata(__FUNCTION__, context);
+    exercise_tls13_ticket_psk_store_backed_early_data_decline(__FUNCTION__, context);
+}
+
+static void test_tls13_ticket_psk_zero_lifetime_discard_case() {
+    // Scenario under test: a NewSessionTicket with zero lifetime arrives after usable tickets are cached.
+    // Action: issue and receive the zero-lifetime ticket using a fresh issuing/client fixture.
+    // Expected: discard only that ticket and preserve the latest usable ticket's compatibility metadata.
+    _test_case.begin("TLS 1.3 zero-lifetime ticket discard preserves usable ticket metadata");
+    tls13_server_client_ticket_psk_context context;
+    if (false == prepare_tls13_server_client_ticket_psk_context(__FUNCTION__, context)) {
+        return;
+    }
+    exercise_tls13_ticket_psk_zero_lifetime_discard_preserves_metadata(__FUNCTION__, context);
 }
 
 static void test_tls13_ticket_nonce_resumption_psk() {
@@ -606,6 +653,12 @@ static void test_tls13_ticket_nonce_resumption_psk() {
 }
 
 void testcase_gpt_psk_ticket() {
-    test_tls13_server_client_ticket_psk_roundtrip();
+    // Each ticket behavior gets a fresh issuing fixture and independent testcase result.
+    test_tls13_ticket_psk_issue_and_agreement();
+    test_tls13_ticket_psk_first_identity_resumption();
+    test_tls13_ticket_psk_second_identity_early_data_rejection_case();
+    test_tls13_ticket_psk_store_backed_early_data_decline_case();
+    test_tls13_ticket_psk_zero_lifetime_discard_case();
+    // Finish with the nonce-to-PSK known-answer and SHA-384 derivation checks.
     test_tls13_ticket_nonce_resumption_psk();
 }

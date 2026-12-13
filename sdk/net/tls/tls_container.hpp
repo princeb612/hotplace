@@ -51,12 +51,12 @@ class t_tls_container {
 
     /**
      * @brief Append an entity to the container.
-     * @param item Entity to store; null pointers are ignored.
-     * @param upref If true, increment the entity reference count before storing it.
+     * @param[in] item - (TYPE_PTR) Entity to store; null pointers are ignored.
+     * @param[in] upref - (bool) If true, increment the entity reference count before storing it.
      * @remarks With `upref=false`, the passed reference is transferred to the container
      *          and is released even when insertion is rejected. With `upref=true`, the
      *          acquired reference is undone on rejection and the caller retains its reference.
-     * @return `success` when accepted, or `not_available` when its type is already
+     * @return error code (see error.hpp); `success` when accepted, or `not_available` when its type is already
      *         present in a distinct-type container.
      */
     return_t add(TYPE_PTR item, bool upref = false) {
@@ -98,6 +98,7 @@ class t_tls_container {
     return_t operator<<(TYPE_PTR item) { return add(item); }
     /**
      * @brief Visit stored entities in insertion order.
+     * @param[in] func - (std::function<return_t(TYPE_PTR)>) Callback invoked for each stored entity.
      * @details Iteration stops when the callback returns a value other than `success`;
      *          that callback result is returned to the caller. A sticky collection error
      *          is returned before invoking the callback.
@@ -124,8 +125,8 @@ class t_tls_container {
     }
     /**
      * @brief Find an entity by type in a distinct-type container.
-     * @param type Entity type used as the dictionary key.
-     * @param upref If true, increment the returned entity's reference count.
+     * @param[in] type - (ENTITY_TYPE) Entity type used as the dictionary key.
+     * @param[in] upref - (bool) If true, increment the returned entity's reference count.
      * @return The matching entity, or null when no matching type is present.
      */
     TYPE_PTR get(ENTITY_TYPE type, bool upref) {
@@ -142,8 +143,8 @@ class t_tls_container {
     }
     /**
      * @brief Return the entity at an insertion-order index.
-     * @param index Zero-based position in the container.
-     * @param upref If true, increment the returned entity's reference count.
+     * @param[in] index - (size_t) Zero-based position in the container.
+     * @param[in] upref - (bool) If true, increment the returned entity's reference count.
      * @throws exception with `out_of_range` when index is outside the container.
      */
     TYPE_PTR getat(size_t index, bool upref = false) {
@@ -174,8 +175,9 @@ class t_tls_container {
     }
     /**
      * @brief Find every insertion-order index whose entity has the requested type.
-     * @param indexes Receives the matching zero-based indexes; cleared before searching.
-     * @param size Receives the current number of stored entities.
+     * @param[in] type - (ENTITY_TYPE) Entity type to match.
+     * @param[out] indexes - (std::vector<size_t>&) Receives the matching zero-based indexes; cleared before searching.
+     * @param[out] size - (size_t&) Receives the current number of stored entities.
      * @return True when at least one match exists.
      */
     bool find(ENTITY_TYPE type, std::vector<size_t>& indexes, size_t& size) {
@@ -191,6 +193,8 @@ class t_tls_container {
     }
     /**
      * @brief Move the first entity matching a caller-defined type projection to the end.
+     * @param[in] type - (ENTITY_TYPE) Type value to match against the projection.
+     * @param[in] func - (F&&) Projection that returns an entity's type.
      * @details The projection is evaluated for each entity; the container's relative
      *          order is preserved by rotation. Returns true only when an item moved.
      */

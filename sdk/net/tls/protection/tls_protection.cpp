@@ -142,6 +142,15 @@ void tls_protection::set_tls_version(tls_version_t version) { _version = version
 
 crypto_key& tls_protection::get_key() { return _key; }
 
+void tls_protection::clear_keyshare_material() {
+    _key.erase(KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE);
+    _key.erase(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC);
+    _key.erase(KID_TLS_SERVERHELLO_KEYSHARE_PRIVATE);
+    _key.erase(KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC);
+    get_secrets().erase_secure(tls_secret_t::shared_secret);
+    get_protection_context().clear_keyshare_groups();
+}
+
 crypto_keyexchange& tls_protection::get_keyexchange() { return _keyexchange; }
 
 void tls_protection::use_pre_master_secret(bool use) { _use_pre_master_secret = use; }
@@ -151,49 +160,125 @@ bool tls_protection::use_pre_master_secret() { return _use_pre_master_secret; }
 t_binaries<tls_secret_t>& tls_protection::get_secrets() { return _secrets; }
 
 void tls_protection::compact_secrets() {
-    auto& secrets = get_secrets();
-    if (is_kindof_tls1_3()) {
-        // Keep current application traffic secrets/keys, exporter master secret,
-        // and resumption master secret for KeyUpdate, exporters, and ticket issuance.
-        const tls_secret_t transient[] = {
-            tls_secret_t::early_secret,
-            tls_secret_t::handshake_derived,
-            tls_secret_t::handshake,
-            tls_secret_t::shared_secret,
-            tls_secret_t::c_hs_traffic,
-            tls_secret_t::s_hs_traffic,
-            tls_secret_t::handshake_client_key,
-            tls_secret_t::handshake_client_iv,
-            tls_secret_t::handshake_server_key,
-            tls_secret_t::handshake_server_iv,
-            tls_secret_t::handshake_client_sn_key,
-            tls_secret_t::handshake_server_sn_key,
-            tls_secret_t::handshake_quic_client_key,
-            tls_secret_t::handshake_quic_client_iv,
-            tls_secret_t::handshake_quic_client_hp,
-            tls_secret_t::handshake_quic_server_key,
-            tls_secret_t::handshake_quic_server_iv,
-            tls_secret_t::handshake_quic_server_hp,
-            tls_secret_t::c_e_traffic,
-            tls_secret_t::c_e_traffic_key,
-            tls_secret_t::c_e_traffic_iv,
-            tls_secret_t::e_exp_master,
-            tls_secret_t::application_derived,
-            tls_secret_t::application,
-            tls_secret_t::resumption,
-            tls_secret_t::resumption_early,
-            tls_secret_t::resumption_binder_hash,
-            tls_secret_t::resumption_binder_key,
-            tls_secret_t::resumption_finished_key,
-            tls_secret_t::resumption_finished,
-        };
-        for (const auto secret : transient) {
-            secrets.erase_secure(secret);
-        }
-    } else if (is_kindof_tls1_2()) {
-        // Keep the TLS 1.2 master secret for ticket issuance and possible renegotiation.
-        secrets.erase_secure(tls_secret_t::shared_secret);
+    if (nullptr == _session) {
+        return;
     }
+
+    auto& secrets = get_secrets();
+    const auto session_type = _session->get_type();
+    const bool tls12 = is_kindof_tls1_2();
+    const bool tls13 = is_kindof_tls1_3();
+    const bool dtls = (session_type_t::dtls == session_type);
+    const bool quic = (session_type_t::quic == session_type) || (session_type_t::quic2 == session_type);
+
+    // Do not compact an unknown or not-yet-negotiated protocol version.
+    if ((false == tls12) && (false == tls13)) {
+        return;
+    }
+
+    // Retain only state with a post-handshake consumer. Transport-specific
+    // handshake keys remain until DTLS flight/ACK and QUIC packet-space
+    // retirement are explicitly tracked by their respective transports.
+    auto retain = [&](tls_secret_t secret) -> bool {
+        switch (secret) {
+            // Shared connection metadata and ticket identity.
+            case tls_secret_t::alpn:
+            case tls_secret_t::new_session_ticket:
+            case tls_secret_t::session_id:
+                return true;
+
+            // TLS 1.2 active record protection and RFC 5746 renegotiation.
+            // master also aliases QUIC's Initial secret ID.
+            case tls_secret_t::master:
+                return tls12 || quic;
+            case tls_secret_t::client_mac_key:
+            case tls_secret_t::server_mac_key:
+            case tls_secret_t::client_key:
+            case tls_secret_t::client_iv:
+            case tls_secret_t::server_key:
+            case tls_secret_t::server_iv:
+            case tls_secret_t::client_mac_key_renegotiation:
+            case tls_secret_t::server_mac_key_renegotiation:
+            case tls_secret_t::client_key_renegotiation:
+            case tls_secret_t::client_iv_renegotiation:
+            case tls_secret_t::server_key_renegotiation:
+            case tls_secret_t::server_iv_renegotiation:
+            case tls_secret_t::client_verifydata:
+            case tls_secret_t::server_verifydata:
+            case tls_secret_t::client_hello_random:
+            case tls_secret_t::server_hello_random:
+            case tls_secret_t::tls1_2_resumption_alpn:
+            case tls_secret_t::new_session_ticket_pending:
+                return tls12;
+
+            // TLS 1.3 application traffic, record keys, exporter and resumption.
+            case tls_secret_t::c_ap_traffic:
+            case tls_secret_t::s_ap_traffic:
+            case tls_secret_t::exp_master:
+            case tls_secret_t::res_master:
+                return tls13;
+            case tls_secret_t::application_client_key:
+            case tls_secret_t::application_client_iv:
+            case tls_secret_t::application_server_key:
+            case tls_secret_t::application_server_iv:
+                return tls13 && (false == quic);
+
+            // DTLS 1.3 retains record-number protection keys and the handshake
+            // flight's protection material; there is no ACK-gated retirement yet.
+            case tls_secret_t::handshake_client_key:
+            case tls_secret_t::handshake_client_iv:
+            case tls_secret_t::handshake_server_key:
+            case tls_secret_t::handshake_server_iv:
+            case tls_secret_t::handshake_client_sn_key:
+            case tls_secret_t::handshake_server_sn_key:
+            case tls_secret_t::application_client_sn_key:
+            case tls_secret_t::application_server_sn_key:
+                return tls13 && dtls;
+
+            // QUIC keeps Initial, Handshake, 0-RTT and 1-RTT packet protection
+            // until packet-space/handshake-confirmation retirement is available.
+            case tls_secret_t::initial_quic_client:
+            case tls_secret_t::initial_quic_server:
+            case tls_secret_t::initial_quic_client_key:
+            case tls_secret_t::initial_quic_client_iv:
+            case tls_secret_t::initial_quic_client_hp:
+            case tls_secret_t::initial_quic_server_key:
+            case tls_secret_t::initial_quic_server_iv:
+            case tls_secret_t::initial_quic_server_hp:
+            case tls_secret_t::handshake_quic_client_key:
+            case tls_secret_t::handshake_quic_client_iv:
+            case tls_secret_t::handshake_quic_client_hp:
+            case tls_secret_t::handshake_quic_server_key:
+            case tls_secret_t::handshake_quic_server_iv:
+            case tls_secret_t::handshake_quic_server_hp:
+            case tls_secret_t::c_e_traffic:
+            case tls_secret_t::c_e_traffic_key:
+            case tls_secret_t::c_e_traffic_iv:
+            case tls_secret_t::application_quic_client_key:
+            case tls_secret_t::application_quic_client_iv:
+            case tls_secret_t::application_quic_client_hp:
+            case tls_secret_t::application_quic_server_key:
+            case tls_secret_t::application_quic_server_iv:
+            case tls_secret_t::application_quic_server_hp:
+            case tls_secret_t::quic_dcid:
+            case tls_secret_t::client_cid:
+            case tls_secret_t::server_cid:
+            case tls_secret_t::stateless_reset_token:
+                return tls13 && quic;
+
+            // Reassembly state is transport-owned and may outlive TLS Finished.
+            case tls_secret_t::fragment:
+            case tls_secret_t::segment:
+                return dtls || quic;
+            case tls_secret_t::cookie:
+            case tls_secret_t::dtls_cookie:
+                return dtls;
+            default:
+                return false;
+        }
+    };
+
+    secrets.erase_secure_if([&](tls_secret_t secret) { return false == retain(secret); });
 }
 
 size_t tls_protection::get_header_size() {
@@ -211,7 +296,9 @@ size_t tls_protection::get_header_size() {
 protection_context& tls_protection::get_protection_context() { return _handshake_context; }
 
 return_t tls_protection::negotiate(tls_session* session, uint16& ciphersuite, tls_version_t& tlsversion) {
-    return session->get_tls_protection().get_protection_context().negotiate(session, tls_version_t::tls1_0, tls_version_t::tls1_3, ciphersuite, tlsversion);
+    // TLS and DTLS negotiation both start at specification level 1.2.
+    // DTLS wire versions are mapped to the corresponding TLS spec by the advisor.
+    return session->get_tls_protection().get_protection_context().negotiate(session, tls_version_t::tls1_2, tls_version_t::tls1_3, ciphersuite, tlsversion);
 }
 
 return_t tls_protection::negotiate(tls_session* session, tls_version_t minspec, tls_version_t maxspec, uint16& ciphersuite, tls_version_t& tlsversion) {

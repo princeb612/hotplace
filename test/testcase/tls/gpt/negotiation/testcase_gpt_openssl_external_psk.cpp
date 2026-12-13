@@ -274,6 +274,9 @@ void testcase_gpt_openssl_external_psk() {
 #else
 
 void testcase_gpt_openssl_external_psk() {
+    // Scenario under test: the build's OpenSSL version does not provide TLS 1.3 external-PSK session callbacks.
+    // Action: execute the registered interoperability entry point without the required OpenSSL API.
+    // Expected: report not_supported rather than classify the unsupported peer API as a Trial TLS failure.
     _test_case.begin("OpenSSL TLS 1.3 external-PSK interoperability");
     _test_case.test(errorcode_t::not_supported, __FUNCTION__, "OpenSSL 1.1.1 or later is required for TLS 1.3 external-PSK session callbacks");
 }

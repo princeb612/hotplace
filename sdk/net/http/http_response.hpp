@@ -2,7 +2,8 @@
 /**
  * @file   http_response.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP response model supporting parsing, composition, and serialization
+ *         for the HTTP protocol versions implemented by this network layer.
  *
  * Revision History
  * Date         Name                Description
@@ -20,6 +21,14 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Parsed or caller-composed HTTP response.
+ * @details A response may be associated with its originating request and carries
+ *          status, headers, and body. HTTP/2 responses retain HPACK and stream metadata.
+ * @example
+ *          http_response response;
+ *          response.compose(200, "text/plain", "ready");
+ */
 class HOTPLACE_NET_API http_response {
     friend class http_router;
 
@@ -29,37 +38,35 @@ class HOTPLACE_NET_API http_response {
     http_response(const http_response& object);
     virtual ~http_response();
 
-    /* *
-     * @brief   open HTTP 1.x
-     * @param   const char*     response        [IN]
-     * @param   size_t          size_response   [IN]
+    /**
+     * @brief   Parse a serialized HTTP/1.x response.
+     * @param[in] response - (const char*)
+     * @param[in] size_response - (size_t)
      * @return  error code (see error.hpp)
      */
     return_t open(const char* response, size_t size_response);
     return_t open(const char* response);
     return_t open(const basic_stream& response);
     return_t open(const std::string& response);
-    /* *
-     * @brief  close
+    /**
+     * @brief  Clear parsed response state.
      * @return  error code (see error.hpp)
      */
     return_t close();
 
     /**
-     * @brief   compose
+     * @brief   Compose a response with the supplied status and optional content.
      */
     http_response& compose(int status_code);
     http_response& compose(int status_code, const char* content_type, const char* content, ...);
     http_response& compose(int status_code, const std::string& content_type, const char* content, ...);
     http_response& compose(int status_code, const std::string& content_type, const binary_t& bin);
     /**
-     * @brief   respond
+     * @brief   Serialize and send this response through the associated network session.
      * @example
      *          response.get_http_header().clear();
-     *          response.compose(200, "text/html>", "<html><body></body></html>");
-     *          basic_stream bs;
-     *          response.get_response(bs)
-     *          session->send((const char*)bs.data(), bs.size());
+     *          response.compose(200, "text/html", "<html><body>OK</body></html>");
+     *          return_t ret = response.respond(session);
      */
     return_t respond(network_session* session);
 
@@ -73,6 +80,7 @@ class HOTPLACE_NET_API http_response {
      * @brief   content
      */
     const char* content() const;
+    /** @brief Return the response body size in bytes. */
     size_t content_size() const;
     /**
      * @brief   status code
@@ -86,10 +94,9 @@ class HOTPLACE_NET_API http_response {
      * @brief   request
      */
     http_request* get_http_request();
-    /**
-     * @brief   response
-     */
+    /** @brief Serialize an HTTP/1.x response into a byte stream. */
     http_response& get_response(basic_stream& bs);  // HTTP/1.1
+    /** @brief Serialize an HTTP/2 response into its encoded header/body representation. */
     http_response& get_response_h2(binary_t& bin);  // HTTP/2
 
     virtual std::string get_version_str();

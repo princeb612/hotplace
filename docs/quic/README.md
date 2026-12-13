@@ -1,8 +1,8 @@
 # QUIC
 
-**Edition 1 · Revision 1132**
+**Edition 1 · Revision 1149**
 
-> Source base : Revision 1132
+> Source base : Revision 1149
 
 QUIC is a transport protocol built over UDP, but in hotplace it is more useful to understand QUIC as the meeting point of four independently meaningful mechanisms:
 
@@ -94,37 +94,29 @@ HTTP/3
 
 The two paths meet inside a QUIC connection but retain different ownership.
 
-## History
+## Learning Path
 
-The CHANGELOG provides the chronological index.
-
-Important anchors include:
-
-- Revision 626: QPACK RFC 9204 tested.
-- Revision 634–635: HPACK/QPACK tested.
-- Revision 646: RFC 9001 Client Initial / Server Initial study.
-- Revision 647: RFC 9001 Retry and TLS 1.3 study.
-- Revision 714: `quic.xargs.org` study.
-- Revision 716: RFC 9369 QUIC Version 2 study.
-- Revision 823: RFC 9204 tested.
-- Revision 824: QPACK fix.
-- Later TLS/PQC work expanded the TLS foundation used by QUIC.
-
-The historical relationship is therefore more informative than treating QUIC as an isolated feature:
+Start with the TLS 1.3 handshake material that QUIC reuses, then study the
+QUIC Initial exchange and packet protection. Next, follow packet headers,
+packet-number spaces, frames, and stream reassembly. Only after those pieces
+are clear should you move to QUIC v2 and HTTP/3.
 
 ```text
-HTTP/2 / HPACK
-       ↓
-TLS 1.3
-       ↓
-RFC 9001
-       ↓
-QUIC packet + frame implementation
-       ↓
-RFC 9369 / QUIC v2
-       ↓
-HTTP/3 / capture replay
+TLS 1.3 handshake semantics
+          ↓
+QUIC Initial / Retry
+          ↓
+packet headers and protection
+          ↓
+frames and streams
+          ↓
+QUIC v2 differences
+          ↓
+HTTP/3 and QPACK
 ```
+
+The route connects TLS, QUIC, and HTTP/3 without treating them as one
+protocol layer.
 
 ## Conceptual
 
@@ -642,7 +634,7 @@ QUIC v2 keeps the packet/frame architecture but changes version-specific wire/pr
 
 The RFC 9369 test area is useful here because it verifies that the common QUIC model can be exercised with version-specific protection details.
 
-## Study & Verification
+## Study Path
 
 ### RFC 9000
 
@@ -712,7 +704,7 @@ QUIC stream state (HTTP/3 bytes)
 HTTP/3 frame / QPACK interpretation (not performed)
 ```
 
-## Cross-Topic Verification
+## Cross-Topic Study
 
 QUIC verification combines protocol vectors with captured traffic because packet protection and TLS handshake processing are coupled across layers. The repository keeps the responsibilities distinct even when one test exercises both.
 
@@ -746,26 +738,30 @@ real HTTP/3 traffic
 
 This makes the verification boundary explicit: QUIC owns packet/frame/stream interpretation, TLS owns the handshake and secrets used by QUIC, and HTTP/3 would interpret stream data above QUIC; the active capture replay stops before that HTTP/3 decoding step.
 
-## Status
+## Current Transport Boundary
 
-| Area | Revision 1132 state |
-|---|---|
-| QUIC packet model | implemented |
-| QUIC frame model | broad implementation |
-| Initial / Handshake / 0-RTT / 1-RTT | implemented |
-| Retry / Version Negotiation | implemented |
-| QUIC variable-length encoding | implemented |
-| packet number / header protection | implemented |
-| AEAD packet protection | implemented |
-| TLS 1.3 handshake integration | implemented/tested |
-| RFC 9000 vectors | present |
-| RFC 9001 vectors | present |
-| RFC 9369 / QUIC v2 | tested |
-| QUIC STREAM processing for HTTP/3 capture | exercised on the QUIC side; HTTP/3 frame/QPACK decode not covered |
-| PCAP/YAML replay | implemented |
-| broader loss/congestion/transport scheduling | separate / evolving area |
+The current source contains QUIC packet and frame representations, packet
+protection, version-specific Initial processing, packet-number spaces,
+connection state, and TLS 1.3 handshake integration. QUIC carries TLS
+handshake bytes in CRYPTO frames and uses TLS-derived traffic secrets with
+QUIC-specific packet-protection labels; it does not use TLS record sequence
+numbers or the TLS record layer.
 
-The current checkpoint therefore represents a substantial QUIC protocol study and implementation. The remaining breadth should be treated as transport-system work rather than as a reason to collapse TLS, packet, frame, and stream responsibilities into one layer.
+The HTTP/3 capture path follows QUIC packet, CRYPTO, and STREAM processing,
+but does not call the HTTP/3 frame parser or QPACK decoder. The broader
+construction walkthrough in `testcase_construct_quic.cpp` is not invoked by
+the normal testcase dispatcher. This separates study of QUIC transport data
+from HTTP/3 application-frame interpretation.
+
+The current TLS imported-PSK path is scoped to TLS 1.3 and DTLS 1.3. It is not
+integrated into QUIC runtime processing. KeyUpdate also has a distinct
+lifecycle in QUIC; do not infer QUIC key-update behavior from the TLS stream
+session path.
+
+Broader loss recovery, congestion control, and transport scheduling are
+separate QUIC study dimensions. Keeping them distinct from packet encoding,
+packet protection, TLS handshake integration, and HTTP/3 framing makes the
+transport model easier to reason about.
 
 ## Related topics
 
@@ -809,7 +805,7 @@ This gives the current documentation set a useful vertical path from binary fiel
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1090            │
+│ Edition 1 · Revision 1149            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

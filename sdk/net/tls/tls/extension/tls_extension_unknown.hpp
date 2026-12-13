@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_unknown.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Fallback TLS extension codec for registered extension types that do not
+ *         have a dedicated body parser or serializer.
  *
  * Revision History
  * Date         Name                Description
@@ -22,7 +23,8 @@ namespace net {
  *
  * Retains the extension type through the base class and consumes its bounded
  * body without interpreting or preserving its contents. The Extended Master
- * Secret extension receives additional context and empty-body validation.
+ * Secret extension receives additional context and empty-body validation. This fallback
+ * is not an opaque extension passthrough: unknown body bytes are not retained for rewrite.
  */
 class HOTPLACE_NET_API tls_extension_unknown : public tls_extension {
    public:

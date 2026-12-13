@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_window_update.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 WINDOW_UPDATE frame carrying the flow-control window increment
+ *         for a connection or individual stream.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   window_update frame
+ * @brief   HTTP/2 WINDOW_UPDATE frame.
+ * @details A stream identifier of zero updates the connection-level window; a nonzero
+ *          identifier updates that stream's window. The payload contains a 31-bit
+ *          increment, which must be nonzero according to RFC 7540.
  * @see
  *          RFC 7540 6.9. WINDOW_UPDATE
  */
@@ -27,6 +31,7 @@ class HOTPLACE_NET_API http2_frame_window_update : public http2_frame {
     http2_frame_window_update(const http2_frame_window_update& other);
     virtual ~http2_frame_window_update();
 
+    /** @brief Dump the target stream and flow-control increment. */
     virtual void dump(stream_t* s);
 
    protected:

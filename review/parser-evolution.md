@@ -1,7 +1,7 @@
 # Hotplace Parser Evolution
 
-> **Review baseline:** Revision 1132
-> **Source base : Revision 1132**
+> **Review baseline:** Revision 1149
+> **Source base : Revision 1149**
 
 ## Review thesis
 
@@ -33,7 +33,7 @@ Early work explored lexer/CFG/LALR(1) parsing and context-aware switching ideas.
 
 The eventual move to GLR changed the architecture more substantially. GLR allowed the broader ASN.1 grammar to be represented without forcing every ambiguity or structural choice into a single deterministic LALR path.
 
-For ASN.1, the distinction between parser paths remains concrete at Revision 1132:
+For ASN.1, the distinction between parser paths remains concrete at Revision 1149:
 
 ```text
 LALR(1)
@@ -185,7 +185,7 @@ The current state includes the historical parser/resource milestones and the lat
 - **Revision 1125**
   - Adds move-aware specialization overloads used by the integrated instantiation path.
 
-At Revision 1132, `asn1_module::add_schema()` selects GLR for module/schema construction, while notation-oriented parser providers retain LALR build/import paths. Parameterized semantic instantiation is no longer only a prototype: active `test_parameterized2()` and `test_parameterized3()` paths check selected `FRAME`/MyPacket and module reconstruction. This remains bounded coverage, not complete support for every ASN.1 parameter form. External `.ptb` resources remain part of parser generation and build integration.
+At Revision 1149, `asn1_module::add_schema()` selects GLR for module/schema construction, while notation-oriented parser providers retain LALR build/import paths. Parameterized semantic instantiation is no longer only a prototype: active `test_parameterized2()` and `test_parameterized3()` paths check selected `FRAME`/MyPacket and module reconstruction. This remains bounded coverage, not complete support for every ASN.1 parameter form. External `.ptb` resources remain part of parser generation and build integration.
 
 ### Related source / documents
 
@@ -200,4 +200,4 @@ At Revision 1132, `asn1_module::add_schema()` selects GLR for module/schema cons
 
 **GPT Review**
 
-Reviewed against the hotplace source/documentation state through **revision 1132**.
+Reviewed against the hotplace source/documentation state through **revision 1149**.

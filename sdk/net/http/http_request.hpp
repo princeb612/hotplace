@@ -2,7 +2,8 @@
 /**
  * @file   http_request.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP request model supporting parsing and composition for the HTTP
+ *         protocol versions implemented by this network layer.
  *
  * Revision History
  * Date         Name                Description
@@ -20,10 +21,21 @@
 namespace hotplace {
 namespace net {
 
+/** Options controlling HTTP request parsing and composition. */
 enum http_request_flag_t {
     http_request_compose = (1 << 0),
 };
 
+/**
+ * @brief Parsed or caller-composed HTTP request.
+ * @details Holds the request method, URI, headers, and body. HTTP/2-specific
+ *          HPACK table and stream metadata can be attached when the request is
+ *          processed as part of an HTTP/2 session.
+ * @example
+ *          http_request request;
+ *          request.compose(http_method_t::HTTP_GET, "/status");
+ *          request.get_http_header().add("Accept", "application/json");
+ */
 class HOTPLACE_NET_API http_request {
     friend class http_router;
 
@@ -33,9 +45,10 @@ class HOTPLACE_NET_API http_request {
     virtual ~http_request();
 
     /**
-     * @brief   open
-     * @param   const char*     request         [IN]
-     * @param   size_t          size_request    [IN]
+     * @brief   Parse a serialized HTTP request.
+     * @details The overloads accept a byte range, C string, basic_stream, or std::string.
+     * @param[in] request - (const char*)
+     * @param[in] size_request - (size_t)
      * @return  error code (see error.hpp)
      */
     return_t open(const char* request, size_t size_request, uint32 flags = 0);
@@ -68,20 +81,20 @@ class HOTPLACE_NET_API http_request {
     std::string get_content();
 
     /**
-     * @brief   compose
-     * @param   http_method_t method [in]
-     * @param   const std::string& uri [in]
-     * @param   const std::string& body [inopt]
+     * @brief   Compose a request from its method, request target, and optional body.
+     * @param[in] method - (http_method_t)
+     * @param[in] uri - (const std::string&)
+     * @param[in] body - (const std::string& optional)
      * @example
      *          request.get_http_header()
      *                  .clear()
      *                  .add("User-Agent", "client");
-     *          request.compose(200, "text/plain", "hello world");
+     *          request.compose(http_method_t::HTTP_POST, "/messages", "hello world");
      */
     http_request& compose(http_method_t method, const std::string& uri, const std::string& body = std::string(""));
     /**
-     * @brief   load
-     * @param   basic_stream& stream [out]
+     * @brief   Serialize the request into the supplied stream.
+     * @param[out] stream - (basic_stream&)
      */
     http_request& get_request(basic_stream& stream);
 
@@ -89,8 +102,11 @@ class HOTPLACE_NET_API http_request {
 
     http_request& operator=(const http_request& other);
 
+    /** @brief Append bytes to the request body. */
     http_request& add_content(const char* buf, size_t bufsize);
+    /** @brief Append a binary buffer to the request body. */
     http_request& add_content(const binary_t& bin);
+    /** @brief Clear the current request body. */
     http_request& clear_content();
 
     http_request& set_hpack_dyntable(hpack_dynamic_table* session);
@@ -106,16 +122,16 @@ class HOTPLACE_NET_API http_request {
    protected:
     /**
      * @brief   open
-     * @param   const char* request [in]
-     * @param   size_t size_request [in]
-     * @param   uint32 flags [inopt] reserved
+     * @param[in] request - (const char*)
+     * @param[in] size_request - (size_t)
+     * @param[in] flags - (uint32 optional) reserved
      */
     return_t open_h1(const char* request, size_t size_request, uint32 flags = 0);
     return_t open_h2(const char* request, size_t size_request, uint32 flags = 0);
     /**
      * @brief   open URI
-     * @param   const std::string& uri [in]
-     * @param   uint32 flags [inopt]
+     * @param[in] uri - (const std::string&)
+     * @param[in] flags - (uint32 optional)
      */
     return_t open_uri(const std::string& uri, uint32 flags = 0);
 

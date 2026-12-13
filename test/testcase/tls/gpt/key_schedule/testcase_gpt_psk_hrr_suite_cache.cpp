@@ -409,6 +409,21 @@ void test_tls13_hrr_filters_mixed_ticket_cache_by_selected_hash() {
         mixed_client.store_resumption_ticket(mixed_sha384_ticket);
         mixed_client.store_resumption_ticket(mixed_sha256_ticket_late);
 
+        // Preserve the exact ClientHello1 offer snapshot. ClientHello2 must be
+        // rebuilt from this emitted order, not from the mutable ticket cache.
+        // This exercises the production HRR snapshot-filtering path.
+        std::vector<tls13_offered_psk> mixed_original_offered_psks;
+        auto remember_mixed_ticket = [&](const tls13_resumption_ticket& ticket) -> void {
+            tls13_offered_psk offered;
+            offered.ticket = ticket;
+            mixed_original_offered_psks.emplace_back(std::move(offered));
+        };
+        remember_mixed_ticket(mixed_sha256_ticket);
+        remember_mixed_ticket(mixed_unknown_sha384_ticket);
+        remember_mixed_ticket(mixed_sha384_ticket);
+        remember_mixed_ticket(mixed_sha256_ticket_late);
+        mixed_client.set_offered_psks(mixed_original_offered_psks);
+
         // Model the ordered identities retained from ClientHello1. The first
         // and last tickets are hash-incompatible with the HRR suite. The
         // unknown SHA-384 identity remains in ClientHello2 ahead of the
@@ -458,6 +473,7 @@ void test_tls13_hrr_filters_mixed_ticket_cache_by_selected_hash() {
                 if (errorcode_t::success == ret) {
                     const auto& mixed_identities = mixed_psk->get_identities();
                     const auto mixed_offered_tickets = mixed_client.get_offered_resumption_tickets();
+                    const auto mixed_offered_psks = mixed_client.get_offered_psks();
                     _test_case.assert(tls_flow_t::hello_retry_request == mixed_protection.get_flow(), __FUNCTION__,
                                       "retain HRR flow when compatible tickets remain after filtering");
                     _test_case.assert(2 == mixed_psk->get_identity_count(), __FUNCTION__,
@@ -468,6 +484,10 @@ void test_tls13_hrr_filters_mixed_ticket_cache_by_selected_hash() {
                     _test_case.assert((2 == mixed_offered_tickets.size()) && (mixed_unknown_sha384_ticket.identity == mixed_offered_tickets[0].identity) &&
                                           (mixed_sha384_ticket.identity == mixed_offered_tickets[1].identity),
                                       __FUNCTION__, "align the offered-ticket snapshot with both filtered ClientHello2 identities");
+                    _test_case.assert((2 == mixed_offered_psks.size()) && (false == mixed_offered_psks[0].external) && (false == mixed_offered_psks[1].external) &&
+                                          (mixed_unknown_sha384_ticket.identity == mixed_offered_psks[0].ticket.identity) &&
+                                          (mixed_sha384_ticket.identity == mixed_offered_psks[1].ticket.identity),
+                                      __FUNCTION__, "align the unified offered-PSK snapshot with the filtered ClientHello2 wire identities");
                     _test_case.assert(true == clienthello2_has_extension(mixed_hello_wire, 0x0029), __FUNCTION__,
                                       "retain pre_shared_key when at least one ticket matches the HRR-selected hash");
                     _test_case.assert(false == clienthello2_has_extension(mixed_hello_wire, 0x002a), __FUNCTION__,
@@ -510,14 +530,20 @@ void test_tls13_hrr_filters_mixed_ticket_cache_by_selected_hash() {
                     mixed_server.get_session_info(from_server).set_status(tls_handshake_type_t::finished);
                     tls13_resumption_ticket expired_mixed_sha256_ticket = mixed_sha256_ticket;
                     expired_mixed_sha256_ticket.timestamp = mixed_now_ms - (static_cast<uint64>(expired_mixed_sha256_ticket.lifetime) * 1000 + 1000);
+                    tls13_resumption_ticket expired_mixed_sha256_ticket_middle = expired_mixed_sha256_ticket;
+                    expired_mixed_sha256_ticket_middle.identity = binary_t{0x21, 0x22, 0x23};
                     tls13_resumption_ticket expired_mixed_sha256_ticket_late = mixed_sha256_ticket_late;
                     expired_mixed_sha256_ticket_late.timestamp = mixed_now_ms - (static_cast<uint64>(expired_mixed_sha256_ticket_late.lifetime) * 1000 + 1000);
-                    // Deliberately place an expired ticket on each side of the
-                    // valid ticket. Selection must follow ClientHello2's wire
-                    // order, not this server-cache order.
+                    // Place two expired entries before and one after the valid
+                    // ticket. The valid ticket is cache index two, but its
+                    // selected_identity remains ClientHello2 wire index one.
                     mixed_server.store_resumption_ticket(expired_mixed_sha256_ticket);
+                    mixed_server.store_resumption_ticket(expired_mixed_sha256_ticket_middle);
                     mixed_server.store_resumption_ticket(mixed_sha384_ticket);
                     mixed_server.store_resumption_ticket(expired_mixed_sha256_ticket_late);
+                    auto mixed_server_cache_before = mixed_server.get_resumption_tickets();
+                    _test_case.assert((4 == mixed_server_cache_before.size()) && (mixed_sha384_ticket.identity == mixed_server_cache_before[2].identity), __FUNCTION__,
+                                      "place the selected SHA-384 ticket at server-cache index two before ClientHello2 filtering");
                     // The server's ClientHello1 processing records the original
                     // ordered PSK identities. Restore that state before parsing
                     // ClientHello2 so the HRR filter can validate its subsequence.

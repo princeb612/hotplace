@@ -2,7 +2,7 @@
 /**
  * @file   http_static_table.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Base interface for the immutable HPACK and QPACK static header tables.
  *
  * Revision History
  * Date         Name                Description
@@ -17,26 +17,28 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   static table
+ * @brief   Base interface for an HTTP header-compression static table.
+ * @details Concrete HPACK/QPACK tables own the protocol-defined entries. Consumers
+ *          should use those concrete table classes rather than instantiate this base.
  * @remarks cannot access directly, use hpack_static_table or qpack_static_table instead
  */
 class HOTPLACE_NET_API http_static_table {
    public:
     /**
-     * @brief   match
-     * @param   uint32 flags [in]
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
-     * @param   size_t& index [out]
+     * @brief   Find a matching static-table entry for a name/value pair.
+     * @param[in] flags - (uint32)
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
+     * @param[out] index - (size_t&)
      * @return  error code (see error.hpp)
      */
     virtual match_result_t match(uint32 flags, const std::string& name, const std::string& value, size_t& index);
     /**
-     * @brief   select
-     * @param   uint32 flags [in]
-     * @param   size_t index [in]
-     * @param   std::string& name [out]
-     * @param   std::string& value [out]
+     * @brief   Retrieve a static-table entry by its protocol-defined index.
+     * @param[in] flags - (uint32)
+     * @param[in] index - (size_t)
+     * @param[out] name - (std::string&)
+     * @param[out] value - (std::string&)
      * @return  error code (see error.hpp)
      */
     virtual return_t select(uint32 flags, size_t index, std::string& name, std::string& value);

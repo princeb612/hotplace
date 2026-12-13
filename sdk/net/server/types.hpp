@@ -2,7 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Forward declarations for the network server, session, stream, and protocol
+ *         interfaces in sdk/net/server.
  *
  * Revision History
  * Date         Name                Description

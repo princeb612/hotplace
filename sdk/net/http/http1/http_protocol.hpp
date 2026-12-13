@@ -2,7 +2,8 @@
 /**
  * @file   http_protocol.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/1.x protocol interpreter used by network_server to identify incoming
+ *         request bytes and assemble complete HTTP messages.
  *
  * Revision History
  * Date         Name                Description
@@ -19,27 +20,29 @@ class basic_stream;
 namespace net {
 
 /**
- * @brief   protocol interpreter
+ * @brief   HTTP/1.x protocol interpreter.
+ * @details Implements the network_protocol interface so the network server can detect
+ *          HTTP/1.x traffic and determine when a complete request is available.
  */
 class HOTPLACE_NET_API http_protocol : public network_protocol {
    public:
     http_protocol();
     virtual ~http_protocol();
     /**
-     * @brief   check protocol
-     * @param   void*           stream          [IN]
-     * @param   size_t          stream_size     [IN]
+     * @brief   Identify whether the supplied bytes begin an HTTP/1.x message.
+     * @param[in] stream - (void*)
+     * @param[in] stream_size - (size_t)
      * @return  error code (see error.hpp)
      */
     virtual return_t is_kind_of(void* stream, size_t stream_size) const;
     /**
-     * @brief   read stream
-     * @param   IBufferStream*  stream          [IN]
-     * @param   size_t*         request_size    [INOUT]
-     * @param   PROTOCOL_STATE* state           [OUT]
+     * @brief   Consume stream bytes and update the HTTP message assembly state.
+     * @param[in] stream - (IBufferStream*)
+     * @param[in,out] request_size - (size_t*)
+     * @param[out] state - (PROTOCOL_STATE*)
      *                                              PROTOCOL_STATE_COMPLETE
      *                                              PROTOCOL_STATE_CRASH : drop
-     * @param   int*            priority        [OUTOPT]
+     * @param[out] priority - (int* optional)
      * @return  error code (see error.hpp)
      * @remarks
      */

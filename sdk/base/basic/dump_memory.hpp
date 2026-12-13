@@ -39,65 +39,65 @@ enum dump_memory_flag_t : uint8 {
 
 /**
  * @brief   dump memory
- * @param   const byte_t* dump_address [in]
- * @param   size_t dump_size [in]
- * @param   stream_t* stream_object [out]
- * @param   unsigned hex_part [inopt]
- * @param   unsigned indent [inopt]
- * @param   size_t rebase [inopt]
- * @param   int flags [inopt]
+ * @param[in] dump_address - (const byte_t*)
+ * @param[in] dump_size - (size_t)
+ * @param[out] stream_object - (stream_t*)
+ * @param[in] hex_part - (unsigned optional)
+ * @param[in] indent - (unsigned optional)
+ * @param[in] rebase - (size_t optional)
+ * @param[in] flags - (int optional)
  */
 HOTPLACE_BASE_API return_t dump_memory(const byte_t* dump_address, size_t dump_size, stream_t* stream_object, unsigned hex_part = 16, unsigned indent = 0,
                                        size_t rebase = 0x0, int flags = 0);
 /**
  * @brief   dump memory
- * @param   const char* data [in]
- * @param   stream_t* stream_object [out]
- * @param   unsigned hex_part [inopt]
- * @param   unsigned indent [inopt]
- * @param   size_t rebase [inopt]
- * @param   int flags [inopt]
+ * @param[in] data - (const char*)
+ * @param[out] stream_object - (stream_t*)
+ * @param[in] hex_part - (unsigned optional)
+ * @param[in] indent - (unsigned optional)
+ * @param[in] rebase - (size_t optional)
+ * @param[in] flags - (int optional)
  */
 HOTPLACE_BASE_API return_t dump_memory(const char* data, stream_t* stream_object, unsigned hex_part = 16, unsigned indent = 0, size_t rebase = 0x0, int flags = 0);
 /**
  * @brief   dump memory
- * @param   const std::string& data [in]
- * @param   stream_t* stream_object [out]
- * @param   unsigned hex_part [inopt]
- * @param   unsigned indent [inopt]
- * @param   size_t rebase [inopt]
- * @param   int flags [inopt]
+ * @param[in] data - (const std::string&)
+ * @param[out] stream_object - (stream_t*)
+ * @param[in] hex_part - (unsigned optional)
+ * @param[in] indent - (unsigned optional)
+ * @param[in] rebase - (size_t optional)
+ * @param[in] flags - (int optional)
  */
 HOTPLACE_BASE_API return_t dump_memory(const std::string& data, stream_t* stream_object, unsigned hex_part = 16, unsigned indent = 0, size_t rebase = 0x0, int flags = 0);
 /**
  * @brief   dump memory
- * @param   const binary_t& data [in]
- * @param   stream_t* stream_object [out]
- * @param   unsigned hex_part [inopt]
- * @param   unsigned indent [inopt]
- * @param   size_t rebase [inopt]
- * @param   int flags [inopt]
+ * @param[in] data - (const binary_t&)
+ * @param[out] stream_object - (stream_t*)
+ * @param[in] hex_part - (unsigned optional)
+ * @param[in] indent - (unsigned optional)
+ * @param[in] rebase - (size_t optional)
+ * @param[in] flags - (int optional)
  */
 HOTPLACE_BASE_API return_t dump_memory(const binary_t& data, stream_t* stream_object, unsigned hex_part = 16, unsigned indent = 0, size_t rebase = 0x0, int flags = 0);
 /**
  * @brief   dump memory
- * @param   const basic_stream& data [in]
- * @param   stream_t* stream_object [out]
- * @param   unsigned hex_part [inopt]
- * @param   unsigned indent [inopt]
- * @param   size_t rebase [inopt]
- * @param   int flags [inopt]
+ * @param[in] data - (const basic_stream&)
+ * @param[out] stream_object - (stream_t*)
+ * @param[in] hex_part - (unsigned optional)
+ * @param[in] indent - (unsigned optional)
+ * @param[in] rebase - (size_t optional)
+ * @param[in] flags - (int optional)
  */
 HOTPLACE_BASE_API return_t dump_memory(const basic_stream& data, stream_t* stream_object, unsigned hex_part = 16, unsigned indent = 0, size_t rebase = 0x0,
                                        int flags = 0);
 /**
  * @brief   dump memory
- * @param   const variant_t& vt [in]
- * @param   stream_t* stream_object [out]
- * @param   unsigned hex_part [inopt]
- * @param   unsigned indent [inopt]
- * @param   size_t rebase [inopt]
- * @param   int flags [inopt]
+ * @param[in] vt - (const variant_t&)
+ * @param[out] stream_object - (stream_t*)
+ * @param[in] hex_part - (unsigned optional)
+ * @param[in] indent - (unsigned optional)
+ * @param[in] rebase - (size_t optional)
+ * @param[in] flags - (int optional)
  */
 HOTPLACE_BASE_API return_t dump_memory(const variant_t& vt, stream_t* stream_object, unsigned hex_part = 16, unsigned indent = 0, size_t rebase = 0x0, int flags = 0);
 

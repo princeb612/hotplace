@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_server_key_exchange.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.2 ServerKeyExchange message codec for ephemeral key-exchange
+ *         parameters and the associated server signature.
  *
  */
 
@@ -22,7 +23,8 @@ namespace net {
  * Carries the server's ephemeral key-exchange parameters and their signature
  * when required by the negotiated cipher suite. The reader validates the
  * signature scheme against the ClientHello offer, cipher-suite authentication
- * type, and peer certificate key before accepting the key-exchange value.
+ * type, and peer certificate key before accepting the key-exchange value. TLS 1.3
+ * uses ServerHello key_share instead of this handshake message.
  */
 class HOTPLACE_NET_API tls_handshake_server_key_exchange : public tls_handshake {
    public:

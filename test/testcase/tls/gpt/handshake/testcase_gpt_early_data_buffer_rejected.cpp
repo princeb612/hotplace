@@ -13,11 +13,10 @@
 
 #include "testcase_gpt_common.hpp"
 
-static void test_tls13_rejected_early_data_precedes_client_finished() {
-    // Scenario under test: rejected 0-RTT data is followed by a valid Client Finished record.
-    // Action: trial-decrypt the rejected record, then authenticate Client Finished with handshake keys.
+static void exercise_tls13_rejected_early_data_precedes_client_finished() {
+    // Subscenario: rejected 0-RTT data is followed by a valid Client Finished record.
+    // Exercise: trial-decrypt the rejected record, then authenticate Client Finished with handshake keys.
     // Expected: restore the handshake record sequence and advance the handshake without a fatal alert.
-    _test_case.begin("TLS 1.3 rejected early data precedes valid Client Finished");
 
     return_t ret = errorcode_t::success;
     // A rejected 0-RTT record may be followed immediately by the
@@ -96,11 +95,10 @@ static void test_tls13_rejected_early_data_precedes_client_finished() {
     }
 }
 
-static void test_tls13_rejected_early_data_before_server_hello() {
-    // Scenario under test: rejected 0-RTT data arrives before ServerHello.
-    // Action: read the record before handshake traffic keys are established.
+static void exercise_tls13_rejected_early_data_before_server_hello() {
+    // Subscenario: rejected 0-RTT data arrives before ServerHello.
+    // Exercise: read the record before handshake traffic keys are established.
     // Expected: account for the rejected ciphertext without attempting handshake-key trial decryption.
-    _test_case.begin("TLS 1.3 rejected early data arrives before ServerHello");
 
     return_t ret = errorcode_t::success;
 
@@ -127,9 +125,9 @@ static void test_tls13_rejected_early_data_before_server_hello() {
                       "account for rejected data received before handshake traffic keys exist");
 }
 
-static void test_tls13_hrr_skips_inflight_rejected_early_data_records(const char* test_name) {
-    // Scenario under test: HelloRetryRequest drains in-flight rejected early-data records.
-    // Action: process a fragmented 0-RTT record after the retry decision.
+static void exercise_tls13_hrr_skips_inflight_rejected_early_data_records(const char* test_name) {
+    // Subscenario: HelloRetryRequest drains in-flight rejected early-data records.
+    // Exercise: process a fragmented 0-RTT record after the retry decision.
     // Expected: skip the rejected record and account for its ciphertext once.
     tls_session hrr_session;
     hrr_session.set_type(session_type_t::tls);
@@ -153,9 +151,9 @@ static void test_tls13_hrr_skips_inflight_rejected_early_data_records(const char
     _test_case.assert(16 == hrr_early_state.get(session_early_data_discarded), test_name, "bound HRR early-data skipping by the configured ciphertext discard limit");
 }
 
-static void test_tls13_rejected_early_data_discard_limit_overflow(const char* test_name) {
-    // Scenario under test: rejected TLS 1.3 early data exceeds the configured discard byte limit.
-    // Action: deliver ciphertext whose cumulative size exceeds the discard budget.
+static void exercise_tls13_rejected_early_data_discard_limit_overflow(const char* test_name) {
+    // Subscenario: rejected TLS 1.3 early data exceeds the configured discard byte limit.
+    // Exercise: deliver ciphertext whose cumulative size exceeds the discard budget.
     // Expected: stop consuming rejected records at the configured limit.
     tls_session over_limit_session;
     over_limit_session.set_type(session_type_t::tls);
@@ -180,9 +178,9 @@ static void test_tls13_rejected_early_data_discard_limit_overflow(const char* te
     _test_case.assert(over_limit_session.has_alert(from_client, tls_alertlevel_t::fatal), test_name, "raise a fatal alert when the rejection skip bound is exceeded");
 }
 
-static void test_tls13_rejected_early_data_default_discard_limit(const char* test_name) {
-    // Scenario under test: default rejected-early-data ciphertext discard budget.
-    // Action: inspect the default limit and process a record within that bound.
+static void exercise_tls13_rejected_early_data_default_discard_limit(const char* test_name) {
+    // Subscenario: default rejected-early-data ciphertext discard budget.
+    // Exercise: inspect the default limit and process a record within that bound.
     // Expected: use a bounded default budget independent of the accepted early-data limit.
     tls_session default_limit_session;
     _test_case.assert(1024 * 1024 == default_limit_session.get_early_data_discard_limit(), test_name, "use an independent bounded ciphertext discard budget by default");
@@ -210,9 +208,9 @@ static void test_tls13_rejected_early_data_default_discard_limit(const char* tes
     _test_case.assert(1 == default_state.get(session_early_data_discarded_records), test_name, "count rejected records independently from ciphertext bytes");
 }
 
-static void test_tls13_rejected_early_data_record_count_limit(const char* test_name) {
-    // Scenario under test: rejected TLS 1.3 early data is bounded by record count.
-    // Action: exceed the configured number of discarded early-data records.
+static void exercise_tls13_rejected_early_data_record_count_limit(const char* test_name) {
+    // Subscenario: rejected TLS 1.3 early data is bounded by record count.
+    // Exercise: exceed the configured number of discarded early-data records.
     // Expected: reject additional records after the count limit is reached.
     tls_session record_count_session;
     record_count_session.set_type(session_type_t::tls);
@@ -248,9 +246,9 @@ static void test_tls13_rejected_early_data_record_count_limit(const char* test_n
     _test_case.assert(errorcode_t::overflow == ret, test_name, "reject the 65th discarded early-data record");
 }
 
-static void test_tls13_rejected_early_data_empty_ciphertext_fragment(const char* test_name) {
-    // Scenario under test: empty ciphertext fragments during rejected early-data processing.
-    // Action: submit an empty protected-record fragment while early data is being discarded.
+static void exercise_tls13_rejected_early_data_empty_ciphertext_fragment(const char* test_name) {
+    // Subscenario: empty ciphertext fragments during rejected early-data processing.
+    // Exercise: submit an empty protected-record fragment while early data is being discarded.
     // Expected: reject the empty fragment without changing discard counters or exposing plaintext.
     tls_session empty_record_session;
     empty_record_session.set_type(session_type_t::tls);
@@ -308,19 +306,19 @@ void test_tls13_server_discards_rejected_early_data_records() {
     uint64 recordno_after_rejected_record = session.get_session_info(from_client).get_recordno();
     _test_case.assert(0 == recordno_after_rejected_record, __FUNCTION__, "restore the handshake record sequence after failed trial decryption");
 
-    test_tls13_rejected_early_data_precedes_client_finished();
+    exercise_tls13_rejected_early_data_precedes_client_finished();
 
-    test_tls13_rejected_early_data_before_server_hello();
+    exercise_tls13_rejected_early_data_before_server_hello();
 
-    test_tls13_hrr_skips_inflight_rejected_early_data_records(__FUNCTION__);
+    exercise_tls13_hrr_skips_inflight_rejected_early_data_records(__FUNCTION__);
 
-    test_tls13_rejected_early_data_discard_limit_overflow(__FUNCTION__);
+    exercise_tls13_rejected_early_data_discard_limit_overflow(__FUNCTION__);
 
-    test_tls13_rejected_early_data_default_discard_limit(__FUNCTION__);
+    exercise_tls13_rejected_early_data_default_discard_limit(__FUNCTION__);
 
-    test_tls13_rejected_early_data_record_count_limit(__FUNCTION__);
+    exercise_tls13_rejected_early_data_record_count_limit(__FUNCTION__);
 
-    test_tls13_rejected_early_data_empty_ciphertext_fragment(__FUNCTION__);
+    exercise_tls13_rejected_early_data_empty_ciphertext_fragment(__FUNCTION__);
 }
 
 void test_tls13_rejected_early_data_trial_decrypt_success() {

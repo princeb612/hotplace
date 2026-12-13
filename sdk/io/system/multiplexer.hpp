@@ -79,39 +79,39 @@ class HOTPLACE_IO_API multiplexer_iocp {
 
     /**
      * @brief   open
-     * @param   multiplexer_context_t** phandle [OUT] handle
-     * @param   size_t reserved [IN] reserved
+     * @param[out] phandle - (multiplexer_context_t**) handle
+     * @param[in] reserved - (size_t) reserved
      * @return  error code (see error.hpp)
      */
     return_t open(multiplexer_context_t** phandle, size_t reserved);
     /**
      * @brief   close
-     * @param   void* handle [IN] handle
+     * @param[in] handle - (void*) handle
      * @return  error code (see error.hpp)
      */
     return_t close(multiplexer_context_t* handle);
     /**
      * @brief   bind
-     * @param   void* multiplexer_context_t [IN] handle
-     * @param   handle_t eventsource [IN] client socket
-     * @param   void* data [IN] completion key, cannot be nullptr
+     * @param[in] handle - (multiplexer_context_t*) Multiplexer context.
+     * @param[in] eventsource - (handle_t) client socket
+     * @param[in] data - (void*) completion key, cannot be nullptr
      * @return  error code (see error.hpp)
      */
     return_t bind(multiplexer_context_t* handle, handle_t eventsource, void* data);
     /**
      * @brief   unbind
-     * @param   multiplexer_context_t* handle [IN] handle
-     * @param   handle_t eventsource [IN] client socket
-     * @param   void* data [IN] completion key, cannot be nullptr
+     * @param[in] handle - (multiplexer_context_t*) handle
+     * @param[in] eventsource - (handle_t) client socket
+     * @param[in] data - (void*) completion key, cannot be nullptr
      * @return  error code (see error.hpp)
      */
     return_t unbind(multiplexer_context_t* handle, handle_t eventsource, void* data);
     /**
      * @brief   loop
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   handle_t listenfd [IN] reserved, ignore
-     * @param   TYPE_CALLBACK_HANDLEREXV callback_routine [IN]
-     * @param   void* user_context [IN]
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] listenfd - (handle_t) reserved, ignore
+     * @param[in] callback_routine - (TYPE_CALLBACK_HANDLEREXV)
+     * @param[in] user_context - (void*)
      * @return  error code (see error.hpp)
      * @reamrks
      *
@@ -121,23 +121,23 @@ class HOTPLACE_IO_API multiplexer_iocp {
     return_t event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV callback_routine, void* user_context);
     /**
      * @brief   break event_loop_run method
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   arch_t* token_handle [INOPT] thread-id, if nullptr all event_loop_run stop
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] token_handle - (arch_t* optional) thread-id, if nullptr all event_loop_run stop
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break(multiplexer_context_t* handle, arch_t* token_handle = nullptr);
     /**
      * @brief   break event_loop_run method
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   size_t concurrent [IN] call event_loop_break
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] concurrent - (size_t) call event_loop_break
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break_concurrent(multiplexer_context_t* handle, size_t concurrent);
     /**
      * @brief post
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   uint32 count [IN]
-     * @pram    void* data[] [IN]
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] count - (uint32)
+     * @param[in] data - (void*[]) Completion data array; entries are interpreted by the backend.
      *                data[0] ignore (multiplexer_iocp handle)
      *                data[1] bytes transferred
      *                data[2] completion key
@@ -148,9 +148,9 @@ class HOTPLACE_IO_API multiplexer_iocp {
     return_t post(multiplexer_context_t* handle, uint32 count, void* data[]);
     /**
      * @brief   setoption
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   arch_t optionvalue [IN]
-     * @param   size_t size_optionvalue [IN]
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] optionvalue - (arch_t)
+     * @param[in] size_optionvalue - (size_t)
      * @return  error code (see error.hpp)
      * @remarks reserved
      */
@@ -202,67 +202,67 @@ class HOTPLACE_IO_API multiplexer_epoll {
 
     /**
      * @brief   open
-     * @param   multiplexer_context_t** phandle [OUT]
-     * @param   size_t concurrent [IN] epoll_create parameter
+     * @param[out] handle - (multiplexer_context_t**)
+     * @param[in] concurrent - (size_t) epoll_create parameter
      * @return  error code (see error.hpp)
      */
     return_t open(multiplexer_context_t** handle, size_t concurrent);
     /**
      * @brief   close
-     * @param   multiplexer_context_t* handle [IN]
+     * @param[in] handle - (multiplexer_context_t*)
      * @return  error code (see error.hpp)
      */
     return_t close(multiplexer_context_t* handle);
     /**
      * @brief   bind
-     * @param   multiplexer_context_t* handle [IN] handle
-     * @param   handle_t eventsource [IN] client socket
-     * @param   void* data [IN] can be nullptr
+     * @param[in] handle - (multiplexer_context_t*) handle
+     * @param[in] eventsource - (handle_t) client socket
+     * @param[in] data - (void*) can be nullptr
      * @return  error code (see error.hpp)
      */
     return_t bind(multiplexer_context_t* handle, handle_t eventsource, void* data);
     /**
      * @brief   unbind
-     * @param   multiplexer_context_t* handle [IN] handle
-     * @param   handle_t eventsource [IN] client socket
-     * @param   void* data [IN] can be nullptr
+     * @param[in] handle - (multiplexer_context_t*) handle
+     * @param[in] eventsource - (handle_t) client socket
+     * @param[in] data - (void*) can be nullptr
      * @return  error code (see error.hpp)
      */
     return_t unbind(multiplexer_context_t* handle, handle_t eventsource, void* data);
 
     /**
      * @brief loop
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   handle_t listenfd [IN]
-     * @param   TYPE_CALLBACK_HANDLEREXV lpfnEventHandler [IN]
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] listenfd - (handle_t)
+     * @param[in] lpfnEventHandler - (TYPE_CALLBACK_HANDLEREXV)
      *              data[0] multiplexer_epoll handle
      *              data[1] eventsource depends on multiplexer_event_type_t
      *              multiplexer_event_type_t::mux_connect listen-socket
      *              multiplexer_event_type_t::mux_read client-socket
-     * @param   void* user_context [IN]
+     * @param[in] user_context - (void*)
      * @return  error code (see error.hpp)
      * @reamrks
      */
     return_t event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV lpfnEventHandler, void* user_context);
     /**
      * @brief   break event_loop_run method
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   arch_t* token_handle [INOPT] thread-id, if nullptr all event_loop_run stop
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] token_handle - (arch_t* optional) thread-id, if nullptr all event_loop_run stop
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break(multiplexer_context_t* handle, arch_t* token_handle = nullptr);
     /**
      * @brief   break event_loop_run method
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   size_t concurrent [IN] call event_loop_break
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] concurrent - (size_t) call event_loop_break
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break_concurrent(multiplexer_context_t* handle, size_t concurrent);
     /**
      * @brief   post
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   uint32 count [IN]
-     * @pram    void* data[] [IN]
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] count - (uint32)
+     * @param[in] data - (void*[]) Completion data array; entries are interpreted by the backend.
      * @return  error code (see error.hpp)
      * @remarks
      *          do nothing
@@ -270,9 +270,9 @@ class HOTPLACE_IO_API multiplexer_epoll {
     return_t post(multiplexer_context_t* handle, uint32 count, void* data[]);
     /**
      * @brief   setoption
-     * @param   multiplexer_context_t* handle [IN]
-     * @param   arch_t optionvalue [IN]
-     * @param   size_t size_optionvalue [IN]
+     * @param[in] handle - (multiplexer_context_t*)
+     * @param[in] optionvalue - (arch_t)
+     * @param[in] size_optionvalue - (size_t)
      * @return  error code (see error.hpp)
      * @remarks reserved
      */
@@ -295,48 +295,48 @@ class HOTPLACE_IO_API multiplexer_controller {
 
     /**
      * @brief   create a handle
-     * @param   multiplexer_controller_context_t** handle [OUT] handle
+     * @param[out] handle - (multiplexer_controller_context_t**) handle
      * @return  error code (see error.hpp)
      */
     return_t open(multiplexer_controller_context_t** handle);
     /**
      * @brief   destroy a handle
-     * @param   multiplexer_controller_context_t* handle [IN] handle
+     * @param[in] handle - (multiplexer_controller_context_t*) handle
      * @return  error code (see error.hpp)
      */
     return_t close(multiplexer_controller_context_t* handle);
 
     /**
      * @brief   run (only one run per thread)
-     * @param   multiplexer_controller_context_t* handle [IN] handle
-     * @param   arch_t*   token_handle [OUT] token, thread id
+     * @param[in] handle - (multiplexer_controller_context_t*) handle
+     * @param[out] token_handle - (arch_t*) token, thread id
      * @return  error code (see error.hpp)
      */
     return_t event_loop_new(multiplexer_controller_context_t* handle, arch_t* token_handle);
     /**
      * @brief   stop (one or all)
-     * @param   multiplexer_controller_context_t* handle [IN] handle
-     * @param   arch_t* token_handle [IN] if nullptr, all event_loop_run stop
+     * @param[in] handle - (multiplexer_controller_context_t*) handle
+     * @param[in] token_handle - (arch_t*) if nullptr, all event_loop_run stop
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break(multiplexer_controller_context_t* handle, arch_t* token_handle);
     /**
      * @brief   stop all
-     * @param   multiplexer_controller_context_t* handle [IN] handle
-     * @param   size_t concurrent [IN] number of concurrent threads
+     * @param[in] handle - (multiplexer_controller_context_t*) handle
+     * @param[in] concurrent - (size_t) number of concurrent threads
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break_concurrent(multiplexer_controller_context_t* handle, size_t concurrent);
     /**
      * @brief   wait signal
-     * @param   multiplexer_controller_context_t* handle [IN] handle
-     * @param   arch_t token_handle [IN] token
+     * @param[in] handle - (multiplexer_controller_context_t*) handle
+     * @param[in] token_handle - (arch_t) token
      */
     bool event_loop_test_broken(multiplexer_controller_context_t* handle, arch_t token_handle);
     /**
      * @brief   free resource
-     * @param   multiplexer_controller_context_t* handle [IN] handle
-     * @param   arch_t token_handle [IN] token
+     * @param[in] handle - (multiplexer_controller_context_t*) handle
+     * @param[in] token_handle - (arch_t) token
      * @return  error code (see error.hpp)
      */
     return_t event_loop_close(multiplexer_controller_context_t* handle, arch_t token_handle);

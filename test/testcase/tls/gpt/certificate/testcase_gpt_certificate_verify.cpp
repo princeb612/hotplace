@@ -183,7 +183,7 @@ void test_tls13_certificate_verify_signature_failure() {
     tls_session wire_valid_verifier;
     wire_valid_verifier.get_tls_protection().set_tls_version(tls1_3);
     wire_valid_verifier.get_tls_protection().get_protection_context().add_signature_algorithm(expected_scheme);
-    wire_valid_verifier.update_session_status(session_status_server_cert);
+    wire_valid_verifier.update_session_statuses(session_status_server_hello | session_status_server_cert);
     wire_valid_verifier.get_tls_protection().get_key().add(pkey.get(), KID_TLS_SERVER_CERTIFICATE_PUBLIC, crypto_use_t::use_sig, true);
     binary_t valid_wire_message = make_wire_message(signature);
     size_t wire_pos = 0;
@@ -199,7 +199,7 @@ void test_tls13_certificate_verify_signature_failure() {
     tls_session wire_verifier;
     wire_verifier.get_tls_protection().set_tls_version(tls1_3);
     wire_verifier.get_tls_protection().get_protection_context().add_signature_algorithm(expected_scheme);
-    wire_verifier.update_session_status(session_status_server_cert);
+    wire_verifier.update_session_statuses(session_status_server_hello | session_status_server_cert);
     wire_verifier.get_tls_protection().get_key().add(pkey.get(), KID_TLS_SERVER_CERTIFICATE_PUBLIC, crypto_use_t::use_sig, true);
     binary_t tampered_wire_message = make_wire_message(tampered_signature);
     wire_pos = 0;
@@ -210,4 +210,92 @@ void test_tls13_certificate_verify_signature_failure() {
     wire_fatal_alert_count = test_collect_fatal_alerts(wire_verifier, from_server, wire_fatal_alerts);
     _test_case.assert(wire_fatal_alert_count == 1 && wire_fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::decrypt_error}, __FUNCTION__,
                       "CertificateVerify reader queues exactly one fatal decrypt_error");
+}
+
+void test_tls13_certificate_verify_rejects_before_server_hello() {
+    // Scenario under test: a server CertificateVerify arrives before ServerHello, or is locally serialized in that state.
+    // Action: parse a minimal TLS 1.3 CertificateVerify and attempt the same message as a local write after ClientHello only.
+    // Expected: the peer message queues fatal unexpected_message; the local write returns invalid_parameter without an alert or state reset.
+    _test_case.begin("TLS 1.3 CertificateVerify rejects before ServerHello");
+
+    tls_session read_session;
+    read_session.get_tls_protection().set_tls_version(tls1_3);
+    read_session.update_session_status(session_status_client_hello);
+
+    binary_stream message_builder;
+    message_builder.set_endian(true).append(static_cast<uint8>(tls_handshake_type_t::certificate_verify)).append24(uint32(0));
+    const binary_t& message = message_builder.get();
+
+    size_t pos = 0;
+    tls_handshake* parsed = tls_handshake::read(&read_session, from_server, message.data(), message.size(), pos);
+    _test_case.assert(nullptr == parsed, __FUNCTION__, "reject peer CertificateVerify before ServerHello");
+    if (nullptr != parsed) {
+        parsed->release();
+    }
+
+    std::set<tls_alertdesc_t> read_alerts;
+    size_t read_alert_count = test_collect_fatal_alerts(read_session, from_server, read_alerts);
+    _test_case.assert(1 == read_alert_count && read_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unexpected_message}, __FUNCTION__,
+                      "queue exactly one fatal unexpected_message for premature peer CertificateVerify");
+    _test_case.assert(0 == read_session.get_session_status(), __FUNCTION__, "terminate peer handshake after premature CertificateVerify");
+
+    tls_session write_session;
+    write_session.get_tls_protection().set_tls_version(tls1_3);
+    write_session.update_session_status(session_status_client_hello);
+
+    tls_handshake_certificate_verify write_handshake(&write_session);
+    binary_t serialized;
+    return_t write_ret = write_handshake.write(from_server, serialized);
+    _test_case.assert(errorcode_t::invalid_parameter == write_ret, __FUNCTION__, "reject local CertificateVerify serialization before ServerHello");
+    _test_case.assert(serialized.empty(), __FUNCTION__, "do not emit a premature CertificateVerify");
+    std::set<tls_alertdesc_t> write_alerts;
+    size_t write_alert_count = test_collect_fatal_alerts(write_session, from_server, write_alerts);
+    _test_case.assert(0 == write_alert_count && write_alerts.empty(), __FUNCTION__, "do not queue a peer-facing alert for local serialization failure");
+    _test_case.assert(session_status_client_hello == write_session.get_session_status(), __FUNCTION__, "preserve local handshake state after serialization failure");
+}
+
+void test_tls12_certificate_verify_requires_client_key_exchange() {
+    // Scenario: A TLS 1.2 client CertificateVerify is received or serialized before ClientKeyExchange.
+    // Action: Provide all earlier server-flight and client-certificate status bits, but omit ClientKeyExchange.
+    // Expected: Reject the peer message with unexpected_message and reject local serialization without alert or state mutation.
+    _test_case.begin("TLS 1.2 CertificateVerify requires ClientKeyExchange");
+
+    const uint32 prior_status = session_status_client_hello | session_status_server_hello | session_status_server_cert | session_status_server_key_exchange |
+                                session_status_server_hello_done | session_status_client_cert;
+
+    tls_session read_session;
+    read_session.set_type(session_type_t::tls);
+    read_session.get_tls_protection().set_tls_version(tls1_2);
+    read_session.update_session_statuses(prior_status);
+
+    binary_stream message_builder;
+    message_builder.set_endian(true).append(static_cast<uint8>(tls_handshake_type_t::certificate_verify)).append24(uint32(0));
+    const binary_t& message = message_builder.get();
+
+    size_t pos = 0;
+    tls_handshake* parsed = tls_handshake::read(&read_session, from_client, message.data(), message.size(), pos);
+    _test_case.assert(nullptr == parsed, __FUNCTION__, "reject peer CertificateVerify before ClientKeyExchange");
+    if (nullptr != parsed) {
+        parsed->release();
+    }
+    std::set<tls_alertdesc_t> read_alerts;
+    size_t read_alert_count = test_collect_fatal_alerts(read_session, from_client, read_alerts);
+    _test_case.assert(1 == read_alert_count && read_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unexpected_message}, __FUNCTION__,
+                      "queue exactly one fatal unexpected_message for premature peer CertificateVerify");
+    _test_case.assert(0 == read_session.get_session_status(), __FUNCTION__, "terminate peer handshake after premature CertificateVerify");
+
+    tls_session write_session;
+    write_session.set_type(session_type_t::tls);
+    write_session.get_tls_protection().set_tls_version(tls1_2);
+    write_session.update_session_statuses(prior_status);
+
+    tls_handshake_certificate_verify write_handshake(&write_session);
+    binary_t serialized;
+    return_t write_ret = write_handshake.write(from_client, serialized);
+    _test_case.assert(errorcode_t::invalid_parameter == write_ret, __FUNCTION__, "reject local CertificateVerify before ClientKeyExchange");
+    _test_case.assert(serialized.empty(), __FUNCTION__, "do not emit a premature CertificateVerify");
+    std::set<tls_alertdesc_t> write_alerts;
+    size_t write_alert_count = test_collect_fatal_alerts(write_session, from_client, write_alerts);
+    _test_case.assert(0 == write_alert_count && write_alerts.empty(), __FUNCTION__, "do not queue an alert for local serialization failure");
+    _test_case.assert(prior_status == write_session.get_session_status(), __FUNCTION__, "preserve local handshake state after serialization failure");
 }

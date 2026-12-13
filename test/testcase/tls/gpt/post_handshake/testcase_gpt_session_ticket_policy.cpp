@@ -503,18 +503,23 @@ static bool test_tls12_client_hello_session_id_length_bounds(const char* functio
         _test_case.assert(false, function_name, "locate the 32-byte Session ID in the serialized ClientHello");
         return false;
     }
-    malformed_client_hello_wire[client_session_id_length_offset] = 33;
-    malformed_client_hello_wire.insert(malformed_client_hello_wire.begin() + client_cipher_suite_length_offset, 0x67);
-    uint16 client_record_length = static_cast<uint16>((static_cast<uint16>(malformed_client_hello_wire[3]) << 8) | malformed_client_hello_wire[4]);
-    ++client_record_length;
-    malformed_client_hello_wire[3] = static_cast<byte_t>(client_record_length >> 8);
-    malformed_client_hello_wire[4] = static_cast<byte_t>(client_record_length & 0xff);
-    uint32 client_handshake_length =
+    const bool client_session_id_updated = test_replace_wire_bytes(malformed_client_hello_wire, client_session_id_length_offset, binary_t{33});
+    const bool client_byte_inserted = test_insert_wire_bytes(malformed_client_hello_wire, client_cipher_suite_length_offset, binary_t{0x67});
+    _test_case.assert(client_session_id_updated && client_byte_inserted, function_name, "rebuild the malformed ClientHello vector with binary_stream");
+    if (false == (client_session_id_updated && client_byte_inserted)) {
+        return false;
+    }
+    const uint16 client_record_length = static_cast<uint16>((static_cast<uint16>(malformed_client_hello_wire[3]) << 8) | malformed_client_hello_wire[4]);
+    binary_stream client_record_length_wire;
+    client_record_length_wire.set_endian(true).append(static_cast<uint16>(client_record_length + 1));
+    const uint32 client_handshake_length =
         (static_cast<uint32>(malformed_client_hello_wire[6]) << 16) | (static_cast<uint32>(malformed_client_hello_wire[7]) << 8) | malformed_client_hello_wire[8];
-    ++client_handshake_length;
-    malformed_client_hello_wire[6] = static_cast<byte_t>((client_handshake_length >> 16) & 0xff);
-    malformed_client_hello_wire[7] = static_cast<byte_t>((client_handshake_length >> 8) & 0xff);
-    malformed_client_hello_wire[8] = static_cast<byte_t>(client_handshake_length & 0xff);
+    binary_stream client_handshake_length_wire;
+    client_handshake_length_wire.set_endian(true).append24(client_handshake_length + 1);
+    const bool client_record_length_updated = test_replace_wire_bytes(malformed_client_hello_wire, 3, client_record_length_wire.get());
+    const bool client_handshake_length_updated = test_replace_wire_bytes(malformed_client_hello_wire, 6, client_handshake_length_wire.get());
+    _test_case.assert(client_record_length_updated && client_handshake_length_updated, function_name,
+                      "recalculate TLS record and Handshake lengths after ClientHello insertion");
 
     tls_record_handshake incoming_client_hello(&server);
     size_t client_hello_pos = 0;
@@ -643,17 +648,21 @@ static void test_tls12_server_hello_session_id_length_bounds(const char* functio
         _test_case.assert(false, function_name, "locate the 32-byte Session ID in the serialized ServerHello");
         return;
     }
-    server_hello_wire[session_id_length_offset] = 33;
-    server_hello_wire.insert(server_hello_wire.begin() + cipher_suite_offset, 0x67);
-    uint16 record_length = static_cast<uint16>((static_cast<uint16>(server_hello_wire[3]) << 8) | server_hello_wire[4]);
-    ++record_length;
-    server_hello_wire[3] = static_cast<byte_t>(record_length >> 8);
-    server_hello_wire[4] = static_cast<byte_t>(record_length & 0xff);
-    uint32 handshake_length = (static_cast<uint32>(server_hello_wire[6]) << 16) | (static_cast<uint32>(server_hello_wire[7]) << 8) | server_hello_wire[8];
-    ++handshake_length;
-    server_hello_wire[6] = static_cast<byte_t>((handshake_length >> 16) & 0xff);
-    server_hello_wire[7] = static_cast<byte_t>((handshake_length >> 8) & 0xff);
-    server_hello_wire[8] = static_cast<byte_t>(handshake_length & 0xff);
+    const bool session_id_updated = test_replace_wire_bytes(server_hello_wire, session_id_length_offset, binary_t{33});
+    const bool byte_inserted = test_insert_wire_bytes(server_hello_wire, cipher_suite_offset, binary_t{0x67});
+    _test_case.assert(session_id_updated && byte_inserted, function_name, "rebuild the malformed ServerHello vector with binary_stream");
+    if (false == (session_id_updated && byte_inserted)) {
+        return;
+    }
+    const uint16 record_length = static_cast<uint16>((static_cast<uint16>(server_hello_wire[3]) << 8) | server_hello_wire[4]);
+    binary_stream record_length_wire;
+    record_length_wire.set_endian(true).append(static_cast<uint16>(record_length + 1));
+    const uint32 handshake_length = (static_cast<uint32>(server_hello_wire[6]) << 16) | (static_cast<uint32>(server_hello_wire[7]) << 8) | server_hello_wire[8];
+    binary_stream handshake_length_wire;
+    handshake_length_wire.set_endian(true).append24(handshake_length + 1);
+    const bool record_length_updated = test_replace_wire_bytes(server_hello_wire, 3, record_length_wire.get());
+    const bool handshake_length_updated = test_replace_wire_bytes(server_hello_wire, 6, handshake_length_wire.get());
+    _test_case.assert(record_length_updated && handshake_length_updated, function_name, "recalculate TLS record and Handshake lengths after ServerHello insertion");
 
     tls_record_handshake incoming_server_hello(&valid_receiving_client);
     size_t server_hello_pos = 0;

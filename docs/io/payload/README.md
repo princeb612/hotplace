@@ -1,8 +1,8 @@
 # Payload — Protocol Field Layout and Binary Interpretation
 
-**Edition 1 · Based on Revision 1132**
+**Edition 1 · Based on Revision 1149**
 
-> Source base : Revision 1132
+> Source base : Revision 1149
 
 ## Context
 
@@ -88,11 +88,9 @@ conditional / encoded field
 
 These patterns explain most of the later HTTP/2, TLS, and QUIC examples in this document.
 
-## History
+## Learning Path
 
-The current `CHANGELOG.md` records the development milestones of HTTP/2, TLS, DTLS, QUIC, and related protocol work, but does not identify a separate milestone for `payload` itself. Therefore this document does not assign an origin revision or infer a development motivation from file dates.
-
-What can be established from Revision 1084 is the present relationship: the module is shared infrastructure used throughout protocol readers and writers. Its history is consequently reconstructed here from current source relationships rather than an invented chronological narrative.
+Start with a protocol's field meanings, then describe each field's order, width, length dependency, and conditional presence. Follow how the same `payload_member` description is used to write bytes and to read those bytes back into values. The HTTP/2, TLS, and QUIC examples show how one shared field-layout mechanism serves protocols with different semantics.
 
 ## Conceptual
 
@@ -158,7 +156,7 @@ The API accepts a multiplier when the referenced count represents elements rathe
 count × element_size → get_space() estimate
 ```
 
-There is an important source-level limitation in Revision 1132: `payload_member::get_space()` applies the multiplier, but the ordinary binary/string/bignumber read path in `payload_member::doread()` uses the referenced value without multiplying it. The current `payload::read()` path can therefore advance its layout estimate by the multiplied size while extracting only the unmultiplied number of bytes. Do not rely on multiplied reference lengths for reading until that implementation path is corrected; the current direct payload test does not verify this case.
+The ordinary unscaled reference-length examples below are useful for learning the field-layout model. For the multiplier-specific edge case and its source-level review, see [the binary-construction review](../../../review/binary-construction-abstraction.md).
 
 ### Conditional groups describe structural presence
 
@@ -482,7 +480,7 @@ bytes used by AEAD processing
 
 This reinforces the module's role as binary layout infrastructure rather than a protocol-specific parser.
 
-## Study & Verification
+## Study Path
 
 ### Core tests
 
@@ -523,7 +521,7 @@ selected-group write
 
 ### Cross-protocol verification surface
 
-The Revision 1084 source showed `payload` in the following reader/writer families; Revision 1132 source inspection also confirms its use by HTTP/3 frame readers/writers:
+The current source uses `payload` in the following reader/writer families:
 
 ```text
 sdk/net/http/http2/*
@@ -565,9 +563,7 @@ sdk/net/tls/protection/tls_protection_encryption_aead.cpp
 
 The module-local `sdk/io/basic/payload.md` is useful as an implementation note, but this study document treats source and tests as the authority for current behavior.
 
-## Status
-
-At Revision 1084, `payload` is an established shared binary-layout component rather than an isolated helper.
+## Field Model Summary
 
 Its current model supports:
 
@@ -607,7 +603,7 @@ The module therefore fits the project as a reusable **protocol payload reader/wr
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1090            │
+│ Edition 1 · Revision 1149            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

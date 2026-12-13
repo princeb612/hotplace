@@ -7,6 +7,13 @@
 
 #include "testcase_gpt_common.hpp"
 
+static void test_prepare_ee_after_final_server_hello(tls_session& session) {
+    session.update_session_status(session_status_client_hello);
+    session.update_session_status(session_status_server_hello);
+    session.get_session_info(from_client).set_status(tls_handshake_type_t::server_hello);
+    session.get_session_info(from_server).set_status(tls_handshake_type_t::server_hello);
+}
+
 void test_tls13_encrypted_extensions_failure_after_hrr_disables_client_protection() {
     // Scenario under test: a fatal EncryptedExtensions error after HRR retires any residual client protection.
     // Action: process an invalid EncryptedExtensions message after HRR with client-direction protection active.
@@ -40,9 +47,9 @@ void test_tls13_encrypted_extensions_failure_after_hrr_disables_client_protectio
     size_t pos = 0;
     return_t ret = encrypted_extensions.read(from_server, wire.data(), wire.size(), pos);
 
-    size_t illegal_parameter_count = test_count_fatal_alert(session, from_server, tls_alertdesc_t::illegal_parameter);
-    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject early_data acceptance after HRR");
-    _test_case.assert(1 == illegal_parameter_count, __FUNCTION__, "report exactly one fatal illegal_parameter for early_data acceptance after HRR");
+    size_t unexpected_message_count = test_count_fatal_alert(session, from_server, tls_alertdesc_t::unexpected_message);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject EncryptedExtensions before the final ServerHello after HRR");
+    _test_case.assert(1 == unexpected_message_count, __FUNCTION__, "report exactly one fatal unexpected_message for EncryptedExtensions after HRR");
     _test_case.assert(tls_flow_t::one_rtt == protection.get_flow(), __FUNCTION__, "clear HRR flow after fatal EncryptedExtensions failure");
     _test_case.assert(false == session.get_session_info(from_client).apply_protection(), __FUNCTION__, "disable residual client-direction protection after HRR failure");
     _test_case.assert(secrets.get(tls_secret_t::resumption_early).empty(), __FUNCTION__, "clear the provisional PSK Early Secret after EncryptedExtensions failure");
@@ -99,6 +106,7 @@ void test_tls13_encrypted_extensions_failure_clears_selected_psk_state() {
     secrets.assign(tls_secret_t::c_e_traffic_iv, binary_t(12, 0xaa));
     secrets.assign(tls_secret_t::c_hs_traffic, binary_t(32, 0xbb));
 
+    test_prepare_ee_after_final_server_hello(session);
     session.get_session_info(from_client).begin_protection();
     session.set_recordno(from_client, 7);
 
@@ -139,6 +147,7 @@ void test_tls13_server_rejects_early_data_for_nonzero_selected_identity() {
     protection.set_cipher_suite(0x1301);
     protection.set_flow(tls_flow_t::zero_rtt);
     protection.reset_transcript_hash(&session);
+    test_prepare_ee_after_final_server_hello(session);
     session.get_keyvalue().set(session_server_psk_selected_identity, 1);
 
     // EncryptedExtensions containing an empty early_data extension.
@@ -159,6 +168,7 @@ void test_tls13_server_rejects_early_data_for_nonzero_selected_identity() {
     unsolicited_protection.set_cipher_suite(0x1301);
     unsolicited_protection.set_flow(tls_flow_t::zero_rtt);
     unsolicited_protection.reset_transcript_hash(&unsolicited_session);
+    test_prepare_ee_after_final_server_hello(unsolicited_session);
     unsolicited_session.get_keyvalue().set(session_server_psk_selected_identity, 0);
     tls_handshake_encrypted_extensions unsolicited_encrypted_extensions(&unsolicited_session);
     size_t unsolicited_pos = 0;
@@ -585,7 +595,7 @@ void test_tls13_encrypted_extensions_rejects_truncated_extension_header() {
     auto& protection = session.get_tls_protection();
     protection.set_tls_version(tls1_3);
     protection.set_cipher_suite(0x1301);
-    session.update_session_status(session_status_server_hello);
+    test_prepare_ee_after_final_server_hello(session);
 
     // The extension vector declares one byte, which cannot contain an extension
     // header. The handshake message itself is complete and fully length-bounded.

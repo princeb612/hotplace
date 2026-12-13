@@ -46,8 +46,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief   hint
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hint_advisor_t& hint [out]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] hint - (hint_advisor_t&)
      * @sa      ktyof_evp_pkey
      */
     return_t hintof_pkey(const EVP_PKEY* pkey, hint_advisor_t& hint) const;
@@ -60,8 +60,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief find blockcipher hint
-     * @param crypt_algorithm_t alg [in]
-     * @return hint_blockcipher_t*
+     * @param[in] alg - (crypt_algorithm_t)
+     * @return Pointer to the matching block-cipher hint, or nullptr when alg has no registered hint.
      * @remarks EVP_CIPHER_CTX_block_size works wrong ?
      * @example
      *      crypto_advisor* advisor = crypto_advisor::get_instance ();
@@ -76,15 +76,15 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const hint_blockcipher_t* hintof_blockcipher(crypto_scheme_t scheme) const;
     /**
      * @brief find blockcipher hint
-     * @param const EVP_CIPHER* cipher [in]
+     * @param[in] cipher - (const EVP_CIPHER*)
      */
     const hint_blockcipher_t* find_evp_cipher(const EVP_CIPHER* cipher) const;
 
     /**
      * @brief find cipher method
-     * @param crypt_algorithm_t algorithm [in] crypt_algorithm_t
-     * @param crypt_mode_t mode [in] crypt_mode_t
-     * @return EVP_CIPHER*
+     * @param[in] algorithm - (crypt_algorithm_t) crypt_algorithm_t
+     * @param[in] mode - (crypt_mode_t) crypt_mode_t
+     * @return Pointer to the OpenSSL cipher implementation, or nullptr when the requested cipher is unavailable.
      * @remarks
      *          const EVP_CIPHER* aes_128_cbc = find_evp_cipher (crypt_algorithm_t::aes128, crypt_mode_t::cbc); // EVP_aes_128_cbc ()
      *
@@ -96,7 +96,7 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const EVP_CIPHER* find_evp_cipher(const std::string& name) const;
     /**
      * @brief hint
-     * @param const char* name [in] ex. "aes-128-cbc"
+     * @param[in] name - (const char*) ex. "aes-128-cbc"
      */
     const hint_cipher_t* hintof_cipher(const char* name) const;
     const hint_cipher_t* hintof_cipher(const std::string& name) const;
@@ -104,14 +104,14 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const hint_cipher_t* hintof_cipher(crypto_scheme_t scheme) const;
     /**
      * @brief hint
-     * @param const EVP_CIPHER* cipher [in]
+     * @param[in] cipher - (const EVP_CIPHER*)
      */
     const hint_cipher_t* hintof_cipher(const EVP_CIPHER* cipher) const;
     /**
      * @brief find cipher string
-     * @param crypt_algorithm_t algorithm [in] crypt_algorithm_t
-     * @param crypt_mode_t mode [in] crypt_mode_t
-     * @return const char*
+     * @param[in] algorithm - (crypt_algorithm_t) crypt_algorithm_t
+     * @param[in] mode - (crypt_mode_t) crypt_mode_t
+     * @return The registered cipher name, or nullptr when no name is available.
      * @remarks
      *          const char* cipher_string = advisor->nameof_cipher (crypt_algorithm_t::aes128, crypt_mode_t::cbc);
      *          // return "aes-128-cbc"
@@ -138,8 +138,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief find md method
-     * @param hash_algorithm_t algorithm [in] hash_algorithm_t
-     * @return EVP_MD*
+     * @param[in] algorithm - (hash_algorithm_t) hash_algorithm_t
+     * @return Pointer to the OpenSSL digest implementation, or nullptr when the requested digest is unavailable.
      * @remarks
      *          const EVP_MD* sha3_512 = (const EVP_MD*) find_evp_md (hash_algorithm_t::sha3_512); // EVP_sha3_512 ()
      */
@@ -154,8 +154,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief find md string
-     * @param hash_algorithm_t algorithm [in] hash_algorithm_t
-     * @return const char*
+     * @param[in] algorithm - (hash_algorithm_t) hash_algorithm_t
+     * @return The registered digest name, or nullptr when no name is available.
      * @remarks
      *          const char* md_string = advisor->nameof_md (hash_algorithm_t::sha3_256);
      *          // return "sha3-256"
@@ -189,25 +189,25 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     return_t for_each_curve_hint(std::function<void(const hint_curve_t*)> f) const;
     /**
      * @brief hint
-     * @param uint32 nid [in] see ec_curve_t
+     * @param[in] nid - (uint32) see ec_curve_t
      *          NID_X9_62_prime256v1, NID_secp384r1, NID_secp521r1, NID_ED25519, NID_ED448, NID_X25519, NID_X448
-     * @return const hint_curve_t*
+     * @return Pointer to the matching elliptic-curve hint, or nullptr when nid is not registered.
      * @sa hintof_curve
      */
     const hint_curve_t* hintof_curve_nid(uint32 nid) const;
 
     /**
      * @brief hint (syn. hintof_curve)
-     * @param const char* name [in]
+     * @param[in] name - (const char*)
      * @remarks cover NIST, X9.62, X9.63, SEC
      */
     const hint_curve_t* hintof_curve_name(const char* name) const;
     const hint_curve_t* hintof_curve_name(const std::string& name) const;
     /**
      * @brief hint (syn. hintof_curve_name)
-     * @param const char* curve [in]
+     * @param[in] curve - (const char*)
      *          "P-256" series, "Ed25519", "Ed448", "X25519", "X448"
-     * @return const hint_curve_t*
+     * @return Pointer to the matching elliptic-curve hint, or nullptr when curve is not registered.
      * @sa hintof_curve_nid
      * @remarks cover NIST, X9.62, X9.63, SEC
      */
@@ -220,8 +220,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const hint_curve_t* hintof_curve_eckey(const EVP_PKEY* pkey) const;
     /**
      * @brief nid
-     * @param const char* curve [in] P-256, P-384, P521, Ed25519, Ed448, X25519, X448
-     * @param uint32& nid [out]
+     * @param[in] curve - (const char*) P-256, P-384, P521, Ed25519, Ed448, X25519, X448
+     * @param[out] nid - (uint32&)
      *    415 : NID_X9_62_prime256v1 (prime256v1)
      *    715 : NID_secp384r1 (secp384r1)
      *    716 : NID_secp521r1 (secp521r1)
@@ -238,8 +238,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief kty
-     * @param const char* curve [in] P-256, P-384, P521, Ed25519, Ed448, X25519, X448
-     * @param uint32& kty [out]
+     * @param[in] curve - (const char*) P-256, P-384, P521, Ed25519, Ed448, X25519, X448
+     * @param[out] kty - (uint32&)
      * @return error code (see error.hpp)
      * @remarks
      *          --------------------------------+----------------
@@ -250,8 +250,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     return_t ktyof_ec_curve(const char* curve, uint32& kty) const;
     /**
      * @brief kty
-     * @param const EVP_PKEY* pkey [in]
-     * @param std::string& kty [out]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] kty - (std::string&)
      *          oct
      *          RSA
      *          EC
@@ -261,15 +261,15 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     return_t ktyof_ec_curve(const EVP_PKEY* pkey, std::string& kty) const;
     /**
      * @brief kty
-     * @param const EVP_PKEY* pkey [in]
-     * @param crypto_kty_t& kty [out] crypto_kty_t::kty_oct, crypto_kty_t::kty_rsa, crypto_kty_t::kty_ec, crypto_kty_t::kty_okp
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] kty - (crypto_kty_t&) crypto_kty_t::kty_oct, crypto_kty_t::kty_rsa, crypto_kty_t::kty_ec, crypto_kty_t::kty_okp
      * @return error code (see error.hpp)
      */
     // return_t ktyof_ec_curve(const EVP_PKEY* pkey, crypto_kty_t& kty) const;
     /**
      * @brief "alg" from key
-     * @param const EVP_PKEY* pkey [in]
-     * @param std::string& curve_name [out]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] curve_name - (std::string&)
      *          "P-256", "P384", "P-521", "Ed25519", "Ed448", "X25519", "X448"
      * @return error code (see error.hpp)
      * @example
@@ -288,16 +288,16 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief hint
-     * @param signature_t sig [in]
+     * @param[in] sig - (signature_t)
      *          signature_t::hs256 series, signature_t::rs256 series, signature_t::es256 series, signature_t::ps256 series, signature_t::eddsa
-     * @return const hint_signature_t*
+     * @return Pointer to the matching signature hint, or nullptr when sig is not registered.
      */
     const hint_signature_t* hintof_signature(signature_t sig) const;
     /**
      * @brief kind of
-     * @param const EVP_PKEY* pkey [in]
-     * @param signature_t sig [in]
-     * @return true if match, false if not
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] sig - (signature_t)
+     * @return True when pkey is compatible with the specified signature scheme; false otherwise.
      */
     bool is_kindof(const EVP_PKEY* pkey, signature_t sig) const;
 
@@ -309,7 +309,7 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief TLS signature scheme
-     * @param uint16 scheme [in] tls_sigscheme_t
+     * @param[in] scheme - (uint16) tls_sigscheme_t
      */
     const hint_sigscheme_t* hintof_sigscheme(signature_t scheme) const;
     const hint_sigscheme_t* hintof_sigscheme(tls_sigscheme_t scheme) const;
@@ -326,8 +326,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief   kty
-     * @param   crypto_kty_t kty [in]
-     * @param   std::string& name [out]
+     * @param[in] kty - (crypto_kty_t)
+     * @param[out] name - (std::string&)
      */
     return_t nameof_kty(crypto_kty_t kty, std::string& name) const;
     const char* nameof_kty(crypto_kty_t kty) const;
@@ -366,60 +366,60 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief hint
-     * @param jwa_t alg [in]
+     * @param[in] alg - (jwa_t)
      *          jwa_t::rsa_1_5, jwa_t::rsa_oaep, jwa_t::rsa_oaep_256,jwa_t::a128kw series,
      *          jwa_t::ecdh_es, jwa_t::ecdh_es_a128kw series,
      *          jwa_t::a128gcmkw series, jwa_t::pbes2_hs256_a128kw series
-     * @return const hint_jose_encryption_t*
+     * @return Pointer to the matching JOSE algorithm hint, or nullptr when alg is not registered.
      * @example
      *          const hint_jose_encryption_t* alg_info = advisor->hintof_jose_algorithm (alg);
      */
     const hint_jose_encryption_t* hintof_jose_algorithm(jwa_t alg) const;
     /**
      * @brief hint
-     * @param jwe_t enc [in]
+     * @param[in] enc - (jwe_t)
      *          jwe_t::a128cbc_hs256 series, jwe_t::a128gcm series
-     * @return const hint_jose_encryption_t*
+     * @return Pointer to the matching JWE encryption hint, or nullptr when enc is not registered.
      * @example
      *          const hint_jose_encryption_t* enc_info = advisor->hintof_jose_encryption (enc);
      */
     const hint_jose_encryption_t* hintof_jose_encryption(jwe_t enc) const;
     /**
      * @brief hint
-     * @param jws_t sig [in]
+     * @param[in] sig - (jws_t)
      *          jws_t::hs256 series, jws_t::rs256 series, jws_t::es256 series, jws_t::ps256 series, jws_t::eddsa
-     * @return const hint_signature_t*
+     * @return Pointer to the matching JWS signature hint, or nullptr when sig is not registered.
      */
     const hint_signature_t* hintof_jose_signature(jws_t sig) const;
     /**
      * @brief hint
-     * @param const char* alg [in]
+     * @param[in] alg - (const char*)
      *          "RSA1_5", "RSA-OAEP", "RSA-OAEP-256",
      *          "A128KW" series,
      *          "ECDH-ES", "ECDH-ES+A128KW" series,
      *          "A128GCMKW" series,
      *          "PBES2-HS256+A128KW" series
-     * @return const hint_jose_encryption_t*
+     * @return Pointer to the matching JOSE algorithm hint, or nullptr when alg is not registered.
      */
     const hint_jose_encryption_t* hintof_jose_algorithm(const char* alg) const;
     /**
      * @brief hint
-     * @param const char* enc [in]
+     * @param[in] enc - (const char*)
      *          "A128CBC-HS256" series, "A128GCM" series
-     * @return const hint_jose_encryption_t*
+     * @return Pointer to the matching JWE encryption hint, or nullptr when enc is not registered.
      */
     const hint_jose_encryption_t* hintof_jose_encryption(const char* enc) const;
     /**
      * @brief hint
-     * @param const char* sig [in]
+     * @param[in] sig - (const char*)
      *          "HS256" series, "RS256" series, "ES256" series, "PS256" series, "EdDSA"
-     * @return const hint_signature_t*
+     * @return Pointer to the matching JWS signature hint, or nullptr when sig is not registered.
      */
     const hint_signature_t* hintof_jose_signature(const char* sig) const;
     /**
      * @brief JWA
-     * @param jwa_t alg [in]
-     * @return
+     * @param[in] alg - (jwa_t)
+     * @return The JWA algorithm name for alg, or nullptr when no mapping exists.
      *          RSA1_5
      *          RSA-OAEP
      *          RSA-OAEP-256
@@ -441,8 +441,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const char* nameof_jose_algorithm(jwa_t alg) const;
     /**
      * @brief JWE
-     * @param jwe_t enc [in]
-     * @return
+     * @param[in] enc - (jwe_t)
+     * @return The JWE content-encryption name for enc, or nullptr when no mapping exists.
      *          A128CBC-HS256
      *          A192CBC-HS384
      *          A256CBC-HS512
@@ -453,8 +453,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const char* nameof_jose_encryption(jwe_t enc) const;
     /**
      * @brief JWS
-     * @param jws_t enc [in]
-     * @return
+     * @param[in] sig - (jws_t)
+     * @return The JWS signature algorithm name for sig, or nullptr when no mapping exists.
      *          HS256
      *          HS384
      *          HS512
@@ -472,8 +472,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const char* nameof_jose_signature(jws_t sig) const;
     /**
      * @brief type
-     * @param const char* alg [in]
-     * @param jwa_t& type [out]
+     * @param[in] alg - (const char*)
+     * @param[out] type - (jwa_t&)
      * @remarks
      *          --------------------+-----------------------------
      *          "RSA1_5"            | jwa_t::rsa_1_5
@@ -498,8 +498,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     return_t typeof_jose_algorithm(const char* alg, jwa_t& type) const;
     /**
      * @brief type
-     * @param const char* enc [in]
-     * @param jwe_t& type [out]
+     * @param[in] enc - (const char*)
+     * @param[out] type - (jwe_t&)
      * @remarks
      *          --------------------+------------------------
      *          "A128CBC-HS256"     | jwe_t::a128cbc_hs256
@@ -513,8 +513,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     return_t typeof_jose_encryption(const char* enc, jwe_t& type) const;
     /**
      * @brief type
-     * @param const char* sig [in]
-     * @param jws_t& type [out]
+     * @param[in] sig - (const char*)
+     * @param[out] type - (jws_t&)
      * @remarks
      *          --------------------+-----------
      *          "HS256"             | jws_t::hs256
@@ -535,30 +535,30 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     return_t typeof_jose_signature(const char* sig, jws_t& type) const;
     /**
      * @brief kind of
-     * @param const EVP_PKEY* pkey [in]
-     * @param tls_group_t group [in]
-     * @return true if match, false if not
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] group - (tls_group_t)
+     * @return True when pkey is compatible with the specified TLS group; false otherwise.
      */
     bool is_kindof(const EVP_PKEY* pkey, tls_group_t group) const;
     /**
      * @brief kind of
-     * @param const EVP_PKEY* pkey [in]
-     * @param jwa_t alg [in]
-     * @return true if match, false if not
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] alg - (jwa_t)
+     * @return True when pkey is compatible with the specified JWA algorithm; false otherwise.
      */
     bool is_kindof(const EVP_PKEY* pkey, jwa_t alg) const;
     /**
      * @brief kind of
-     * @param const EVP_PKEY* pkey [in]
-     * @param jws_t sig [in]
-     * @return true if match, false if not
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] sig - (jws_t)
+     * @return True when pkey is compatible with the specified JWS signature algorithm; false otherwise.
      */
     bool is_kindof(const EVP_PKEY* pkey, jws_t sig) const;
     /**
      * @brief kind of
-     * @param const EVP_PKEY* pkey [in]
-     * @param const char* alg [in] JOSE algorithm/signature
-     * @return true if match, false if not
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] alg - (const char*) JOSE algorithm/signature
+     * @return True when pkey is compatible with the named JOSE algorithm or signature; false otherwise.
      */
     bool is_kindof(const EVP_PKEY* pkey, const char* alg) const;
 
@@ -581,15 +581,15 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     return_t for_each_cose(std::function<void(const hint_cose_algorithm_t*)> f) const;
     /**
      * @brief hint
-     * @param cose_alg_t sig [in]
-     * @return const hint_cose_algorithm_t*
+     * @param[in] alg - (cose_alg_t)
+     * @return Pointer to the matching COSE algorithm hint, or nullptr when alg is not registered.
      */
     const hint_cose_algorithm_t* hintof_cose_algorithm(cose_alg_t alg) const;
     const hint_cose_algorithm_t* hintof_cose_algorithm(int32 alg) const;
     /**
      * @brief hint
-     * @param const char* alg [in]
-     * @return const hint_cose_algorithm_t*
+     * @param[in] alg - (const char*)
+     * @return Pointer to the matching COSE algorithm hint, or nullptr when alg is not registered.
      */
     const hint_cose_algorithm_t* hintof_cose_algorithm(const char* alg) const;
     const hint_cose_algorithm_t* hintof_cose_algorithm(const std::string& alg) const;
@@ -602,9 +602,9 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     const char* nameof_cose_algorithm(cose_alg_t alg) const;
     /**
      * @brief kind of
-     * @param const EVP_PKEY* pkey [in]
-     * @param cose_alg_t alg [in]
-     * @return true if match, false if not
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] alg - (cose_alg_t)
+     * @return True when pkey is compatible with the specified COSE algorithm; false otherwise.
      */
     bool is_kindof(const EVP_PKEY* pkey, cose_alg_t alg) const;
 
@@ -622,8 +622,8 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
     ///////////////////////////////////////////////////////////////////////////
     /**
      * @brief hint
-     * @param uint16 group [in] TLS supported group
-     * @return const hint_curve_t*
+     * @param[in] group - (uint16) TLS supported group
+     * @return Pointer to the matching TLS curve hint, or nullptr when group is not registered.
      */
     const hint_curve_t* hintof_curve_tls_group(tls_group_t group) const;
     const hint_group_t* hintof_tls_group(tls_group_t group) const;
@@ -770,9 +770,9 @@ class HOTPLACE_CRYPTO_API crypto_advisor {
 
     /**
      * @brief   cookie secret
-     * @param   uint8 key [in] 0 reserved (for DTLS cookie)
-     * @param   size_t secret_size [in]
-     * @param   binary_t& secret [out]
+     * @param[in] key - (uint8) 0 reserved (for DTLS cookie)
+     * @param[in] secret_size - (size_t)
+     * @param[out] secret - (binary_t&)
      * @example
      *          advisor->get_cookie_secret(1, 16, secret); // generate 16 bytes
      *          advisor->get_cookie_secret(1, 16, secret); // read generated secret, secret_size ignored

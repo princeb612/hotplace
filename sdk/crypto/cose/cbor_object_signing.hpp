@@ -25,43 +25,43 @@ class HOTPLACE_CRYPTO_API cbor_object_signing {
 
     /**
      * @brief   sign
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   cose_alg_t method [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] method - (cose_alg_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return  error code (see error.hpp)
      * @remarks see json_object_signing_encryption::sign
      */
     static return_t sign(cose_context_t* handle, crypto_key* key, cose_alg_t method, const binary_t& input, binary_t& output);
     /**
      * @brief   sign
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   std::list<cose_alg_t> methods [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] methods - (std::list<cose_alg_t>)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return  error code (see error.hpp)
      * @remarks see json_object_signing_encryption::sign
      */
     static return_t sign(cose_context_t* handle, crypto_key* key, std::list<cose_alg_t> methods, const binary_t& input, binary_t& output);
     /**
      * @brief   mac
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   std::list<cose_alg_t> methods [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] methods - (std::list<cose_alg_t>)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return  error code (see error.hpp)
      */
     static return_t mac(cose_context_t* handle, crypto_key* key, std::list<cose_alg_t> methods, const binary_t& input, binary_t& output);
 
     /**
      * @brief   verify with kid
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   const binary_t& input [in] CBOR
-     * @param   bool& result [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&) CBOR
+     * @param[out] result - (bool&)
      * @return  error code (see error.hpp)
      * @remarks see json_object_signing_encryption::verify
      */

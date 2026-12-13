@@ -2,7 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 frame type, flag, SETTINGS parameter, and error-code values, plus
+ *         the packed wire structures used for frame headers and setting entries.
  *
  * Revision History
  * Date         Name                Description
@@ -18,7 +19,7 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   frame type
+ * @brief   HTTP/2 frame type values carried in the common frame header.
  * @see
  *          RFC 7540 4. HTTP Frames
  *          RFC 7540 11.2. Frame Type Registry
@@ -38,7 +39,7 @@ enum h2_frame_t : uint8 {
 };
 
 /**
- * @brief   frame flag
+ * @brief   HTTP/2 frame flags; the meaning of each bit depends on the frame type.
  * @see
  *          RFC 7540 6. Frame Definitions
  */
@@ -52,7 +53,7 @@ enum h2_flag_t {
 };
 
 /**
- * @brief   settings frame parameters
+ * @brief   Standard HTTP/2 SETTINGS identifiers.
  * @see
  *          RFC 7540 6.5.2. Defined Settings Parameters
  *          RFC 7540 11.3. Settings Registry
@@ -67,7 +68,7 @@ enum h2_settings_param_t : uint16 {
 };
 
 /**
- * @brief   error codes
+ * @brief   HTTP/2 connection and stream error codes.
  * @see
  *          RFC 7540 7. Error Codes
  *          RFC 7540 11.4. Error Code Registry
@@ -92,9 +93,9 @@ enum h2_errorcodes_t {
 #pragma pack(push, 1)
 
 /**
- * @brief   frame
+ * @brief   Nine-byte HTTP/2 frame header as it appears on the wire.
  * @see
- *          RFC 7540 6. Frame Definitionsz
+ *          RFC 7540 6. Frame Definitions
  */
 typedef struct _http2_frame_header_t {
     byte_t len[3];     // length (24), 2^14, SETTINGS_MAX_FRAME_SIZE 2^24-1
@@ -103,6 +104,7 @@ typedef struct _http2_frame_header_t {
     uint32 stream_id;  // reserved (1), stream identifier (31), client odd-number, server even-number
 } http2_frame_header_t;
 
+/** Wire representation of one six-byte SETTINGS identifier/value pair. */
 typedef struct _http2_setting_t {
     uint16 id;
     uint32 value;

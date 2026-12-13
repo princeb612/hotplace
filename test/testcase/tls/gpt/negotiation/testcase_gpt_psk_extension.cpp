@@ -325,8 +325,10 @@ static void test_tls13_cert_with_extern_psk_rejects_resumption_identity() {
     handshake.get_extensions().add(profile);
 
     // One identity (aa bb), obfuscated_ticket_age zero, and one SHA-256-sized binder.
-    binary_t wire = {0x00, 0x29, 0x00, 0x2d, 0x00, 0x08, 0x00, 0x02, 0xaa, 0xbb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x20};
-    wire.insert(wire.end(), 32, 0x42);
+    const binary_t binder(32, 0x42);
+    binary_stream wire_builder;
+    wire_builder.set_endian(true).append(binary_t{0x00, 0x29, 0x00, 0x2d, 0x00, 0x08, 0x00, 0x02, 0xaa, 0xbb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x20}).append(binder);
+    binary_t wire = wire_builder.get();
 
     tls_extension_client_psk psk(&handshake);
     size_t pos = 0;

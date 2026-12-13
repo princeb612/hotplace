@@ -17,14 +17,14 @@ namespace hotplace {
 namespace net {
 
 const tls_version_hint_t tls_version_hint[] = {
-    {tls_version_t::tls1_3, tls_version_t::tls1_3, 1, flag_kindof_tls, "TLS v1.3"},  //
-    {tls_version_t::tls1_2, tls_version_t::tls1_2, 1, flag_kindof_tls, "TLS v1.2"},  // RFC 5246 A.1.  Record Layer
-    {tls_version_t::tls1_1, tls_version_t::tls1_1, 0, flag_kindof_tls, "TLS v1.1"},  // RFC 4346 A.1. Record Layer
-    {tls_version_t::tls1_0, tls_version_t::tls1_0, 0, flag_kindof_tls, "TLS v1.0"},  // RFC 2246 A.1. Record layer
-    {tls_version_t::dtls1_3, tls_version_t::tls1_3, 1, 0, "DTLS 1.3"},               //
-    {tls_version_t::dtls1_2, tls_version_t::tls1_2, 1, 0, "DTLS 1.2"},               //
-    {tls_version_t::dtls1_1, tls_version_t::tls1_1, 0, 0, "DTLS 1.1"},               //
-    {tls_version_t::dtls1_0, tls_version_t::tls1_0, 0, 0, "DTLS 1.0"},               //
+    {tls_version_t::tls1_3, tls_version_t::tls1_3, tls_flag_support, flag_kindof_tls, "TLS v1.3"},  //
+    {tls_version_t::tls1_2, tls_version_t::tls1_2, tls_flag_support, flag_kindof_tls, "TLS v1.2"},  // RFC 5246 A.1.  Record Layer
+    {tls_version_t::tls1_1, tls_version_t::tls1_1, 0, flag_kindof_tls, "TLS v1.1"},                 // RFC 4346 A.1. Record Layer
+    {tls_version_t::tls1_0, tls_version_t::tls1_0, 0, flag_kindof_tls, "TLS v1.0"},                 // RFC 2246 A.1. Record layer
+    {tls_version_t::dtls1_3, tls_version_t::tls1_3, tls_flag_support, 0, "DTLS 1.3"},               //
+    {tls_version_t::dtls1_2, tls_version_t::tls1_2, tls_flag_support, 0, "DTLS 1.2"},               //
+    {tls_version_t::dtls1_1, tls_version_t::tls1_1, 0, 0, "DTLS 1.1"},                              //
+    {tls_version_t::dtls1_0, tls_version_t::tls1_0, 0, 0, "DTLS 1.0"},                              //
 };
 const size_t sizeof_tls_version_hint = RTL_NUMBER_OF(tls_version_hint);
 

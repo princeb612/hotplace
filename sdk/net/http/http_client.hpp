@@ -2,7 +2,8 @@
 /**
  * @file   http_client.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Synchronous HTTP client facade for URL-based requests and caller-composed
+ *         HTTP requests. The client selects a plain or secure transport from the URL.
  *
  * Revision History
  * Date         Name                Description
@@ -20,33 +21,46 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   simple client
+ * @brief   Synchronous HTTP client.
+ * @details request() performs the connection, request serialization, response read,
+ *          and response parsing. The returned response is reference-counted; release it
+ *          after use. close() releases the client's active transport resources.
  * @sample
  *      // sketch
  *
  *      http_client client;
  *      http_response* response = nullptr;
  *      client.request("https://localhost:9000/", &response); // connect, send, read
- *      // ...
- *      resposne->release();
+ *      // Inspect the response before releasing the returned reference.
+ *      if (nullptr != response) {
+ *          response->release();
+ *      }
  *
  *      http_request request;
  *      request.compose(http_method_t::HTTP_GET, "/");
  *      request.get_http_header().add("Accept-Encoding", "gzip, deflate");
  *      client.request(request, &response);
- *      // ...
- *      response->release();
+ *      // Inspect the response before releasing the returned reference.
+ *      if (nullptr != response) {
+ *          response->release();
+ *      }
  */
 class HOTPLACE_NET_API http_client {
    public:
     http_client();
     ~http_client();
 
+    /** @brief Set the default request URL used by subsequent requests. */
     http_client& set_url(const std::string& url);
+    /** @brief Set the default URL from a previously parsed URL descriptor. */
     http_client& set_url(const url_info_t& url_info);
+    /** @brief Set the transport wait timeout in milliseconds. */
     http_client& set_wto(uint32 milliseconds);
+    /** @brief Issue a request to a URL and return a referenced parsed response. */
     http_client& request(const std::string& url, http_response** response);
+    /** @brief Send a caller-composed request using the currently configured URL. */
     http_client& request(http_request& request, http_response** response);
+    /** @brief Close and release the active client transport. */
     http_client& close();
 
    protected:

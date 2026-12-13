@@ -2,8 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
- *      insecure simple implementation to understand TLS
+ * @desc   Shared data types for the Trial network adapter's asynchronous socket
+ *         producer/consumer and secure-record processing paths.
  *
  * Revision History
  * Date         Name                Description
@@ -20,7 +20,7 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief Queued socket input unit used by the trial producer/consumer path.
+ * @brief Queued socket input unit used by the Trial producer/consumer path.
  *
  * Holds the received bytes in a basic_stream and the source address for
  * datagram transports. The constructor clears the address storage so an

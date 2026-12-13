@@ -34,8 +34,17 @@ return_t tls_handshake_client_key_exchange::do_preprocess(tls_direction_t dir, t
     return_t ret = errorcode_t::success;
     __try2 {
         if (from_client != dir) {
-            ret = errorcode_t::bad_request;
-            __leave2;
+            if (tls_io_operation_t::read == opdir) {
+                auto session = get_session();
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            } else {
+                // A local attempt to send a client-only handshake message from
+                // the server is an API misuse, not a peer protocol violation.
+                ret = errorcode_t::invalid_parameter;
+            }
+            __leave2_trace(ret);
         }
 
         auto session = get_session();

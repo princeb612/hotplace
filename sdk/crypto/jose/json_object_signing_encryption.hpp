@@ -186,34 +186,34 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
 
     /**
      * @brief open
-     * @param jose_context_t** context [out]
-     * @param crypto_key* crypto_key [in]
+     * @param[out] context - (jose_context_t**)
+     * @param[in] crypto_key - (crypto_key*)
      * @return error code (see error.hpp)
      */
     static return_t open(jose_context_t** context, crypto_key* crypto_key);
     /**
      * @brief close
-     * @param jose_context_t* context [in]
+     * @param[in] context - (jose_context_t*)
      * @return error code (see error.hpp)
      */
     static return_t close(jose_context_t* context);
 
     /**
      * @brief option
-     * @param jose_context_t* context [in]
-     * @param uint32 flags [in] see jose_flag_t
+     * @param[in] context - (jose_context_t*)
+     * @param[in] flags - (uint32) see jose_flag_t
      * @return error code (see error.hpp)
      */
     static return_t setoption(jose_context_t* context, uint32 flags);
 
     /**
      * @brief encrypt
-     * @param jose_context_t* context [in]
-     * @param jwe_t enc [in]
-     * @param jwa_t alg [in] support all algorithms including jwa_t::dir, jwa_t::ecdh_es
-     * @param const binary_t& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] enc - (jwe_t)
+     * @param[in] alg - (jwa_t) support all algorithms including jwa_t::dir, jwa_t::ecdh_es
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -242,9 +242,9 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
                              jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief encrypt
-     * @param jose_context_t* context [in]
-     * @param jwe_t enc [in]
-     * @param const std::list <jwa_t>& alg [in]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] enc - (jwe_t)
+     * @param[in] algs - (const std::list<jwa_t>&)
      *  do not support jwa_t::dir, jwa_t::ecdh_es
      *  case "dir"
      *      read cek from HMAC key and then make it the only one cek
@@ -253,9 +253,9 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
      *  case "ECDH-ES"
      *      read cek using ECDH-ES
      *      protected, iv, ciphertext, tag, recipients:[ header {alg:ECDH-ES, epk}, encrypted_key ]
-     * @param const binary_t& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -294,10 +294,10 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
                              jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief decrypt
-     * @param jose_context_t* context [in]
-     * @param const std::string& input [in]
-     * @param binary_t& output [out]
-     * @param bool& result [out]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (binary_t&)
+     * @param[out] result - (bool&)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -313,11 +313,11 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
     static return_t decrypt(jose_context_t* context, const std::string& input, binary_t& output, bool& result);
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param jws_t method [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] method - (jws_t)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -339,11 +339,11 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
                           jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param std::list <jws_t> const& methods [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] methods - (std::list <jws_t> const&)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -369,11 +369,11 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
                           jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param const std::string& protected_header [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] protected_header - (const std::string&)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -393,27 +393,27 @@ class HOTPLACE_CRYPTO_API json_object_signing_encryption {
                          jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param jose_context_t* context [in]
-     * @param std::list<std::string> const& headers [in]
-     * @param const std::string& input [in]
-     * @param std::string& output [out]
-     * @param jose_serialization_t type [inopt]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] headers - (std::list<std::string> const&)
+     * @param[in] input - (const std::string&)
+     * @param[out] output - (std::string&)
+     * @param[in] type - (jose_serialization_t optional)
      * @return error code (see error.hpp)
      */
     static return_t sign(jose_context_t* context, std::list<std::string> const& headers, const std::string& input, std::string& output,
                          jose_serialization_t type = jose_serialization_t::jose_compact);
     /**
      * @brief verify
-     * @param jose_context_t* context [in]
-     * @param const std::string& input [in]
-     * @param bool& result [out]
+     * @param[in] context - (jose_context_t*)
+     * @param[in] input - (const std::string&)
+     * @param[out] result - (bool&)
      * @return error code (see error.hpp)
      */
     static return_t verify(jose_context_t* context, const std::string& input, bool& result);
 
     /**
      * @brief clear/reset
-     * @param jose_context_t* context [in]
+     * @param[in] context - (jose_context_t*)
      */
     static return_t clear_context(jose_context_t* context);
 };

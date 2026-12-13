@@ -204,6 +204,8 @@ class HOTPLACE_NET_API tls_protection {
     protection_context& get_protection_context();
 
     crypto_key& get_key();
+    /** Erase ephemeral TLS 1.3 key-share keys and the derived shared secret after Server Finished. */
+    void clear_keyshare_material();
     crypto_keyexchange& get_keyexchange();
 
     void use_pre_master_secret(bool use);
@@ -318,12 +320,12 @@ class HOTPLACE_NET_API tls_protection {
     return_t get_cbc_hmac_key(tls_session* session, tls_direction_t dir, tls_secret_t& key, tls_secret_t& mackey);
     /**
      * @brief Encrypt plaintext for the selected wire direction and protection space.
-     * @param tls_session* session [in]
-     * @param tls_direction_t dir [in]
-     * @param const binary_t& plaintext [in]
-     * @param binary_t& ciphertext [out]
-     * @param const binary_t& additional [in] content header + IV in CBC, AAD in CCM/CCM_8/GCM
-     * @param binary_t& tag [out]
+     * @param[in] session - (tls_session*)
+     * @param[in] dir - (tls_direction_t)
+     * @param[in] plaintext - (const binary_t&)
+     * @param[out] ciphertext - (binary_t&)
+     * @param[in] additional - (const binary_t&) content header + IV in CBC, AAD in CCM/CCM_8/GCM
+     * @param[out] tag - (binary_t&)
      * @remarks
      *          RFC 5246 6.2.3.2.  CBC Block Cipher
      *          RFC 5246 6.2.3.3.  AEAD Ciphers
@@ -368,15 +370,17 @@ class HOTPLACE_NET_API tls_protection {
     ///////////////////////////////////////////////////////////////////////////
     /**
      * @brief Calculate or verify handshake-dependent key material.
-     * @param session Session whose negotiated state and secrets are used.
-     * @param type Handshake message that determines the key-schedule transition.
+     * @param[in] session - (tls_session*) Session whose negotiated state and secrets are used.
+     * @param[in] type - (tls_handshake_type_t) Handshake message that determines the key-schedule transition.
      */
     return_t calc(tls_session* session, tls_handshake_type_t type, tls_direction_t dir);
     return_t calc_keyblock(hash_algorithm_t hmac_alg, const binary_t& master_secret, const binary_t& client_hello_random, const binary_t& server_hello_random, uint16 cs);
-    return_t calc_psk_binder(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk = false);
-    return_t calc_psk_binder(tls_session* session, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk = false);
-    return_t calc_psk(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk = false);
-    return_t calc_psk(tls_session* session, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk = false);
+    return_t calc_psk_binder(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk = false,
+                             bool imported_psk = false);
+    return_t calc_psk_binder(tls_session* session, const binary_t& binder_hash, binary_t& psk_binder, bool external_psk = false, bool imported_psk = false);
+    return_t calc_psk(tls_session* session, hash_algorithm_t psk_hash, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk = false,
+                      bool imported_psk = false);
+    return_t calc_psk(tls_session* session, const binary_t& binder_hash, const binary_t& psk_binder, bool external_psk = false, bool imported_psk = false);
     /** Derive the resumption master secret using the predictable client Finished when no client authentication was requested. */
     return_t calc_resumption_master_secret_after_server_finished(tls_session* session);
     return_t calc_resumption_ticket_psk(const binary_t& ticket_nonce, binary_t& ticket_psk);

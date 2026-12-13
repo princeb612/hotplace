@@ -2,7 +2,7 @@
 /**
  * @file   http2_frame_alt_svc.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 ALTSVC frame payload containing the origin and Alt-Svc field value.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +17,13 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   The ALTSVC HTTP/2 Frame
+ * @brief   HTTP/2 ALTSVC frame.
+ * @details Carries an origin identifier and the Alt-Svc field value as opaque byte
+ *          sequences. The frame payload is encoded by the inherited write() operation.
+ * @example
+ *          http2_frame_alt_svc frame;
+ *          frame.set_origin(origin_bytes);
+ *          frame.set_altsvc(altsvc_bytes);
  * @see
  *          RFC 7838 4.  The ALTSVC HTTP/2 Frame
  */
@@ -29,7 +35,9 @@ class HOTPLACE_NET_API http2_frame_alt_svc : public http2_frame {
 
     virtual void dump(stream_t* s);
 
+    /** @brief Set the origin field carried by the ALTSVC payload. */
     void set_origin(const binary_t& origin);
+    /** @brief Set the Alt-Svc field-value bytes. */
     void set_altsvc(const binary_t& altsvc);
     const binary_t& get_origin() const;
     const binary_t& get_altsvc() const;

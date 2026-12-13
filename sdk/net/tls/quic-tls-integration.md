@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -107,6 +107,8 @@ The implementation derives QUIC-labelled key, IV, and header-protection values f
 ### What this boundary does not imply
 
 Sharing the TLS handshake and key schedule does not make QUIC a TLS-record transport. TLS transcript processing, CRYPTO stream offsets, QUIC packet numbers, STREAM IDs, and TLS record sequence numbers are distinct state domains. The implementation's integration path should be reviewed across session, protection, publisher, packet, and frame code rather than inferred from one class alone.
+
+Imported-PSK scope is another example of why shared TLS semantics do not imply shared runtime coverage. The RFC 9258 importer and imported-PSK store currently admit TLS 1.3 and DTLS 1.3 sessions; the QUIC runtime path is deliberately excluded. QUIC's use of TLS 1.3 handshake bytes and traffic secrets does not by itself enable the TLS/DTLS imported-PSK offer, lookup, and binder-selection path for QUIC.
 
 ### Real-code example: follow the composer across the TLS/QUIC boundary
 

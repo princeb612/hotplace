@@ -10,6 +10,103 @@
 
 #include <hotplace/test/testcase/crypto/sample.hpp>
 
+static bool test_encode_ffdhe_value(const BIGNUM* value, binary_t& encoded, size_t size) {
+    if (nullptr == value) {
+        return false;
+    }
+    encoded.resize(size, 0);
+    return static_cast<int>(size) == BN_bn2binpad(value, encoded.data(), static_cast<int>(size));
+}
+
+static void test_ffdhe_fixed_width_public_share(tls_group_t group) {
+    auto advisor = crypto_advisor::get_instance();
+    auto hint = advisor->hintof_tls_group(group);
+    if (nullptr == hint) {
+        _test_case.test(errorcode_t::not_supported, __FUNCTION__, "load FFDHE group parameters");
+        return;
+    }
+
+    binary_t public_value(1, 2);
+    binary_t private_value;
+    crypto_key key;
+    crypto_keychain keychain;
+    auto ret = keychain.add_dh(&key, hint->first.nid, public_value, private_value, keydesc("peer"));
+    if (errorcode_t::success != ret) {
+        _test_case.test(ret, __FUNCTION__, "import minimal public value for %s", hint->name);
+        return;
+    }
+
+    crypto_keyexchange keyexchange(group);
+    binary_t share;
+    ret = keyexchange.keyshare(group, &key, "peer", share);
+    _test_case.test(ret, __FUNCTION__, "encode fixed-width public share for %s", hint->name);
+    if (errorcode_t::success == ret) {
+        _test_case.assert((hint->first.keysize == share.size()) && (false == share.empty()) && (0 == share.front()) && (2 == share.back()), __FUNCTION__,
+                          "preserve leading zero octets in %s public share (%zi)", hint->name, share.size());
+    }
+}
+
+static void test_ffdhe_peer_public_value_range(tls_group_t group) {
+    auto advisor = crypto_advisor::get_instance();
+    auto hint = advisor->hintof_tls_group(group);
+    if (nullptr == hint) {
+        _test_case.test(errorcode_t::not_supported, __FUNCTION__, "resolve FFDHE group parameters");
+        return;
+    }
+
+    DH_ptr dh(DH_new_by_nid(hint->first.nid));
+    if (nullptr == dh.get()) {
+        _test_case.test(errorcode_t::not_supported, __FUNCTION__, "load %s parameters", hint->name);
+        return;
+    }
+
+    const BIGNUM* bn_p = nullptr;
+    DH_get0_pqg(dh.get(), &bn_p, nullptr, nullptr);
+    BN_ptr bn_p_minus_one((nullptr != bn_p) ? BN_dup(bn_p) : nullptr);
+    BN_ptr bn_p_minus_two((nullptr != bn_p) ? BN_dup(bn_p) : nullptr);
+    if ((nullptr == bn_p) || (nullptr == bn_p_minus_one.get()) || (nullptr == bn_p_minus_two.get()) || (1 != BN_sub_word(bn_p_minus_one.get(), 1)) ||
+        (1 != BN_sub_word(bn_p_minus_two.get(), 2))) {
+        _test_case.test(errorcode_t::internal_error, __FUNCTION__, "prepare %s public-value boundaries", hint->name);
+        return;
+    }
+
+    const size_t share_size = t_narrow_cast(BN_num_bytes(bn_p));
+    binary_t zero(share_size, 0);
+    binary_t one(share_size, 0);
+    binary_t two(share_size, 0);
+    one.back() = 1;
+    two.back() = 2;
+
+    binary_t p_minus_two;
+    binary_t p_minus_one;
+    binary_t p_value;
+    if (false == test_encode_ffdhe_value(bn_p_minus_two.get(), p_minus_two, share_size) ||
+        false == test_encode_ffdhe_value(bn_p_minus_one.get(), p_minus_one, share_size) || false == test_encode_ffdhe_value(bn_p, p_value, share_size)) {
+        _test_case.test(errorcode_t::internal_error, __FUNCTION__, "encode %s public-value boundaries", hint->name);
+        return;
+    }
+
+    auto check_peer_value = [&](const binary_t& share, bool expected_success, const char* message) -> void {
+        crypto_key peer;
+        crypto_keyexchange keyexchange(group);
+        auto ret = keyexchange.keystore(group, &peer, "peer", share);
+        if (expected_success) {
+            _test_case.test(ret, __FUNCTION__, "%s for %s", message, hint->name);
+        } else {
+            _test_case.assert(errorcode_t::bad_data == ret, __FUNCTION__, "%s for %s", message, hint->name);
+            _test_case.assert(error_category_t::error_category_severe == ret.category(), __FUNCTION__, "classify an out-of-range %s peer value as a severe input failure",
+                              hint->name);
+        }
+    };
+
+    check_peer_value(zero, false, "reject peer public value Y = 0");
+    check_peer_value(one, false, "reject peer public value Y = 1");
+    check_peer_value(p_minus_one, false, "reject peer public value Y = p - 1");
+    check_peer_value(p_value, false, "reject peer public value Y = p");
+    check_peer_value(two, true, "accept in-range peer public value Y = 2");
+    check_peer_value(p_minus_two, true, "accept in-range peer public value Y = p - 2");
+}
+
 void test_keyexchange_ecdhe(tls_group_t group) {
     auto advisor = crypto_advisor::get_instance();
     auto hint = advisor->hintof_tls_group(group);
@@ -29,12 +126,27 @@ void test_keyexchange_ecdhe(tls_group_t group) {
     if (errorcode_t::success != ret) {
         _test_case.test(ret, __FUNCTION__, R"(not test "%s")", name);
     } else {
-        _test_case.assert((errorcode_t::success == ret) && (sharesize == share_alice.size()), __FUNCTION__, "keygen %s (%zi)", name, share_alice.size());
+        _test_case.assert(sharesize == share_alice.size(), __FUNCTION__, "keygen alice %s (%zi)", name, share_alice.size());
+        if (sharesize != share_alice.size()) {
+            return;
+        }
         // alice -> bob
         crypto_key keystore_bob;
         crypto_keyexchange keyexch_bob(group);
         ret = keyexch_bob.keygen(&keystore_bob, "bob", share_bob);
-        _test_case.assert((errorcode_t::success == ret) && (sharesize == share_bob.size()), __FUNCTION__, "keygen %s (%zi)", name, share_bob.size());
+        if (errorcode_t::success != ret) {
+            _test_case.test(ret, __FUNCTION__, "keygen bob %s", name);
+            return;
+        }
+        _test_case.assert(sharesize == share_bob.size(), __FUNCTION__, "keygen bob %s (%zi)", name, share_bob.size());
+        if (sharesize != share_bob.size()) {
+            return;
+        }
+
+        if ((tls_group_t::ffdhe2048 == group) || (tls_group_t::ffdhe3072 == group) || (tls_group_t::ffdhe4096 == group) || (tls_group_t::ffdhe6144 == group) ||
+            (tls_group_t::ffdhe8192 == group)) {
+            _test_case.assert(share_alice != share_bob, __FUNCTION__, "generate distinct ephemeral FFDHE key shares for %s", name);
+        }
 
         {
             _logger->write([&](basic_stream& dbs) -> void {
@@ -45,20 +157,21 @@ void test_keyexchange_ecdhe(tls_group_t group) {
             });
         }
 
-        keyexch_bob.exchange(&keystore_bob, "bob", share_alice, sharedsecret_bob);
+        auto ret_bob = keyexch_bob.exchange(&keystore_bob, "bob", share_alice, sharedsecret_bob);
         // bob -> alice
-        ret = keyexch_alice.exchange(&keystore_alice, "alice", share_bob, sharedsecret_alice);
+        auto ret_alice = keyexch_alice.exchange(&keystore_alice, "alice", share_bob, sharedsecret_alice);
+        _test_case.test(ret_bob, __FUNCTION__, "keyexchange %s derive Bob shared secret", name);
+        _test_case.test(ret_alice, __FUNCTION__, "keyexchange %s derive Alice shared secret", name);
 
-        {
-            _logger->write([&](basic_stream& dbs) -> void {
-                dbs << "alice " << base16_encode(sharedsecret_alice) << "\n";
-                dbs << "bob   " << base16_encode(sharedsecret_bob) << "\n";
-            });
+        if ((errorcode_t::success == ret_bob) && (errorcode_t::success == ret_alice)) {
+            {
+                _logger->write([&](basic_stream& dbs) -> void {
+                    dbs << "alice " << base16_encode(sharedsecret_alice) << "\n";
+                    dbs << "bob   " << base16_encode(sharedsecret_bob) << "\n";
+                });
+            }
+            _test_case.assert(sharedsecret_alice == sharedsecret_bob, __FUNCTION__, "keyexchange %s compare shared secret", name);
         }
-        if (sharedsecret_alice != sharedsecret_bob) {
-            ret = errorcode_t::mismatch;
-        }
-        _test_case.test(ret, __FUNCTION__, "keyexchange %s compare shared secret", name);
     }
 }
 
@@ -118,8 +231,6 @@ void test_keyexchange_mlkem(tls_group_t group) {
 
 void test_keyexchange() {
     _test_case.begin("keyexchange");
-    const OPTION& option = _cmdline->value();
-
     test_keyexchange_ecdhe(tls_group_t::sect163k1);
     test_keyexchange_ecdhe(tls_group_t::sect163r1);
     test_keyexchange_ecdhe(tls_group_t::sect163r2);
@@ -157,13 +268,21 @@ void test_keyexchange() {
     test_keyexchange_ecdhe(tls_group_t::brainpoolP384r1tls13);
     test_keyexchange_ecdhe(tls_group_t::brainpoolP512r1tls13);
 
-    if (option.flag_ffdhe) {
-        test_keyexchange_ecdhe(tls_group_t::ffdhe2048);
-        test_keyexchange_ecdhe(tls_group_t::ffdhe3072);
-        test_keyexchange_ecdhe(tls_group_t::ffdhe4096);
-        test_keyexchange_ecdhe(tls_group_t::ffdhe6144);
-        test_keyexchange_ecdhe(tls_group_t::ffdhe8192);
-    }
+    test_ffdhe_peer_public_value_range(tls_group_t::ffdhe2048);
+    test_ffdhe_peer_public_value_range(tls_group_t::ffdhe3072);
+    test_ffdhe_peer_public_value_range(tls_group_t::ffdhe4096);
+    test_ffdhe_peer_public_value_range(tls_group_t::ffdhe6144);
+    test_ffdhe_peer_public_value_range(tls_group_t::ffdhe8192);
+    test_ffdhe_fixed_width_public_share(tls_group_t::ffdhe2048);
+    test_ffdhe_fixed_width_public_share(tls_group_t::ffdhe3072);
+    test_ffdhe_fixed_width_public_share(tls_group_t::ffdhe4096);
+    test_ffdhe_fixed_width_public_share(tls_group_t::ffdhe6144);
+    test_ffdhe_fixed_width_public_share(tls_group_t::ffdhe8192);
+    test_keyexchange_ecdhe(tls_group_t::ffdhe2048);
+    test_keyexchange_ecdhe(tls_group_t::ffdhe3072);
+    test_keyexchange_ecdhe(tls_group_t::ffdhe4096);
+    test_keyexchange_ecdhe(tls_group_t::ffdhe6144);
+    test_keyexchange_ecdhe(tls_group_t::ffdhe8192);
 
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L
     test_keyexchange_mlkem(tls_group_t::mlkem512);

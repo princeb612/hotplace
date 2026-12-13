@@ -66,27 +66,17 @@ QUIC streams / multiplexing
 The two mechanisms should be compared at the conceptual boundary, not merged
 into one implementation story.
 
-## History
+## Learning Path
 
-The known development path is:
+A useful route is to learn HPACK as the HTTP/2 header-block representation,
+then compare it with QPACK in the HTTP/3/QUIC context. This comparison makes
+the shared header-compression problem visible without treating the two
+algorithms or their transport assumptions as interchangeable.
 
-```text
-HPACK / QPACK study
-        ↓
-      QUIC
-        ↓
-TLS handshake / extension study
-        ↓
-   deep TLS study
-        ↓
- QUIC packet / frame implementation
-        ↓
-   HTTP/3 integration
-```
-
-This is a reconstructed path from the development context currently available.
-Exact chronology should be refined from CHANGELOG/SVN history. Unknown motivation
-is not invented.
+From there, follow the bytes outward: HTTP/2 frames are carried over a TCP
+connection, while HTTP/3 field sections are carried in HTTP/3 frames over QUIC
+streams. The TLS handshake and QUIC packet model explain the security and
+transport boundaries around those representations.
 
 ## Conceptual
 
@@ -223,7 +213,7 @@ Encoder                         Decoder
    └──────── same logical state ───┘
 ```
 
-## Study & Verification
+## Study Path
 
 ### Huffman
 
@@ -271,29 +261,4 @@ Header Fields
 
 A vector therefore connects conceptual behavior to concrete bytes.
 
-## Status
 
-| Area | State |
-|---|---|
-| Static Table | Implemented |
-| Dynamic Table | Implemented |
-| Header representation | Implemented |
-| Encoder | Implemented |
-| Huffman | Implemented / studied |
-| RFC 7541 study | Present |
-| HPACK test vector | Present |
-| HTTP/2 relationship | Used by HTTP/2 implementation |
-
-Detailed status should be rechecked against the source revision when this
-document is synchronized with a newer edition.
-
----
-
-```text
-┌──────────────────────────────────────┐
-│ hotplace study                       │
-│ Edition 1 · Revision 1132            │
-│ Documented with GPT-6                │
-│ — study, reconstruction & review     │
-└──────────────────────────────────────┘
-```

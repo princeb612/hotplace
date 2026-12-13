@@ -2,7 +2,8 @@
 /**
  * @file   trial_udp_client_socket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Plain UDP client transport implemented on the Trial event-driven
+ *         client socket prosumer.
  *
  * Revision History
  * Date         Name                Description
@@ -27,8 +28,10 @@ class HOTPLACE_NET_API trial_udp_client_socket : public client_socket_prosumer {
     trial_udp_client_socket();
     virtual ~trial_udp_client_socket();
 
+    /** @brief Return SOCK_DGRAM for the underlying UDP transport. */
     virtual int socket_type() const;
 
+    /** @brief Return the UDP client scheme combined with the Trial backend flag. */
     virtual uint32 get_scheme() const;
 };
 

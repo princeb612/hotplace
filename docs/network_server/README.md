@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1132            │
-│ Source base : Revision 1132          │
+│ Edition 1 · Revision 1149            │
+│ Source base : Revision 1149          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
@@ -63,9 +63,9 @@ socket / multiplexer
 
 The central problem is therefore **where to preserve transport-independent execution state while allowing each protocol to define its own message boundaries**. This explains the session, stream, protocol-group, and dispatch boundaries described below.
 
-## History
+## Learning Path
 
-The repository provides useful comparison points:
+Compare the applets to understand the server abstraction:
 
 ```text
 tcpserver1 / udpserver1
@@ -78,7 +78,9 @@ tlsserver / dtlsserver
     └── network_server + server_socket_builder
 ```
 
-The purpose of these examples is not to establish an inferred chronology, but to expose the evolution of the server-side abstraction and the boundary between low-level event handling and protocol processing.
+The useful progression is from low-level event handling to shared session
+and protocol processing. Follow one incoming connection through accept,
+session creation, event scheduling, byte accumulation, and protocol dispatch.
 
 ## Conceptual
 
@@ -263,7 +265,7 @@ server_socket
 network_server
 ```
 
-The current family includes naive TCP/UDP, OpenSSL TLS/DTLS, trial TLS/DTLS, and a trial QUIC socket path. `server_socket_builder` constructs QUIC only through the trial provider; its OpenSSL QUIC branch is explicitly unsupported.
+The common Net layer uses a shared adapter structure. OpenSSL and Trial are sibling `server_socket_adapter` implementations selected by the caller; each adapter maps logical socket schemes to concrete sockets. The current family includes naive TCP/UDP, OpenSSL TLS/DTLS, Trial TLS/DTLS, and Trial QUIC/QUIC2. The OpenSSL adapter does not provide QUIC socket construction. This is a backend choice beneath the common Net server/session orchestration, not a choice between two unrelated Net implementations.
 
 The useful abstraction is therefore not “TLS socket class” but:
 
@@ -892,100 +894,77 @@ These two cases explain why `network_stream` must retain state across individual
 
 
 
-## Study & Verification
+## Study Path
 
-The server applets expose the architecture in executable form:
+The server applets provide a useful progression from direct socket-event
+handling toward the shared server abstraction:
 
 ```text
 tcpserver1 / udpserver1
         │
-        └── direct multiplexer-oriented comparison
+        └── direct multiplexer-oriented processing
 
 tcpserver2 / udpserver2
         │
-        └── network_server processing
+        └── network_server orchestration
 
 tlsserver / dtlsserver
         │
-        └── secure server paths
+        └── secure socket adapters and session processing
 
-http server applets
+HTTP server applets
         │
-        └── higher-level protocol use
+        └── application-protocol consumption
 ```
 
-The durable questions for studying the implementation are:
+Read these examples to follow how an I/O event becomes session work, how
+partial stream input is retained, how multiple protocol units are consumed,
+and why accept/TLS-handshake work is separated from ordinary session
+consumption.
 
-- How does an I/O event become session work?
-- Where is transport security removed from the protocol layer?
-- How are partial stream messages retained?
-- How can multiple messages from one read be consumed?
-- Why is production separated from consumption?
-- How does the event queue affect session scheduling?
-- What ordering is required when a session closes?
-- Which responsibilities belong to `server_socket`, `network_session`, and `network_server`?
-- Where does QUIC currently stop short of common `network_server` integration?
-
-Source anchors:
+Useful source anchors:
 
 ```text
 sdk/net/server/
   network_server.*
   network_session.*
-  network_session.hpp/.cpp (includes network_session_manager)
-  network_stream.hpp/.cpp
-  network_protocol.hpp/.cpp
-  network_protocol_group.cpp
+  network_session_manager.*
+  network_stream.*
+  network_protocol.*
+  network_protocol_group.*
   server_conf.*
   types.hpp
+
+sdk/net/basic/
+  server_socket_adapter.*
+  server_socket_builder.*
+  openssl/
+  trial/
 ```
 
-## Cross-Topic Verification
+## Current Integration Boundaries
 
-Verification at the network-server boundary is different from protocol-vector verification. The server layer is primarily exercised through executable I/O paths, while TLS, QUIC, and HTTP topics provide protocol-specific vectors and captures.
+The common server path manages stream sessions and datagram sessions. Its UDP
+event path obtains the generic datagram session; when the selected socket
+supports TLS, that session follows the DTLS path. The manager header declares
+a QUIC accessor type and method, but the generic manager has no QUIC map
+member or method definition, and `network_server` does not use a
+QUIC-specific session path.
 
-```text
-protocol vectors / captures
-          │
-          ▼
-   protocol implementation
-          │
-          ▼
-    network_server
-          │
-   ┌──────┼────────┐
-   ▼      ▼        ▼
-  TCP    TLS/DTLS  QUIC
-   │      │        │
-   └──────┴────────┘
-          ▼
-      session/event
-          │
-          ▼
-      application
-```
+QUIC packet and stream machinery exists in its own implementation area. The
+presence of a QUIC socket or packet class should therefore not be read as
+proof that QUIC has been integrated into the common `network_server`
+session lifecycle.
 
-PCAPNG is therefore useful for checking the traffic observed around this boundary, but it does not replace the network-server tests that verify session scheduling, stream retention, event ordering, and transport integration. At Revision 1132, the QUIC socket factory path exists only for the trial provider, while the common server's UDP event path still obtains a generic datagram session through `get_dgram_session()`. `network_session_manager::get_quic_session()` is declared but has no implementation and is not used by `network_server`; complete QUIC session integration remains unfinished.
+The HTTP server illustrates the same boundary at the application layer: its
+builder can request a Trial QUIC listener and `h3` ALPN, but its request
+consumer currently dispatches HTTP/1.1 and HTTP/2 only. HTTP/3 frame and
+QPACK components are separate from that request-consumption path.
 
-## Status
-
-| Area | Revision 1132 |
-|---|---|
-| TCP server path | Implemented |
-| UDP server path | Implemented |
-| Multiplexer integration | Implemented |
-| Session management | Implemented |
-| Stream assembly | Implemented |
-| TLS server path | Implemented |
-| DTLS server path | Implemented |
-| HTTP server use (HTTP/1.1 and HTTP/2) | Present |
-| QUIC socket construction | Present through trial provider; OpenSSL QUIC unsupported |
-| HTTP/3 listener startup / `h3` ALPN | Present |
-| QUIC session integration through `network_server` | Not complete; UDP path still uses generic datagram sessions |
-| HTTP/3 request consumption in `http_server` | Not complete; current consume path dispatches HTTP/1.1 and HTTP/2 only |
-| `network_stream` as ring buffer | Not applicable |
-
-The important current boundary is therefore clear: the common TCP/UDP/TLS/DTLS server/session architecture is established; trial QUIC socket selection and HTTP/3 listener setup exist, but QUIC-specific session integration and HTTP/3 request consumption remain unfinished.
+These boundaries are part of understanding how the layers meet. Detailed
+source findings—such as registry lifecycle defects—belong in the
+[network-session architecture review](../../review/network-session-architecture.md),
+not in this study narrative.
 
 ## Related topics
 

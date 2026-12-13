@@ -93,6 +93,7 @@ class HOTPLACE_BASE_API binary_stream {
 
     binary_stream& insert_n(size_t pos, size_t n, byte_t val);
     binary_stream& append_n(size_t n, byte_t val);
+    binary_stream& erase(size_t pos, size_t len);
 
     void clear();
     binary_t& get();

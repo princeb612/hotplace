@@ -2,7 +2,8 @@
 /**
  * @file   quic_packet_retry.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC Retry long-header packet specialization for returning a retry token
+ *         and integrity tag to the client.
  *
  * Revision History
  * Date         Name                Description
@@ -18,7 +19,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   RFC 9000 17.2.5.  Retry Packet
+ * @brief QUIC Retry packet.
+ * @details A Retry packet carries the server's new destination connection ID, the
+ *          original destination connection ID context, a retry token, and a 128-bit
+ *          Retry Integrity Tag. It is not protected with packet AEAD keys.
  */
 class HOTPLACE_NET_API quic_packet_retry : public quic_packet {
    public:
@@ -28,10 +32,14 @@ class HOTPLACE_NET_API quic_packet_retry : public quic_packet {
 
     virtual return_t write(tls_direction_t dir, binary_t& packet);
 
+    /** @brief Set the token that the client must present in its next Initial packet. */
     quic_packet_retry& set_retry_token(const binary_t& token);
+    /** @brief Set the 128-bit Retry Integrity Tag. */
     quic_packet_retry& set_integrity_tag(const binary_t& tag);
 
+    /** @brief Return the Retry token. */
     const binary_t& get_retry_token() const;
+    /** @brief Return the Retry Integrity Tag. */
     const binary_t& get_integrity_tag() const;
 
    protected:
@@ -41,8 +49,8 @@ class HOTPLACE_NET_API quic_packet_retry : public quic_packet {
 
     /**
      * @brief   retry packet
-     * @param   const quic_packet_retry& retry_packet [in]
-     * @param   binary_t& tag [out]
+     * @param[in] retry_packet - (const quic_packet_retry&)
+     * @param[out] tag - (binary_t&)
      */
     return_t retry_integrity_tag(const quic_packet_retry& retry_packet, binary_t& tag);
 

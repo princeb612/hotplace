@@ -103,7 +103,7 @@ class HOTPLACE_BASE_API datetime {
     void update();
     /**
      * @brief update
-     * @param unsigned long msecs [in]
+     * @param[in] msecs - (unsigned long)
      * @return if a given milliseconds elapsed return true, else false
      */
     bool update_if_elapsed(unsigned long msecs);
@@ -120,7 +120,7 @@ class HOTPLACE_BASE_API datetime {
     return_t getgmtime(stream_t* stream) const;
     return_t getfiletime(filetime_t* ft) const;
     /**
-     * @param   int mode    [in] 0 gmtime, 1 localtime
+     * @param[in] mode - (int) 0 gmtime, 1 localtime
      */
     return_t getsystemtime(int mode, systemtime_t* ft) const;
 
@@ -147,58 +147,58 @@ class HOTPLACE_BASE_API datetime {
 
     /**
      * @brief timespec to tm
-     * @param int mode [in] 0 gmtime 1 localtime
-     * @param const struct timespec& ts [in]
-     * @param struct tm* target [out]
-     * @param long* nsec [outopt]
+     * @param[in] mode - (int) 0 gmtime 1 localtime
+     * @param[in] ts - (const struct timespec&)
+     * @param[out] target - (struct tm*)
+     * @param[out] nsec - (long* optional)
      * @return error code (see error.hpp)
      */
     static return_t timespec_to_tm(int mode, const struct timespec& ts, struct tm* target, long* nsec = nullptr);
     /**
      * @brief timespec to datetime
-     * @param int mode [in] 0 gmtime 1 localtime
-     * @param const struct timespec& ts [in]
-     * @param datetime_t* dt [out]
-     * @param long* nsec [outopt]
+     * @param[in] mode - (int) 0 gmtime 1 localtime
+     * @param[in] ts - (const struct timespec&)
+     * @param[out] dt - (datetime_t*)
+     * @param[out] nsec - (long* optional)
      * @return error code (see error.hpp)
      */
     static return_t timespec_to_datetime(int mode, const struct timespec& ts, datetime_t* dt, long* nsec = nullptr);
     /**
      * @brief timespec to systemtime
-     * @param int mode [in] 0 gmtime 1 localtime
-     * @param const struct timespec& ts [in]
-     * @param systemtime_t* st [out]
+     * @param[in] mode - (int) 0 gmtime 1 localtime
+     * @param[in] ts - (const struct timespec&)
+     * @param[out] st - (systemtime_t*)
      * @return error code (see error.hpp)
      */
     static return_t timespec_to_systemtime(int mode, const struct timespec& ts, systemtime_t* st);
     /**
      * @brief datetime to timespec
-     * @param const datetime_t& ft [in]
-     * @param struct timespec& ts [out]
+     * @param[in] ft - (const datetime_t&)
+     * @param[out] ts - (struct timespec&)
      * @return error code (see error.hpp)
      */
     static return_t datetime_to_timespec(const datetime_t& ft, struct timespec& ts);
     static return_t gmtime_to_timespec(const datetime_t& ft, struct timespec& ts);
     /**
      * @brief filetime to timespec
-     * @param const filetime_t& ft [in]
-     * @param struct timespec& ts [out]
+     * @param[in] ft - (const filetime_t&)
+     * @param[out] ts - (struct timespec&)
      * @return error code (see error.hpp)
      */
     static return_t filetime_to_timespec(const filetime_t& ft, struct timespec& ts);
     /**
      * @brief systemtime to timespec
-     * @param const systemtime_t& ft [in]
-     * @param struct timespec& ts [out]
+     * @param[in] ft - (const systemtime_t&)
+     * @param[out] ts - (struct timespec&)
      * @return error code (see error.hpp)
      */
     static return_t systemtime_to_timespec(const systemtime_t& ft, struct timespec& ts);
 
     /**
      * @brief   formatted-print
-     * @param   int mode [in] 0 gmtime 1 localtime
-     * @param   basic_stream& bs [out]
-     * @param   const std::string& fmt [in] "Y-M-D h:m:s.f" (2024-05-11 12:00:00.000)
+     * @param[in] mode - (int) 0 gmtime 1 localtime
+     * @param[out] bs - (basic_stream&)
+     * @param[in] fmt - (const std::string&) "Y-M-D h:m:s.f" (2024-05-11 12:00:00.000)
      */
     void format(int mode, basic_stream& bs, const std::string& fmt = "Y-M-D h:m:s.f") const;
 
@@ -214,8 +214,8 @@ class HOTPLACE_BASE_API datetime {
 #endif
 /**
  * @brief clock_gettime
- * @param int clockid [in] CLOCK_REALTIME, CLOCK_MONOTONIC
- * @param struct timespec& ts [out]
+ * @param[in] clockid - (int) CLOCK_REALTIME, CLOCK_MONOTONIC
+ * @param[out] ts - (struct timespec&)
  * @remarks
  *        clock_gettime (kernel 2.6) replacement
  */
@@ -224,15 +224,15 @@ HOTPLACE_BASE_API void system_gettime(int clockid, struct timespec& ts);
 HOTPLACE_BASE_API void time_monotonic(struct timespec& timespec);
 /**
  * @brief   calculate difference
- * @param   struct timespec& timespec [out]
- * @param   struct timespec begin [in]
- * @param   struct timespec end [in]
+ * @param[out] timespec - (struct timespec&)
+ * @param[in] begin - (struct timespec)
+ * @param[in] end - (struct timespec)
  */
 HOTPLACE_BASE_API return_t time_diff(struct timespec& timespec, struct timespec begin, struct timespec end);
 /**
  * @brief   sum
- * @param   struct timespec& timespec [out]
- * @param   std::list <struct timespec>& slices [in]
+ * @param[out] timespec - (struct timespec&)
+ * @param[in] slices - (std::list <struct timespec>&)
  */
 HOTPLACE_BASE_API return_t time_sum(struct timespec& timespec, std::list<struct timespec>& slices);
 

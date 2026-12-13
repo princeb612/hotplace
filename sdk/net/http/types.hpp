@@ -2,7 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Shared HTTP method, header-compression flag, and lookup result values, plus
+ *         forward declarations for the HTTP/1.x, HTTP/2, and HTTP/3 API layers.
  *
  * Revision History
  * Date         Name                Description
@@ -18,6 +19,7 @@
 namespace hotplace {
 namespace net {
 
+/** HTTP request methods represented by the request-composition API. */
 enum http_method_t {
     HTTP_OPTIONS = 1,
     HTTP_GET = 2,
@@ -30,6 +32,7 @@ enum http_method_t {
 
 // RFC 7541 HPACK: Header Compression for HTTP/2
 
+/** Result categories returned when matching a field against a compression table. */
 enum match_result_t {
     not_matched = 0,
     /* HPACK, QPACK(static table) */
@@ -40,6 +43,7 @@ enum match_result_t {
     all_matched_dynamic = 6,
 };
 
+/** Flags selecting HPACK/QPACK field encoding and decode-layout behavior. */
 enum http_header_compression_flag_t : uint32 {
     // encoding/decoding
     hpack_huffman = (1 << 0),        // 0x00000001
@@ -134,11 +138,11 @@ class http3_frame_goaway;
 class http3_frame_origin;
 class http3_frame_max_push_id;
 class http3_frame_metadata;
-class http3_frame_priority_pdate;
+class http3_frame_priority_update;
 class http3_frame_unknown;
 class http3_frames;
 
-// hpack_strea, qpack_stream
+// hpack_stream, qpack_stream
 template <typename DYNAMIC_T, typename ENCODER_T>
 class http_header_compression_stream;
 

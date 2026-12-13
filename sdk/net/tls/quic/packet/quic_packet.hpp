@@ -2,7 +2,8 @@
 /**
  * @file   quic_packet.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Base QUIC packet model and common long-/short-header codec for connection IDs,
+ *         packet numbers, payload protection, and contained frame collections.
  *
  * Revision History
  * Date         Name                Description
@@ -14,10 +15,6 @@
  *
  * RFC 9000 QUIC: A UDP-Based Multiplexed and Secure Transport
  * RFC 9001 Using TLS to Secure QUIC
- *
- * OpenSSL 3.2 and later features support for the QUIC transport protocol.
- * Currently, only client connectivity is supported.
- * This man page describes the usage of QUIC client functionality for both existing and new applications.
  *
  */
 
@@ -34,7 +31,18 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9000 17.  Packet Formats
+ * @brief Base representation of a QUIC packet.
+ * @details Holds packet type, version, source/destination connection IDs, packet number,
+ *          payload, and frames. Concrete packet classes specialize long- or short-header
+ *          parsing and protection for Initial, 0-RTT, Handshake, Retry, and 1-RTT packets.
+ * @example
+ *          quic_packet_builder builder;
+ *          quic_packet* packet = builder.set(packet_type).set(session).set(from_client).construct().build();
+ *          if (packet) {
+ *              packet->write(from_client, wire);
+ *              packet->release();
+ *          }
+ * @see RFC 9000 §17 Packet Formats, RFC 9001 Using TLS to Secure QUIC
  */
 class HOTPLACE_NET_API quic_packet {
    public:
@@ -44,77 +52,77 @@ class HOTPLACE_NET_API quic_packet {
     virtual ~quic_packet();
 
     /**
-     * @brief   type
+     * @brief   Return the packet type represented by this object.
      */
     uint8 get_type() const;
     /**
-     * @brief   type
-     * @param   uint8 hdr [in]
-     * @param   uint8& type [out]
-     * @param   bool& is_longheader [out]
+     * @brief   Decode the packet type and header form from the first header byte.
+     * @param[in] hdr - (uint8)
+     * @param[out] type - (uint8&)
+     * @param[out] is_longheader - (bool&)
      */
     void get_type(uint8 hdr, uint8& type, bool& is_longheader) const;
     /**
-     * @brief   type
-     * @param   uint8 type [in]
-     * @param   uint8& hdr [out]
-     * @param   bool& is_longheader [out]
+     * @brief   Encode the packet type and header form into the first header byte.
+     * @param[in] type - (uint8)
+     * @param[out] hdr - (uint8&)
+     * @param[out] is_longheader - (bool&)
      */
     void set_type(uint8 type, uint8& hdr, bool& is_longheader);
     /**
-     * @brief   version
+     * @brief   Return the QUIC version carried by the packet.
      */
     uint32 get_version() const;
     /**
-     * @brief   DCID
-     * @param   const binary_t& cid [in] DCID
+     * @brief   Set or retrieve the destination connection ID.
+     * @param[in] cid - (const binary_t&) DCID
      */
     quic_packet& set_dcid(const binary_t& cid);
     /**
-     * @brief   SCID
-     * @param   const binary_t& cid [in] SCID
+     * @brief   Set or retrieve the source connection ID.
+     * @param[in] cid - (const binary_t&) SCID
      */
     quic_packet& set_scid(const binary_t& cid);
     /**
-     * @brief   DCID
+     * @brief   Return the destination connection ID.
      */
     const binary_t& get_dcid() const;
     /**
-     * @brief   SCID
+     * @brief   Return the source connection ID.
      */
     const binary_t& get_scid() const;
 
     /**
-     * @brief   read
-     * @param   tls_direction_t dir [in]
-     * @param   const byte_t* stream [in]
-     * @param   size_t size [in]
-     * @param   size_t& pos [inout]
+     * @brief   Parse one QUIC packet and advance the input cursor.
+     * @param[in] dir - (tls_direction_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in,out] pos - (size_t&)
      * @remarks
      */
     virtual return_t read(tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
     virtual return_t read(tls_direction_t dir, const binary_t& bin, size_t& pos);
 
     /**
-     * @brief   write
-     * @param   tls_direction_t dir [in]
-     * @param   binary_t& packet [out] header || ciphertext || tag
+     * @brief   Serialize the packet header, protected payload, and authentication tag.
+     * @param[in] dir - (tls_direction_t)
+     * @param[out] packet - (binary_t&) header || ciphertext || tag
      */
     virtual return_t write(tls_direction_t dir, binary_t& packet);
     /**
-     * @brief   write
-     * @param   tls_direction_t dir
-     * @param   binary_t& header [out]
-     * @param   binary_t& ciphertag [out] ciphertext || tag
+     * @brief   Serialize the packet header and protected payload/tag into separate buffers.
+     * @param[in] dir - (tls_direction_t)
+     * @param[out] header - (binary_t&)
+     * @param[out] ciphertag - (binary_t&) ciphertext || tag
      */
     virtual return_t write(tls_direction_t dir, binary_t& header, binary_t& ciphertag);
 
     virtual return_t write_unprotected_header(binary_t& packet);
 
     /*
-     * @brief   set packet number
-     * @param   uint32 pn [in]
-     * @param   uint8 len [inopt]
+     * @brief   Set the packet number and optionally its encoded byte length.
+     * @param[in] pn - (uint32)
+     * @param[in] len - (uint8 optional)
      * @sample
      *          packet.set_pn(0x00000000, 1); // 00
      *          packet.set_pn(0x00000000, 4); // 00000000
@@ -169,25 +177,25 @@ class HOTPLACE_NET_API quic_packet {
 
     /**
      * @brief   protect
-     * @param   tls_direction_t dir [in]
-     * @param   protection_space_t space [in]
-     * @param   const binary_t& bin_ciphertext [in]
-     * @param   uint8 hdr [in]
-     * @param   uint8 pn_length [in]
-     * @param   binary_t& bin_pn [inout]
-     * @param   binary_t& bin_protected_header [inout]
+     * @param[in] dir - (tls_direction_t)
+     * @param[in] space - (protection_space_t)
+     * @param[in] bin_ciphertext - (const binary_t&)
+     * @param[in] hdr - (uint8)
+     * @param[in] pn_length - (uint8)
+     * @param[in,out] bin_pn - (binary_t&)
+     * @param[in,out] bin_protected_header - (binary_t&)
      */
     return_t header_protect(tls_direction_t dir, protection_space_t space, const binary_t& bin_ciphertext, uint8 hdr, uint8 pn_length, binary_t& bin_pn,
                             binary_t& bin_protected_header);
     /**
      * @brief   unprotect
-     * @param   tls_direction_t dir [in]
-     * @param   const byte_t* stream [in] packet number ...
-     * @param   size_t size [in]
-     * @param   protection_space_t space [in]
-     * @param   uint8& hdr [inout]
-     * @param   uint32& pn [out]
-     * @param   binary_t& bin_payload [inout]
+     * @param[in] dir - (tls_direction_t)
+     * @param[in] stream - (const byte_t*) packet number ...
+     * @param[in] size - (size_t)
+     * @param[in] space - (protection_space_t)
+     * @param[in,out] hdr - (uint8&)
+     * @param[out] pn - (uint32&)
+     * @param[in,out] bin_payload - (binary_t&)
      */
     return_t header_unprotect(tls_direction_t dir, const byte_t* stream, size_t size, protection_space_t space, uint8& hdr, uint32& pn, binary_t& bin_payload);
 
@@ -213,18 +221,18 @@ class HOTPLACE_NET_API quic_packet {
 
 /**
  * @brief   QUIC packet MSB
- * @param   uint32 version [in] see quic_version_t
- * @param   uint8 hdr [in]
- * @param   uint8& type [out] see quic_packet_t
- * @param   bool& is_longheader [out]
+ * @param[in] version - (uint32) see quic_version_t
+ * @param[in] hdr - (uint8)
+ * @param[out] type - (uint8&) see quic_packet_t
+ * @param[out] is_longheader - (bool&)
  */
 HOTPLACE_NET_API void quic_packet_get_type(uint32 version, uint8 hdr, uint8& type, bool& is_longheader);
 /**
  * @brief   QUIC packet MSB
- * @param   uint32 version
- * @param   uint8 type
- * @param   uint8& hdr
- * @param   bool& is_longheader
+ * @param[in] version - (uint32)
+ * @param[in] type - (uint8)
+ * @param[out] hdr - (uint8&)
+ * @param[out] is_longheader - (bool&)
  */
 HOTPLACE_NET_API void quic_packet_set_type(uint32 version, uint8 type, uint8& hdr, bool& is_longheader);
 

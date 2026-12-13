@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_max_push_id.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 MAX_PUSH_ID control frame advertising the largest push identifier
+ *         the client is willing to accept from the server.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 7.2.7.  MAX_PUSH_ID
+ * @brief HTTP/3 MAX_PUSH_ID frame.
+ * @details Represents the client-to-server control-stream frame defined by RFC 9114
+ *          §7.2.7. The current declaration exposes the frame type and inherited wire
+ *          read/write operations.
  */
 class HOTPLACE_NET_API http3_frame_max_push_id : public http3_frame {
    public:

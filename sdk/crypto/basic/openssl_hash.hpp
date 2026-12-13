@@ -33,8 +33,8 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
     virtual ~openssl_hash();
     /**
      * @brief open (hash, HMAC, CMAC)
-     * @param hash_context_t** handle [out]
-     * @param const char* algorithm [in]
+     * @param[out] handle - (hash_context_t**)
+     * @param[in] algorithm - (const char*)
      *      "md4", "md5"
      *      "sha1", "sha224", "sha256", "sha384", "sha512", "sha2-512/224", "sha2-512/256"
      *      "sha3-224", "sha3-256", "sha3-384", "sha3-512"
@@ -47,8 +47,8 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
      *      openssl 3.0   - md4, whirlpool
      *      openssl 3.1   - md4, whirlpool
      *
-     * @param const unsigned char* key [inopt]
-     * @param size_t keysize [inopt]
+     * @param[in] key - (const unsigned char* optional)
+     * @param[in] keysize - (size_t optional)
      * @return error code (see error.hpp)
      * @remarks
      * @example
@@ -81,18 +81,18 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
     virtual return_t open(hash_context_t** handle, const char* algorithm, const unsigned char* key = nullptr, size_t keysize = 0) const;
     /**
      * @brief open (HMAC, CMAC)
-     * @param hash_context_t** handle [out]
-     * @param const char* algorithm [in]
-     * @param const binary_t& key [in]
+     * @param[out] handle - (hash_context_t**)
+     * @param[in] algorithm - (const char*)
+     * @param[in] key - (const binary_t&)
      */
     virtual return_t open(hash_context_t** handle, const char* algorithm, const binary_t& key) const;
 
     /**
      * @brief open (hash, HMAC)
-     * @param hash_context_t** handle [out]
-     * @param hash_algorithm_t alg [in]
-     * @param const unsigned char* key [inopt]
-     * @param size_t keysize [inopt]
+     * @param[out] handle - (hash_context_t**)
+     * @param[in] alg - (hash_algorithm_t)
+     * @param[in] key - (const unsigned char* optional)
+     * @param[in] keysize - (size_t optional)
      * @return error code (see error.hpp)
      */
     virtual return_t open(hash_context_t** handle, hash_algorithm_t alg, const unsigned char* key = nullptr, size_t keysize = 0) const;
@@ -102,11 +102,11 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
     virtual return_t open(hash_context_t** handle, hash_algorithm_t alg, const binary_t& key) const;
     /**
      * @brief open (CMAC)
-     * @param hash_context_t** handle [out]
-     * @param crypt_algorithm_t alg [in]
-     * @param crypt_mode_t mode [in]
-     * @param const unsigned char* key [inopt]
-     * @param size_t keysize [inopt]
+     * @param[out] handle - (hash_context_t**)
+     * @param[in] alg - (crypt_algorithm_t)
+     * @param[in] mode - (crypt_mode_t)
+     * @param[in] key - (const unsigned char* optional)
+     * @param[in] keysize - (size_t optional)
      * @return error code (see error.hpp)
      */
     virtual return_t open(hash_context_t** handle, crypt_algorithm_t alg, crypt_mode_t mode, const unsigned char* key, size_t keysize) const;
@@ -116,13 +116,13 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
     virtual return_t open(hash_context_t** handle, crypt_algorithm_t alg, crypt_mode_t mode, const binary_t& key) const;
     /**
      * @brief close
-     * @param hash_context_t* handle [in]
+     * @param[in] handle - (hash_context_t*)
      * @return error code (see error.hpp)
      */
     virtual return_t close(hash_context_t* handle) const;
     /**
      * @brief init
-     * @param hash_context_t* handle [in]
+     * @param[in] handle - (hash_context_t*)
      * @return error code (see error.hpp)
      * @example
      *        hash.init(handle);
@@ -133,9 +133,9 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
     virtual return_t init(hash_context_t* handle) const;
     /**
      * @brief update
-     * @param hash_context_t* handle [in]
-     * @param const byte_t* data [in]
-     * @param size_t datasize [in]
+     * @param[in] handle - (hash_context_t*)
+     * @param[in] data - (const byte_t*)
+     * @param[in] datasize - (size_t)
      * @return error code (see error.hpp)
      * @example
      *        hash.init(handle);
@@ -162,9 +162,9 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
 
     /**
      * @brief hash
-     * @param hash_context_t* handle [in]
-     * @param byte_t** output [out]
-     * @param size_t * outputsize [out] call free_data to free
+     * @param[in] handle - (hash_context_t*)
+     * @param[out] output - (byte_t**)
+     * @param[out] outputsize - (size_t *) call free_data to free
      * @return error code (see error.hpp)
      * @example
      *        hash.init(handle);
@@ -175,13 +175,13 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
     virtual return_t finalize(hash_context_t* handle, byte_t** output, size_t* outputsize) const;
     /**
      * @brief finalize
-     * @param hash_context_t* handle [in]
-     * @param binary_t& output [out]
+     * @param[in] handle - (hash_context_t*)
+     * @param[out] output - (binary_t&)
      */
     virtual return_t finalize(hash_context_t* handle, binary_t& output) const;
     /**
      * @brief free
-     * @param void* data [in]
+     * @param[in] data - (void*)
      * @return error code (see error.hpp)
      * @example
      *        hash.init(handle);
@@ -192,10 +192,10 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
     virtual return_t free_data(void* data) const;
     /**
      * @brief hash
-     * @param hash_context_t* handle [in]
-     * @param const byte_t* data [in]
-     * @param size_t datasize [in]
-     * @param binary_t& output [out]
+     * @param[in] handle - (hash_context_t*)
+     * @param[in] data - (const byte_t*)
+     * @param[in] datasize - (size_t)
+     * @param[out] output - (binary_t&)
      * @return error code (see error.hpp)
      * @remarks
      *        simply replace a serial method call (init, update, finalize, free_data in a low)
@@ -204,8 +204,8 @@ class HOTPLACE_CRYPTO_API openssl_hash : public hash_t {
 
     /**
      * @brief duplicate
-     * @param hash_context_t** duplicated [out]
-     * @param hash_context_t* handle [in]
+     * @param[out] duplicated - (hash_context_t**)
+     * @param[in] handle - (hash_context_t*)
      */
     return_t dup(hash_context_t** duplicated, hash_context_t* handle) const;
 

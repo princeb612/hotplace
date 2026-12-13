@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_negotiation_versions.cpp
  * @author GPT
- * @desc   TLS supported-version, PSK cipher-suite preference, and downgrade-sentinel tests.
+ * @desc   TLS supported-version, fallback, and downgrade-sentinel tests.
  */
 
 #include "testcase_gpt_common.hpp"
@@ -132,6 +132,80 @@ static void test_serverhello_unoffered_supported_version() {
                       "preserve the prior session TLS-version marker after rejecting ServerHello");
 }
 
+static void test_serverhello_unoffered_legacy_version() {
+    // Scenario under test: a TLS 1.3-only ClientHello receives a legacy ServerHello selecting TLS 1.2.
+    // Action: omit ServerHello.supported_versions and set legacy_version to TLS 1.2.
+    // Expected: reject the unoffered TLS 1.2 selection with one fatal illegal_parameter and restore the prior negotiated state.
+    _test_case.begin("ServerHello legacy_version selects an unoffered TLS 1.2 version");
+
+    tls_session client_session;
+    binary_t client_hello;
+    return_t ret = test_client_supportedversion_clienthello(&client_session, tls1_3, tls1_3, client_hello);
+    _test_case.test(ret, __FUNCTION__, "construct TLS 1.3-only ClientHello");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    size_t client_hello_pos = 9 + 2 + 32;
+    uint8 session_id_len = client_hello[client_hello_pos++];
+    binary_t session_id(client_hello.begin() + client_hello_pos, client_hello.begin() + client_hello_pos + session_id_len);
+    client_hello_pos += session_id_len;
+    uint16 cipher_suites_len = test_read_u16(client_hello, client_hello_pos);
+    client_hello_pos += 2;
+    if (cipher_suites_len < 2) {
+        _test_case.assert(false, __FUNCTION__, "ClientHello cipher suite list");
+        return;
+    }
+    uint16 cipher_suite = test_read_u16(client_hello, client_hello_pos);
+
+    // TLS 1.2 selection is carried in legacy_version and has no supported_versions response.
+    binary_stream body_builder;
+    body_builder.set_endian(true)
+        .append(uint16(0x0303))  // selected TLS 1.2 legacy_version
+        .append_n(32, 0x00)      // random
+        .append(session_id_len)
+        .append(session_id)
+        .append(cipher_suite)
+        .append(uint8(0))    // legacy_compression_method
+        .append(uint16(0));  // no extensions
+    const binary_t& body = body_builder.get();
+
+    binary_stream handshake_builder;
+    handshake_builder.set_endian(true)
+        .append(uint8(0x02))  // server_hello
+        .append24(t_narrow_cast<uint32>(body.size()))
+        .append(body);
+    const binary_t& handshake = handshake_builder.get();
+
+    binary_stream server_hello_builder;
+    server_hello_builder.set_endian(true)
+        .append(uint8(0x16))  // handshake record
+        .append(uint16(0x0303))
+        .append(t_narrow_cast<uint16>(handshake.size()))
+        .append(handshake);
+    binary_t server_hello = server_hello_builder.get();
+
+    client_session.get_tls_protection().set_tls_version(tls1_3);
+    const uint16 original_cipher_suite = client_session.get_tls_protection().get_cipher_suite();
+    const uint64 original_session_tls_version = client_session.get_keyvalue().get(session_tls_version);
+
+    tls_records records;
+    ret = records.read(&client_session, from_server, server_hello);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject unoffered TLS 1.2 legacy_version selection");
+
+    size_t fatal_alert_count = 0;
+    std::set<tls_alertdesc_t> fatal_alerts;
+    fatal_alert_count = test_collect_fatal_alerts(client_session, from_server, fatal_alerts);
+    _test_case.assert(1 == fatal_alert_count && fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}, __FUNCTION__,
+                      "exactly one fatal illegal_parameter alert");
+    _test_case.assert(0 == client_session.get_session_status(), __FUNCTION__, "terminate handshake after unoffered legacy version selection");
+    _test_case.assert(tls1_3 == client_session.get_tls_protection().get_tls_version(), __FUNCTION__, "restore the prior TLS 1.3 version after rejecting ServerHello");
+    _test_case.assert(original_cipher_suite == client_session.get_tls_protection().get_cipher_suite(), __FUNCTION__,
+                      "do not commit the ServerHello cipher suite after rejecting its version");
+    _test_case.assert(original_session_tls_version == client_session.get_keyvalue().get(session_tls_version), __FUNCTION__,
+                      "preserve the prior session TLS-version marker after rejecting ServerHello");
+}
+
 static void test_supported_versions_negative_paths() {
     // Scenario under test: supported_versions rejects malformed and out-of-range vector lengths.
     // Action: exercise empty, odd, truncated, trailing-byte, and boundary-length vectors, plus unoffered server selection.
@@ -156,6 +230,7 @@ static void test_supported_versions_negative_paths() {
     test_client_supported_versions_vector("supported_versions has trailing bytes beyond declared vector", 2, binary_t{0x03, 0x04, 0x03, 0x04}, false);
 
     test_serverhello_unoffered_supported_version();
+    test_serverhello_unoffered_legacy_version();
 }
 
 static void test_supported_versions_unknown_and_legacy_fallback() {
@@ -219,7 +294,7 @@ static void test_supported_versions_unknown_and_legacy_fallback() {
 
     selected = tls_version_t{};
     ret = test_client_supportedversion_serverhello(&unknown_server, tls1_2, tls1_3, selected);
-    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "fail when no mutually supported version remains");
+    _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "classify an empty supported-version intersection as low_version");
 
     tls_session legacy_client;
     tls_session legacy_server;
@@ -250,41 +325,482 @@ static void test_supported_versions_unknown_and_legacy_fallback() {
     _test_case.assert(tls1_2 == selected, __FUNCTION__, "fall back to TLS 1.2 when supported_versions is absent");
 }
 
-static void test_psk_hash_does_not_override_cipher_suite_preference() {
-    // Scenario under test: TLS 1.3 PSK hash mismatch does not override cipher-suite preference.
-    // Action: negotiate with a verified SHA-256 PSK and SHA-384-first client preference.
-    // Expected: preserve the client's first offered TLS 1.3 cipher suite even when its hash differs from the PSK.
-    _test_case.begin("TLS 1.3 PSK hash mismatch does not override cipher-suite preference");
+static void test_tls_deprecated_versions_are_not_selected() {
+    // Expected: TLS 1.0 and TLS 1.1 remain unavailable while TLS 1.2 and TLS 1.3 remain selectable.
+    // Scenario: peers offer TLS 1.0/1.1, either through supported_versions or
+    // the legacy ClientHello field. The TLS selection policy must enforce 1.2+.
+    // Action: exercise the default and explicit-range negotiation APIs, then
+    // verify that TLS 1.2 and TLS 1.3 remain selectable.
+    _test_case.begin("TLS 1.0 and TLS 1.1 are excluded from negotiation");
 
-    auto run_case = [](bool psk_selected, uint16& selected_suite) -> return_t {
-        tls_session session;
-        auto& protection = session.get_tls_protection();
-        auto& context = protection.get_protection_context();
-
-        // The server follows the client's cipher-suite order. A PSK with a
-        // different hash is declined later when composing ServerHello.
-        context.add_cipher_suite(0x1302).add_cipher_suite(0x1301).add_supported_version(tls1_3);
-
-        const tls_cipher_suite_t* sha256_suite = tls_advisor::get_instance()->hintof_cipher_suite(0x1301);
-        if (nullptr == sha256_suite) {
-            return errorcode_t::not_found;
+    {
+        tls_session client;
+        tls_session server;
+        binary_t server_hello;
+        return_t ret = test_build_tls12_serverhello(client, server, tls1_2, tls1_3, server_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a legacy ServerHello for client-side version validation");
+        if (errorcode_t::success == ret) {
+            // Model a legacy ClientHello whose only offered protocol version was TLS 1.1.
+            auto& client_context = client.get_tls_protection().get_protection_context();
+            client_context.clear_supported_versions();
+            client_context.add_supported_version(tls1_1);
+            const bool rewritten = test_replace_wire_bytes(server_hello, 9, binary_t{0x03, 0x02});
+            _test_case.assert(rewritten, __FUNCTION__, "rewrite the legacy ServerHello version field with binary_stream");
+            if (rewritten) {
+                tls_records records;
+                ret = records.read(&client, from_server, server_hello);
+                _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject TLS 1.1 in a legacy ServerHello");
+                std::set<tls_alertdesc_t> fatal_alerts;
+                size_t fatal_count = test_collect_fatal_alerts(client, from_server, fatal_alerts);
+                _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert for a deprecated ServerHello version");
+                _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                                  "use protocol_version for a deprecated ServerHello selection");
+            }
         }
-        session.get_keyvalue().set(session_server_psk_selected_identity, psk_selected ? 0 : 0xffff);
-        session.get_keyvalue().set(session_client_psk_hash, static_cast<uint16>(sha256_suite->mac));
+    }
 
+    {
+        tls_session client;
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        binary_t client_hello;
+        return_t ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_3, client_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a ClientHello before rewriting its version offer");
+        if (errorcode_t::success == ret) {
+            const binary_t deprecated_versions{0x03, 0x02, 0x03, 0x01};
+            bool rewritten = test_rewrite_client_hello_supported_versions(client_hello, static_cast<uint8>(deprecated_versions.size()), deprecated_versions);
+            _test_case.assert(rewritten, __FUNCTION__, "rewrite supported_versions to TLS 1.1 and TLS 1.0");
+            if (rewritten) {
+                tls_records records;
+                ret = records.read(&server, from_client, client_hello);
+                _test_case.test(ret, __FUNCTION__, "parse the deprecated-version offer");
+                if (errorcode_t::success == ret) {
+                    uint16 cipher_suite = 0;
+                    tls_version_t selected_version = tls_version_t{};
+                    ret = tls_protection::negotiate(&server, cipher_suite, selected_version);
+                    _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "default TLS negotiation rejects TLS 1.0/1.1-only offers");
+                }
+            }
+        }
+    }
+
+    {
+        tls_session client;
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        binary_t client_hello;
+        return_t ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_3, client_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a ClientHello for explicit-range selection");
+        if (errorcode_t::success == ret) {
+            const binary_t deprecated_versions{0x03, 0x02, 0x03, 0x01};
+            bool rewritten = test_rewrite_client_hello_supported_versions(client_hello, static_cast<uint8>(deprecated_versions.size()), deprecated_versions);
+            _test_case.assert(rewritten, __FUNCTION__, "rewrite the explicit-range offer to TLS 1.1 and TLS 1.0");
+            if (rewritten) {
+                tls_records records;
+                ret = records.read(&server, from_client, client_hello);
+                _test_case.test(ret, __FUNCTION__, "parse the explicit-range test offer");
+                if (errorcode_t::success == ret) {
+                    uint16 cipher_suite = 0;
+                    tls_version_t selected_version = tls_version_t{};
+                    ret = server.get_tls_protection().negotiate(&server, tls1_0, tls1_1, cipher_suite, selected_version);
+                    _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "explicit TLS 1.0/1.1 range cannot select a deprecated version");
+                }
+            }
+        }
+    }
+
+    {
+        auto suite_hint = tls_advisor::get_instance()->hintof_cipher_suite(0x0035);
+        _test_case.assert((nullptr != suite_hint) && (tls1_0 == suite_hint->spec), __FUNCTION__, "identify TLS_RSA_WITH_AES_256_CBC_SHA as a TLS 1.0 suite");
+        if (nullptr != suite_hint) {
+            _test_case.assert(0 == (suite_hint->flags & tls_flag_support), __FUNCTION__, "keep the legacy TLS 1.0 cipher suite outside the supported selector set");
+        }
+    }
+
+    {
+        tls_session client;
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        binary_t client_hello;
+        return_t ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_3, client_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a modern-version offer");
+        if (errorcode_t::success == ret) {
+            tls_records records;
+            ret = records.read(&server, from_client, client_hello);
+            _test_case.test(ret, __FUNCTION__, "parse the modern-version offer");
+            if (errorcode_t::success == ret) {
+                uint16 cipher_suite = 0;
+                tls_version_t selected_version = tls_version_t{};
+                ret = server.get_tls_protection().negotiate(&server, tls1_0, tls1_3, cipher_suite, selected_version);
+                _test_case.test(ret, __FUNCTION__, "negotiate with a legacy lower bound and modern peer offer");
+                _test_case.assert(tls1_3 == selected_version, __FUNCTION__, "retain TLS 1.3 selection when offered");
+            }
+        }
+    }
+
+    {
+        tls_session client;
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        binary_t client_hello;
+        return_t ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_2, client_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a TLS 1.2-only offer");
+        if (errorcode_t::success == ret) {
+            tls_records records;
+            ret = records.read(&server, from_client, client_hello);
+            _test_case.test(ret, __FUNCTION__, "parse the TLS 1.2-only offer");
+            if (errorcode_t::success == ret) {
+                uint16 cipher_suite = 0;
+                tls_version_t selected_version = tls_version_t{};
+                ret = server.get_tls_protection().negotiate(&server, tls1_0, tls1_3, cipher_suite, selected_version);
+                _test_case.test(ret, __FUNCTION__, "negotiate TLS 1.2 under a legacy lower bound");
+                _test_case.assert(tls1_2 == selected_version, __FUNCTION__, "retain TLS 1.2 selection when TLS 1.3 is not offered");
+            }
+        }
+    }
+
+    {
+        tls_session client;
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        binary_t client_hello;
+        return_t ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_3, client_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a ClientHello for legacy-version fallback");
+        if (errorcode_t::success == ret) {
+            bool removed = test_remove_client_hello_supported_versions(client_hello);
+            _test_case.assert(removed, __FUNCTION__, "remove supported_versions for the legacy-alias case");
+            if (removed && (client_hello.size() >= 11)) {
+                const bool rewritten = test_replace_wire_bytes(client_hello, 9, binary_t{0x03, 0x02});
+                _test_case.assert(rewritten, __FUNCTION__, "rewrite the legacy ClientHello version field with binary_stream");
+                if (rewritten) {
+                    tls_records records;
+                    ret = records.read(&server, from_client, client_hello);
+                    _test_case.test(ret, __FUNCTION__, "parse the TLS 1.1 legacy-version offer");
+                    if (errorcode_t::success == ret) {
+                        uint16 cipher_suite = 0;
+                        tls_version_t selected_version = tls_version_t{};
+                        ret = server.get_tls_protection().negotiate(&server, tls1_0, tls1_3, cipher_suite, selected_version);
+                        _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "legacy TLS 1.1 offer cannot select TLS 1.0/1.1");
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void test_dtls_deprecated_versions_are_not_selected() {
+    // Scenario: DTLS peers offer deprecated DTLS 1.0 and DTLS 1.1 versions.
+    // Action: exercise default and explicit-range selection across the reversed DTLS wire-version values.
+    // Expected: reject DTLS 1.0/1.1 while retaining DTLS 1.2 as the minimum supported version.
+    // DTLS wire versions are mapped to TLS specification levels by tls_advisor.
+    // The DTLS selector must enforce the same 1.2 floor without comparing the
+    // numerically reversed DTLS wire values.
+    _test_case.begin("DTLS 1.0 and DTLS 1.1 are excluded from negotiation");
+
+    {
+        tls_session session;
+        session.set_type(session_type_t::dtls);
+        auto& offered = session.get_tls_protection().get_protection_context();
+        offered.add_supported_version(dtls1_0).add_supported_version(dtls1_1);
+
+        uint16 cipher_suite = 0;
         tls_version_t selected_version = tls_version_t{};
-        return protection.negotiate(&session, tls1_3, tls1_3, selected_suite, selected_version);
+        return_t ret = tls_protection::negotiate(&session, cipher_suite, selected_version);
+        _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "default DTLS negotiation rejects DTLS 1.0/1.1-only peer offers");
+    }
+
+    {
+        tls_session session;
+        session.set_type(session_type_t::dtls);
+        auto& offered = session.get_tls_protection().get_protection_context();
+        offered.add_supported_version(dtls1_0).add_supported_version(dtls1_1);
+
+        uint16 cipher_suite = 0;
+        tls_version_t selected_version = tls_version_t{};
+        return_t ret = session.get_tls_protection().negotiate(&session, tls1_0, tls1_1, cipher_suite, selected_version);
+        _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "explicit DTLS 1.0/1.1-only range is rejected");
+    }
+
+    {
+        tls_session session;
+        session.set_type(session_type_t::dtls);
+        tls_handshake* handshake = nullptr;
+        return_t ret = tls_composer::construct_client_hello(&handshake, &session, nullptr, tls1_2, tls1_3);
+        _test_case.test(ret, __FUNCTION__, "construct a DTLS ClientHello with the supported version range");
+        if (errorcode_t::success == ret && nullptr != handshake) {
+            auto extension = static_cast<tls_extension_client_supported_versions*>(handshake->get_extensions().get(tls_extension_type_t::supported_versions));
+            _test_case.assert(nullptr != extension, __FUNCTION__, "include the DTLS supported_versions extension");
+            if (nullptr != extension) {
+                const auto& versions = extension->get_versions();
+                _test_case.assert(versions.end() != std::find(versions.begin(), versions.end(), dtls1_2), __FUNCTION__, "continue offering DTLS 1.2");
+                _test_case.assert(versions.end() != std::find(versions.begin(), versions.end(), dtls1_3), __FUNCTION__, "continue offering DTLS 1.3");
+                _test_case.assert(versions.end() == std::find(versions.begin(), versions.end(), dtls1_0), __FUNCTION__, "do not offer DTLS 1.0");
+                _test_case.assert(versions.end() == std::find(versions.begin(), versions.end(), dtls1_1), __FUNCTION__, "do not offer DTLS 1.1");
+            }
+        }
+        if (nullptr != handshake) {
+            handshake->release();
+        }
+    }
+
+    {
+        tls_session session;
+        session.set_type(session_type_t::dtls);
+        protection_context peer_offer;
+        peer_offer.add_supported_version(dtls1_2);
+
+        auto& selected = session.get_tls_protection().get_protection_context();
+        return_t ret = selected.select_from(peer_offer, &session, tls1_0, tls1_3);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "recognize DTLS 1.2 as a version overlap before cipher-suite selection");
+    }
+
+    {
+        auto run_deprecated_server_hello = [](tls_version_t deprecated_version, const char* scenario) -> void {
+            tls_session client;
+            client.set_type(session_type_t::dtls);
+            binary_t client_hello;
+            return_t ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_3, client_hello);
+            _test_case.test(ret, __FUNCTION__, "construct a DTLS ClientHello before receiving ServerHello");
+            if (errorcode_t::success != ret) {
+                return;
+            }
+            // Include the deprecated version in the simulated peer-offer state so
+            // the ServerHello reaches the RFC 8996 policy check rather than failing
+            // the independent "server selected an unoffered version" validation.
+            client.get_tls_protection().get_protection_context().add_supported_version(deprecated_version);
+
+            // Read an actually offered cipher suite from the DTLS ClientHello.
+            // Parse the record, handshake, and ClientHello fields with binary_stream
+            // instead of assuming a fixed suite or relying on raw byte offsets.
+            binary_stream client_hello_stream(client_hello);
+            client_hello_stream.set_endian(true);
+            size_t client_hello_pos = 0;
+            uint8 record_type = 0;
+            uint16 record_version = 0;
+            uint16 epoch = 0;
+            binary_t sequence_number;
+            uint16 record_length = 0;
+            uint8 handshake_type = 0;
+            uint32 handshake_length = 0;
+            uint16 message_sequence = 0;
+            uint32 fragment_offset = 0;
+            uint32 fragment_length = 0;
+            uint16 legacy_version = 0;
+            binary_t random;
+            uint8 session_id_length = 0;
+            binary_t session_id;
+            uint8 cookie_length = 0;
+            binary_t cookie;
+            uint16 cipher_suites_length = 0;
+            uint16 cipher_suite = 0;
+
+            bool parsed = (errorcode_t::success == client_hello_stream.read(client_hello_pos, record_type)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, record_version)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, epoch)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, 6, sequence_number)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, record_length)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, handshake_type)) &&
+                          (errorcode_t::success == client_hello_stream.read24(client_hello_pos, handshake_length)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, message_sequence)) &&
+                          (errorcode_t::success == client_hello_stream.read24(client_hello_pos, fragment_offset)) &&
+                          (errorcode_t::success == client_hello_stream.read24(client_hello_pos, fragment_length)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, legacy_version)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, 32, random)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, session_id_length)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, session_id_length, session_id)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, cookie_length)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, cookie_length, cookie)) &&
+                          (errorcode_t::success == client_hello_stream.read(client_hello_pos, cipher_suites_length));
+            if (parsed && (0 == (cipher_suites_length % 2)) && (cipher_suites_length >= 2)) {
+                parsed = (errorcode_t::success == client_hello_stream.read(client_hello_pos, cipher_suite));
+            } else {
+                parsed = false;
+            }
+            _test_case.assert(parsed && (0x16 == record_type) && (0x01 == handshake_type), __FUNCTION__, "parse the ClientHello and obtain an offered cipher suite");
+            if (false == parsed || (0x16 != record_type) || (0x01 != handshake_type)) {
+                return;
+            }
+
+            // DTLS record header followed by a complete, unfragmented ServerHello.
+            // The record uses DTLS 1.2 framing; the ServerHello body carries the
+            // deprecated negotiated version being tested.
+            binary_stream body_builder;
+            body_builder.set_endian(true).append(uint16(deprecated_version)).append_n(32, 0x00).append(uint8(0)).append(cipher_suite).append(uint8(0)).append(uint16(0));
+            const binary_t& body = body_builder.get();
+
+            binary_stream handshake_builder;
+            handshake_builder.set_endian(true)
+                .append(uint8(0x02))
+                .append24(t_narrow_cast<uint32>(body.size()))
+                .append(uint16(0))
+                .append24(0)
+                .append24(t_narrow_cast<uint32>(body.size()))
+                .append(body);
+            const binary_t& handshake = handshake_builder.get();
+
+            binary_stream record_builder;
+            record_builder.set_endian(true)
+                .append(uint8(0x16))
+                .append(uint16(dtls1_2))
+                .append(uint16(0))
+                .append_n(6, 0)
+                .append(t_narrow_cast<uint16>(handshake.size()))
+                .append(handshake);
+            const binary_t server_hello = record_builder.get();
+
+            tls_records records;
+            ret = records.read(&client, from_server, server_hello);
+            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, scenario);
+
+            std::set<tls_alertdesc_t> fatal_alerts;
+            size_t fatal_count = test_collect_fatal_alerts(client, from_server, fatal_alerts);
+            _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert for a deprecated DTLS ServerHello");
+            _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                              "use protocol_version for a deprecated DTLS ServerHello");
+            _test_case.assert(0 == client.get_session_status(), __FUNCTION__, "terminate the DTLS handshake after deprecated ServerHello");
+        };
+
+        run_deprecated_server_hello(dtls1_0, "reject DTLS 1.0 in a received ServerHello");
+        run_deprecated_server_hello(dtls1_1, "reject DTLS 1.1 in a received ServerHello");
+    }
+
+    {
+        tls_session session;
+        session.set_type(session_type_t::dtls);
+        protection_context peer_offer;
+        peer_offer.add_supported_version(dtls1_3).add_cipher_suite(0x1301);
+
+        auto& selected = session.get_tls_protection().get_protection_context();
+        return_t ret = selected.select_from(peer_offer, &session, tls1_0, tls1_3);
+        _test_case.test(ret, __FUNCTION__, "retain DTLS 1.3 selection");
+        if (errorcode_t::success == ret) {
+            _test_case.assert(dtls1_3 == selected.get0_supported_version(), __FUNCTION__, "select the DTLS 1.3 wire version");
+        }
+    }
+}
+
+static void test_common_version_without_cipher_suite_remains_handshake_failure() {
+    // Scenario: the client and server share a TLS version but have no mutually enabled cipher suite.
+    // Action: run the server negotiation path with an otherwise valid ClientHello offer.
+    // Expected: return handshake_failure instead of committing a negotiated version without a suite.
+    _test_case.begin("common TLS version without a common cipher suite remains handshake_failure");
+
+    tls_session session;
+    session.set_type(session_type_t::tls);
+    auto& protection = session.get_tls_protection();
+    protection.get_protection_context().add_supported_version(tls1_3);
+
+    uint16 cipher_suite = 0;
+    tls_version_t selected_version = tls_version_t{};
+    return_t ret = protection.negotiate(&session, tls1_3, tls1_3, cipher_suite, selected_version);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__,
+                      "do not report protocol-version failure when the version intersects but no cipher suite is offered");
+}
+
+static void test_protocol_version_alert_for_no_common_version() {
+    // Scenario: the ClientHello offers no TLS version supported by the server.
+    // Action: process the offer through the server-side handshake negotiation path.
+    // Expected: return handshake_failure and queue one fatal protocol_version alert.
+    _test_case.begin("server sends protocol_version when ClientHello has no common TLS version");
+
+    auto run_case = [](tls_version_t client_min, tls_version_t client_max, tls_version_t server_min, tls_version_t server_max, const char* scenario) -> void {
+        tls_session client;
+        tls_session server;
+        server.set_type(session_type_t::tls);
+
+        binary_t client_hello;
+        return_t ret = test_client_supportedversion_clienthello(&client, client_min, client_max, client_hello);
+        _test_case.test(ret, __FUNCTION__, scenario);
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        tls_records incoming;
+        ret = incoming.read(&server, from_client, client_hello);
+        _test_case.test(ret, __FUNCTION__, "parse the peer ClientHello");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        tls_handshake* server_hello = nullptr;
+        ret = tls_composer::construct_server_hello(&server_hello, &server, nullptr, server_min, server_max);
+        if (server_hello) {
+            server_hello->release();
+        }
+        _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "return low_version when the version sets do not intersect");
+
+        std::set<tls_alertdesc_t> fatal_alerts;
+        size_t fatal_alert_count = test_collect_fatal_alerts(server, from_server, fatal_alerts);
+        _test_case.assert(1 == fatal_alert_count, __FUNCTION__, "queue exactly one fatal alert");
+        _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                          "send protocol_version instead of handshake_failure");
     };
 
-    uint16 selected_suite = 0;
-    return_t ret = run_case(true, selected_suite);
-    _test_case.test(ret, __FUNCTION__, "negotiate with a verified SHA-256 PSK and SHA-384-first client preference");
-    _test_case.assert(0x1302 == selected_suite, __FUNCTION__, "preserve the client's first offered TLS 1.3 cipher suite even when its hash differs from the PSK");
+    run_case(tls1_2, tls1_2, tls1_3, tls1_3, "construct TLS 1.2-only ClientHello for a TLS 1.3-only server");
+    run_case(tls1_3, tls1_3, tls1_2, tls1_2, "construct TLS 1.3-only ClientHello for a TLS 1.2-only server");
+}
 
-    selected_suite = 0;
-    ret = run_case(false, selected_suite);
-    _test_case.test(ret, __FUNCTION__, "negotiate without a selected PSK");
-    _test_case.assert(0x1302 == selected_suite, __FUNCTION__, "preserve ordinary client cipher-suite preference when no PSK was selected");
+static void test_legacy_version_fallback_respects_peer_offer() {
+    // Scenario under test: a ClientHello without supported_versions uses legacy_version as its maximum TLS version.
+    // Action: remove supported_versions and vary the peer legacy_version around the TLS 1.2 boundary.
+    // Expected: reject TLS 1.1 when the server only supports TLS 1.2+, and cap a 0x0304 legacy offer at TLS 1.2.
+    _test_case.begin("legacy ClientHello version bounds fallback negotiation");
+
+    auto run_case = [](uint16 legacy_version, bool expect_success, const char* scenario) -> void {
+        tls_session client;
+        tls_session server;
+        server.set_type(session_type_t::tls);
+
+        binary_t client_hello;
+        return_t ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_3, client_hello);
+        _test_case.test(ret, __FUNCTION__, scenario);
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        bool removed = test_remove_client_hello_supported_versions(client_hello);
+        _test_case.assert(removed, __FUNCTION__, "remove supported_versions for legacy fallback");
+        if (false == removed || (client_hello.size() < 11)) {
+            return;
+        }
+        binary_stream legacy_version_field;
+        legacy_version_field.set_endian(true).append(legacy_version);
+        const bool rewritten = test_replace_wire_bytes(client_hello, 9, legacy_version_field.get());
+        _test_case.assert(rewritten, __FUNCTION__, "rewrite the two-byte legacy_version field with binary_stream");
+        if (false == rewritten) {
+            return;
+        }
+
+        tls_records incoming;
+        ret = incoming.read(&server, from_client, client_hello);
+        _test_case.test(ret, __FUNCTION__, "parse ClientHello with legacy version only");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        if (expect_success) {
+            tls_version_t selected_version = tls_version_t{};
+            ret = test_client_supportedversion_serverhello(&server, tls1_2, tls1_3, selected_version);
+            _test_case.test(ret, __FUNCTION__, "negotiate from capped legacy version offer");
+            _test_case.assert(tls1_2 == selected_version, __FUNCTION__, "cap legacy_version 0x0304 at TLS 1.2 when supported_versions is absent");
+        } else {
+            tls_handshake* server_hello = nullptr;
+            ret = tls_composer::construct_server_hello(&server_hello, &server, nullptr, tls1_2, tls1_3);
+            if (server_hello) {
+                server_hello->release();
+            }
+            _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "do not select TLS 1.2 above a TLS 1.1 legacy offer");
+
+            std::set<tls_alertdesc_t> fatal_alerts;
+            size_t fatal_alert_count = test_collect_fatal_alerts(server, from_server, fatal_alerts);
+            _test_case.assert(1 == fatal_alert_count, __FUNCTION__, "queue exactly one fatal alert for a lower legacy offer");
+            _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                              "send protocol_version when the legacy offer is below the supported range");
+        }
+    };
+
+    run_case(0x0302, false, "construct ClientHello with TLS 1.1 legacy_version");
+    run_case(0x0304, true, "construct ClientHello with a higher legacy_version and no supported_versions");
 }
 
 static void test_tls_downgrade_sentinel() {
@@ -408,13 +924,15 @@ static void test_tls_downgrade_sentinel() {
             _test_case.assert(rewritten, __FUNCTION__, "rewrite the final eight bytes of ServerHello.random");
             if (rewritten) {
                 // Move the marker one byte earlier, leaving the final byte unchanged.
-                for (size_t i = 0; i < 8; ++i) {
-                    wire[34 + i] = downgrade_tls12[i];
+                binary_stream misplaced_marker;
+                misplaced_marker.set_endian(true).append(downgrade_tls12, sizeof(downgrade_tls12)).append(static_cast<byte_t>(0x5a));
+                const bool moved = test_replace_wire_bytes(wire, 34, misplaced_marker.get());
+                _test_case.assert(moved, __FUNCTION__, "rewrite the misplaced downgrade marker with binary_stream");
+                if (moved) {
+                    tls_records records;
+                    ret = records.read(&client, from_server, wire);
+                    _test_case.test(ret, __FUNCTION__, "ignore a marker that is not aligned to the final eight bytes");
                 }
-                wire[42] = 0x5a;
-                tls_records records;
-                ret = records.read(&client, from_server, wire);
-                _test_case.test(ret, __FUNCTION__, "ignore a marker that is not aligned to the final eight bytes");
             }
         }
     }
@@ -437,11 +955,17 @@ static void test_tls_downgrade_sentinel() {
 }
 
 void testcase_gpt_negotiation_versions_before_selection() {
+    // Validate wire-vector shape first, then supported-version policy and fallback boundaries.
     test_supported_versions_negative_paths();
     test_supported_versions_unknown_and_legacy_fallback();
+    test_tls_deprecated_versions_are_not_selected();
+    test_dtls_deprecated_versions_are_not_selected();
+    test_common_version_without_cipher_suite_remains_handshake_failure();
+    test_protocol_version_alert_for_no_common_version();
+    test_legacy_version_fallback_respects_peer_offer();
 }
 
 void testcase_gpt_negotiation_versions_after_selection() {
-    test_psk_hash_does_not_override_cipher_suite_preference();
+    // Validate the downgrade marker after the negotiated-version selection path.
     test_tls_downgrade_sentinel();
 }

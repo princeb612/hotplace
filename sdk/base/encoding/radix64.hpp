@@ -29,18 +29,18 @@ HOTPLACE_BASE_API uint32 crc24(const unsigned char* octets, size_t len);
 #define radix64_decode_multiline base64_decode_multiline
 
 /**
- * @param const byte_t* data [in]
- * @param size_t data_size
- * @param std::string& encoded [out]
- * @param std::string& crc [out]
+ * @param[in] data - (const byte_t*)
+ * @param[in] data_size - (size_t) Number of input bytes.
+ * @param[out] encoded - (std::string&)
+ * @param[out] crc - (std::string&)
  */
 HOTPLACE_BASE_API return_t radix64_armor_encode(const byte_t* data, size_t data_size, std::string& encoded, std::string& crc);
 /**
- * @param const char* encoded [in]
- * @param size_t encoded_size [in]
- * @param const char* armor [in]
- * @param size_t armor_size [in]
- * @param binary_t& decoded [out]
+ * @param[in] encoded - (const char*)
+ * @param[in] encoded_size - (size_t)
+ * @param[in] armor - (const char*)
+ * @param[in] armor_size - (size_t)
+ * @param[out] decoded - (binary_t&)
  */
 HOTPLACE_BASE_API return_t radix64_armor_decode(const char* encoded, size_t encoded_size, const char* armor, size_t armor_size, binary_t& decoded);
 

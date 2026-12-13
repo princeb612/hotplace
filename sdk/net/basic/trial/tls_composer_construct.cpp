@@ -143,6 +143,18 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
                                      // RFC 8734 defines separate Brainpool identifiers for TLS 1.3.
                                      version_eligible = (tls1_3 == maxspec);
                                      break;
+                                 case tls_group_t::ffdhe2048:
+                                 case tls_group_t::ffdhe3072:
+                                 case tls_group_t::ffdhe4096:
+                                 case tls_group_t::ffdhe6144:
+                                 case tls_group_t::ffdhe8192:
+                                     // RFC 7919 §3 recommends pairing an FFDHE group with an FFDHE suite.
+                                     // RFC 10015 §3 prohibits FFDHE suites in TLS/DTLS 1.2.
+                                     // TLS 1.3 cipher suites select only AEAD/hash; FFDHE is negotiated
+                                     // independently through supported_groups and key_share.
+                                     // Retain these groups only when TLS/DTLS 1.3 is in the offered range.
+                                     version_eligible = (tls1_3 == maxspec);
+                                     break;
                                  default:
                                      break;
                              }
@@ -566,14 +578,15 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
                 ret = builder.get_returncode();
             }
         } else {
-            // No usable cipher suite remains. The handshake will fail, but
-            // do not leave a verified ticket's PSK/early-data state attached
-            // to a session that may be inspected or reused by its owner.
+            // No usable protocol version or cipher suite remains. The
+            // handshake will fail, but do not leave a verified ticket's
+            // PSK/early-data state attached to a session that may be reused.
             uint16 selected_identity = t_narrow_cast<uint16>(session->get_keyvalue().get(session_server_psk_selected_identity));
             if (0xffff != selected_identity) {
-                decline_psk("cipher suite negotiation failed");
+                decline_psk((errorcode_t::low_version == ret) ? "protocol version negotiation failed" : "cipher suite negotiation failed");
             }
-            session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+            const tls_alertdesc_t alert_desc = (errorcode_t::low_version == ret) ? tls_alertdesc_t::protocol_version : tls_alertdesc_t::handshake_failure;
+            session->push_alert(from_server, tls_alertlevel_t::fatal, alert_desc);
             session->reset_session_status();
         }
     }

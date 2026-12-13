@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -117,6 +117,35 @@ The TLS implementation has evolved beyond the basic record/handshake/extension p
   This is a boundary comparison, not a complete packet-processing sequence. In particular, QUIC carries TLS handshake bytes but owns packet protection and its key-update procedure.
 
 These examples describe the architecture and implementation paths present in this source base. They do not imply complete support for every optional behavior in the referenced RFCs or every algorithm available in external cryptographic providers.
+
+### Version eligibility and handshake-state validation
+
+The message model recognizes protocol identifiers and decodes message fields, but recognition and decoding do not establish negotiation eligibility or message-order validity. The protection context enforces the TLS-specification 1.2 floor for TLS, DTLS, and TLS-based QUIC selection; the advisor maps DTLS wire versions to their TLS specification level rather than comparing the reversed DTLS wire values numerically. The handshake path then validates the selected ServerHello version, sender direction, and current protocol stage.
+
+~~~text
+identifier / typed message
+          |
+          v
+advisor recognition
+          |
+          v
+support flag + transport family + TLS-spec floor
+          |
+          v
+negotiated version / suite / group
+          |
+          v
+handshake direction + message-order checks
+          |
+          v
+transcript and session-state transition
+~~~
+
+A well-formed message can still be rejected when it is sent by the wrong role, appears before its prerequisite, or selects a deprecated version. Keep the message object's wire-decoding responsibility separate from the session/handshake state machine that accepts or rejects it.
+
+### Imported PSK and credential provenance
+
+The PSK extension carries identities and binders, but the credential class determines the derivation semantics: resumption tickets use res binder, ordinary external PSKs use ext binder, and RFC 9258 imported PSKs use imp binder. Imported identities carry application-provided context and target-protocol/KDF metadata; the resulting IPSK is selected using the target hash. The current imported-PSK runtime is TLS 1.3 / DTLS 1.3 only and is not enabled for QUIC merely because QUIC uses TLS 1.3 handshake bytes.
 
 ## 5. Relationships
 - [Record layer](record/README.md) — record header, content and framing boundary.

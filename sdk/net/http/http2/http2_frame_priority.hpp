@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_priority.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 PRIORITY frame carrying the dependency, exclusive bit, and weight
+ *         for a stream's legacy priority information.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   priority frame
+ * @brief   HTTP/2 PRIORITY frame.
+ * @details The payload identifies a dependency stream, whether that dependency is
+ *          exclusive, and the stream weight. The frame applies to the stream identified
+ *          by the common frame header.
  * @see
  *          RFC 7540 6.3. PRIORITY
  *          RFC 7540 Figure 8: PRIORITY Frame Payload
@@ -28,6 +32,7 @@ class HOTPLACE_NET_API http2_frame_priority : public http2_frame {
     http2_frame_priority(const http2_frame_priority& other);
     virtual ~http2_frame_priority();
 
+    /** @brief Dump the stream dependency and weight fields. */
     virtual void dump(stream_t* s);
 
    protected:

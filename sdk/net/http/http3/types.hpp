@@ -2,8 +2,9 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
- *      https://www.iana.org/assignments/http3-parameters/http3-parameters.xhtml
+ * @desc   HTTP/3 stream types, frame types, SETTINGS identifiers, and protocol error
+ *         codes registered for the HTTP/3 and QPACK protocol families.
+ *         Registry reference: https://www.iana.org/assignments/http3-parameters/http3-parameters.xhtml
  * Revision History
  * Date         Name                Description
  */
@@ -17,7 +18,8 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 6.  Stream Mapping and Usage
+ * @brief HTTP/3 unidirectional stream type identifiers.
+ * @see RFC 9114 §6 Stream Mapping and Usage
  */
 enum h3_stream_t : uint8 {
     h3_control_stream = 0x00,        // RFC 9114 6.2.1.  Control Streams
@@ -27,7 +29,8 @@ enum h3_stream_t : uint8 {
 };
 
 /**
- * RFC 9114 7.2.  Frame Definitions
+ * @brief HTTP/3 frame type identifiers.
+ * @see RFC 9114 §7.2 Frame Definitions
  */
 enum h3_frame_t : uint64 {
     h3_frame_data = 0x0,          // RFC 9114 7.2.1
@@ -44,7 +47,8 @@ enum h3_frame_t : uint64 {
 };
 
 /**
- * RFC 9114 7.2.4.1.  Defined SETTINGS Parameters
+ * @brief HTTP/3 SETTINGS parameter identifiers.
+ * @see RFC 9114 §7.2.4.1 Defined SETTINGS Parameters
  */
 enum h3_settings_param_t : uint16 {
     h3_settings_qpack_max_table_capacity = 0x1,  // RFC 9204
@@ -56,7 +60,8 @@ enum h3_settings_param_t : uint16 {
 };
 
 /**
- * RFC 9114 8.1.  HTTP/3 Error Codes
+ * @brief HTTP/3 and QPACK error-code values.
+ * @see RFC 9114 §8.1 HTTP/3 Error Codes
  */
 enum h3_errorcodes_t : uint16 {
     h3_datagram_error = 0x33,

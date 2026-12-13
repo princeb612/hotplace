@@ -20,11 +20,36 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
+#include <hotplace/sdk/net/tls/tls_secret_buffer_guard.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
 #include <hotplace/sdk/net/tls/types.hpp>
 
 namespace hotplace {
 namespace net {
+
+namespace {
+
+void secure_clear_tls13_ticket_psks(std::vector<tls13_resumption_ticket>& tickets) {
+    for (auto& ticket : tickets) {
+        hotplace::detail::secure_clear_tls_buffer(ticket.psk);
+    }
+}
+
+void secure_clear_external_psks(std::vector<tls_external_psk>& psks) {
+    for (auto& psk : psks) {
+        hotplace::detail::secure_clear_tls_buffer(psk.psk);
+    }
+}
+
+void secure_clear_offered_psks(std::vector<tls13_offered_psk>& psks) {
+    for (auto& offered : psks) {
+        hotplace::detail::secure_clear_tls_buffer(offered.ticket.psk);
+        hotplace::detail::secure_clear_tls_buffer(offered.external_psk.psk);
+        hotplace::detail::secure_clear_tls_buffer(offered.imported_psk.psk);
+    }
+}
+
+}  // namespace
 
 tls_session::tls_session()
     : _type(session_type_t::tls),
@@ -37,6 +62,7 @@ tls_session::tls_session()
       _quic_session(nullptr) {
     _shared.make_share(this);
     _tls13_external_psk_store = std::make_shared<tls_external_psk_store>();
+    _imported_psk_store = std::make_shared<tls_imported_psk_store>();
     _tls13_ticket_store = std::make_shared<tls13_resumption_ticket_store>();
     _tls12_ticket_store = std::make_shared<tls12_resumption_ticket_store>();
     _tls_protection.set_session(this);
@@ -53,6 +79,7 @@ tls_session::tls_session(session_type_t type)
       _quic_session(nullptr) {
     _shared.make_share(this);
     _tls13_external_psk_store = std::make_shared<tls_external_psk_store>();
+    _imported_psk_store = std::make_shared<tls_imported_psk_store>();
     _tls13_ticket_store = std::make_shared<tls13_resumption_ticket_store>();
     _tls12_ticket_store = std::make_shared<tls12_resumption_ticket_store>();
     set_type(type);
@@ -62,7 +89,10 @@ tls_session* tls_session::duplicate(tls_session_copy_t type) const {
     switch (type) {
         case tls_session_copy_t::resumption: {
             tls_session* duplicated = new tls_session(_type);
-            for (const auto& ticket : get_resumption_tickets()) {
+            auto tickets = get_resumption_tickets();
+            hotplace::detail::tls_secret_buffer_guard ticket_guard(true);
+            ticket_guard.watch_range(tickets, [](tls13_resumption_ticket& ticket) -> binary_t& { return ticket.psk; });
+            for (const auto& ticket : tickets) {
                 duplicated->store_resumption_ticket(ticket);
             }
             return duplicated;
@@ -74,6 +104,11 @@ tls_session* tls_session::duplicate(tls_session_copy_t type) const {
 }
 
 tls_session::~tls_session() {
+    secure_clear_tls13_ticket_psks(_pending_tls13_resumption_tickets);
+    secure_clear_tls13_ticket_psks(_offered_resumption_tickets);
+    secure_clear_external_psks(_offered_external_psks);
+    secure_clear_offered_psks(_offered_psks);
+    hotplace::detail::secure_clear_tls_buffer(_early_data_ticket.psk);
     if (_composer) {
         delete _composer;
     }
@@ -231,10 +266,61 @@ void tls_session::remove_external_psk(const binary_t& identity) {
     }
 }
 
+return_t tls_session::store_imported_psk(const tls_imported_psk& psk) {
+    std::shared_ptr<tls_imported_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _imported_psk_store;
+    }
+    if (nullptr == store) {
+        return errorcode_t::invalid_parameter;
+    }
+    return store->store(psk);
+}
+
+std::vector<tls_imported_psk> tls_session::get_imported_psks() const {
+    std::shared_ptr<tls_imported_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _imported_psk_store;
+    }
+    return store ? store->get() : std::vector<tls_imported_psk>();
+}
+
+bool tls_session::find_imported_psk(const binary_t& identity, tls_imported_psk& psk) {
+    std::shared_ptr<tls_imported_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _imported_psk_store;
+    }
+    return store ? store->find(identity, psk) : false;
+}
+
+void tls_session::remove_imported_psk(const binary_t& identity) {
+    std::shared_ptr<tls_imported_psk_store> store;
+    {
+        critical_section_guard guard(_lock);
+        store = _imported_psk_store;
+    }
+    if (store) {
+        store->remove(identity);
+    }
+}
+
+void tls_session::set_imported_psk_store(const std::shared_ptr<tls_imported_psk_store>& store) {
+    std::shared_ptr<tls_imported_psk_store> selected = store;
+    if (nullptr == selected) {
+        selected = std::make_shared<tls_imported_psk_store>();
+    }
+    critical_section_guard guard(_lock);
+    _imported_psk_store = selected;
+}
+
 void tls_session::stage_tls13_resumption_ticket(const tls13_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
     for (auto& pending : _pending_tls13_resumption_tickets) {
         if (pending.identity == ticket.identity) {
+            hotplace::detail::secure_clear_tls_buffer(pending.psk);
             pending = ticket;
             return;
         }
@@ -249,6 +335,7 @@ std::vector<tls13_resumption_ticket> tls_session::get_pending_tls13_resumption_t
 
 void tls_session::discard_all_pending_tls13_resumption_tickets() {
     critical_section_guard guard(_lock);
+    secure_clear_tls13_ticket_psks(_pending_tls13_resumption_tickets);
     _pending_tls13_resumption_tickets.clear();
 }
 
@@ -365,6 +452,7 @@ void tls_session::remove_tls1_2_resumption_ticket(const binary_t& identity) {
 
 void tls_session::set_offered_resumption_tickets(const std::vector<tls13_resumption_ticket>& tickets) {
     critical_section_guard guard(_lock);
+    secure_clear_tls13_ticket_psks(_offered_resumption_tickets);
     _offered_resumption_tickets = tickets;
 }
 
@@ -375,6 +463,7 @@ std::vector<tls13_resumption_ticket> tls_session::get_offered_resumption_tickets
 
 void tls_session::set_offered_external_psks(const std::vector<tls_external_psk>& psks) {
     critical_section_guard guard(_lock);
+    secure_clear_external_psks(_offered_external_psks);
     _offered_external_psks = psks;
 }
 
@@ -385,6 +474,7 @@ std::vector<tls_external_psk> tls_session::get_offered_external_psks() {
 
 void tls_session::set_offered_psks(const std::vector<tls13_offered_psk>& psks) {
     critical_section_guard guard(_lock);
+    secure_clear_offered_psks(_offered_psks);
     _offered_psks = psks;
 }
 
@@ -395,6 +485,7 @@ std::vector<tls13_offered_psk> tls_session::get_offered_psks() {
 
 void tls_session::set_early_data_ticket(const tls13_resumption_ticket& ticket) {
     critical_section_guard guard(_lock);
+    hotplace::detail::secure_clear_tls_buffer(_early_data_ticket.psk);
     _early_data_ticket = ticket;
 }
 
@@ -405,6 +496,7 @@ tls13_resumption_ticket tls_session::get_early_data_ticket() {
 
 void tls_session::clear_early_data_ticket() {
     critical_section_guard guard(_lock);
+    hotplace::detail::secure_clear_tls_buffer(_early_data_ticket.psk);
     _early_data_ticket = tls13_resumption_ticket();
 }
 
@@ -472,14 +564,6 @@ return_t tls_session::update_session_statuses(uint32 statuses) {
         ret = _change_status_hook(this, statuses);
     }
 
-    // Compact only after the status hook has completed the final handshake work.
-    // Full sessions retain the complete calculation history (the default).
-    const uint32 required_finished_status = session_status_server_finished | session_status_client_finished;
-    const uint32 status_after_hook = _status.load(std::memory_order_acquire);
-    if ((errorcode_t::success == ret) && (0 != _kv.get(session_conf_lightweight_session)) && (0 != (statuses & required_finished_status)) &&
-        (required_finished_status == (status_after_hook & required_finished_status))) {
-        _tls_protection.compact_secrets();
-    }
 #if defined DEBUG
     if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
         trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_protection, [&](basic_stream& dbs) -> void {
@@ -530,8 +614,10 @@ void tls_session::reset_session_status() {
     _status.store(0, std::memory_order_release);
     _sem.signal();
     discard_pending_handshake_state();
+    set_offered_resumption_tickets(std::vector<tls13_resumption_ticket>());
     set_offered_external_psks(std::vector<tls_external_psk>());
     set_offered_psks(std::vector<tls13_offered_psk>());
+    clear_early_data_ticket();
     reset_certificate_request_contexts();
     // A fatal handshake reset must not expose the previous ClientHello's
     // extension offer to a subsequent handshake on this session object.
@@ -565,6 +651,21 @@ void tls_session::restore_session_after_renegotiation_refusal() {
 }
 
 uint32 tls_session::get_session_status() const { return _status.load(std::memory_order_acquire); }
+
+void tls_session::compact_secrets_at_record_boundary() {
+    // Handshake status bits are set while Finished is being serialized or parsed.
+    // They do not by themselves mean its enclosing record has finished protection.
+    // tls_record calls this only after encryption/decryption and scheduled epoch work.
+    if ((0 == _kv.get(session_conf_lightweight_session)) || (session_type_t::tls != get_type())) {
+        return;
+    }
+
+    const uint32 required_finished_status = session_status_server_finished | session_status_client_finished;
+    const uint32 status = get_session_status();
+    if (required_finished_status == (status & required_finished_status)) {
+        _tls_protection.compact_secrets();
+    }
+}
 
 void tls_session::mark_terminal() {
     bool was_terminal = _terminal.exchange(true, std::memory_order_acq_rel);

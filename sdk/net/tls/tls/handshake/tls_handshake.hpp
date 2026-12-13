@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Common TLS/DTLS handshake-message model and wire codec, including
+ *         extension ownership, session association, and DTLS fragmentation metadata.
  *
  */
 
@@ -25,6 +26,11 @@ namespace net {
  * read/write entry points run the message-specific preprocessing, body
  * codec, postprocessing, and scheduled session transitions in protocol order.
  * Concrete handshake classes specialize those stages through do_* hooks.
+ * @example
+ *          tls_handshake_builder builder;
+ *          tls_handshake* message = builder.set(tls_handshake_type_t::client_hello)
+ *                                             .set(session)
+ *                                             .build();
  */
 class HOTPLACE_NET_API tls_handshake {
     friend class dtls_record_publisher;
@@ -43,9 +49,12 @@ class HOTPLACE_NET_API tls_handshake {
     void addref();
     void release();
 
+    /** @brief Access the extension collection attached to this handshake message. */
     tls_extensions& get_extensions();
 
+    /** @brief Return the handshake message type. */
     tls_handshake_type_t get_type() const;
+    /** @brief Return the TLS session associated with this message. */
     tls_session* get_session() const;
     size_t get_size() const;
     const range_t& get_header_range() const;
@@ -53,6 +62,7 @@ class HOTPLACE_NET_API tls_handshake {
     size_t offsetof_body() const;
     uint32 get_body_size() const;
 
+    /** @brief Prepare the message from one DTLS fragment and update its reassembly metadata. */
     return_t prepare_fragment(const byte_t* stream, uint32 size, uint16 seq, uint32 fragment_offset, uint32 fragment_length);
     void set_dtls_seq(uint16 seq);
     uint16 get_dtls_seq() const;

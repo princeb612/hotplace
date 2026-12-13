@@ -192,6 +192,13 @@ binary_stream& binary_stream::append_n(size_t n, byte_t val) {
     return *this;
 }
 
+binary_stream& binary_stream::erase(size_t pos, size_t len) {
+    if ((pos <= _bin.size()) && (len <= (_bin.size() - pos))) {
+        _bin.erase(_bin.begin() + pos, _bin.begin() + pos + len);
+    }
+    return *this;
+}
+
 void binary_stream::clear() { _bin.clear(); }
 
 binary_t& binary_stream::get() { return _bin; }

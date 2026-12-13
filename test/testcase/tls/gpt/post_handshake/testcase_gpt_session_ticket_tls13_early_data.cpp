@@ -98,9 +98,9 @@ static void test_tls13_new_session_ticket_early_data_issue_and_cache(const char*
 }
 
 static void test_tls13_new_session_ticket_early_data_resumption(const char* function_name, tls_session& server, tls_session& client, const binary_t& expected_alpn) {
-    // Scenario under test: a cached ticket's early-data allowance is enforced during 0-RTT resumption.
-    // Action: resume with the 4096-byte ticket through ClientHello, PSK selection, EncryptedExtensions, and application data.
-    // Expected: accept exactly the advertised allowance and reject the first excess byte.
+    // Scenario under test: a cached ticket's early-data allowance and wrapped ticket age are enforced during 0-RTT resumption.
+    // Action: resume with the 4096-byte ticket using a ticket_age_add near UINT32_MAX, then process ClientHello through 0-RTT.
+    // Expected: the server decodes the obfuscated age modulo 2^32, accepts early data, and rejects the first excess byte.
     auto server_tickets = server.get_resumption_tickets();
     auto client_tickets = client.get_resumption_tickets();
     // Resume with the server-issued 4096-byte ticket and carry its allowance
@@ -125,7 +125,19 @@ static void test_tls13_new_session_ticket_early_data_resumption(const char* func
     resumed_client_protection.set_tls_version(tls1_3);
     resumed_client_protection.set_cipher_suite(0x1301);
     resumed_client.get_keyvalue().set(session_tls_version, tls1_3);
-    resumed_client.store_resumption_ticket(client_tickets[1]);
+    // Force the obfuscated age addition to wrap on the wire. Both peers use
+    // the same issuance timestamp so the server's early-data age-delta check
+    // validates the decoded modulo-2^32 value rather than fixture skew.
+    constexpr uint32 wrapping_ticket_age_add = 0xfffffff0;
+    uint64 now_ms = static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    uint64 shared_ticket_timestamp_ms = now_ms - 1000;
+    tls13_resumption_ticket resumed_client_ticket = client_tickets[1];
+    tls13_resumption_ticket resumed_server_ticket = server_tickets[1];
+    resumed_client_ticket.age_add = wrapping_ticket_age_add;
+    resumed_server_ticket.age_add = wrapping_ticket_age_add;
+    resumed_client_ticket.timestamp = shared_ticket_timestamp_ms;
+    resumed_server_ticket.timestamp = shared_ticket_timestamp_ms;
+    resumed_client.store_resumption_ticket(resumed_client_ticket);
     resumed_client_protection.get_secrets().assign(tls_secret_t::empty_hash, empty_hash);
 
     auto resumed_hello = new tls_handshake_client_hello(&resumed_client);
@@ -166,7 +178,7 @@ static void test_tls13_new_session_ticket_early_data_resumption(const char* func
     resumed_server.get_keyvalue().set(session_tls_version, tls1_3);
     resumed_server_protection.get_secrets().assign(tls_secret_t::empty_hash, empty_hash);
     resumed_server.set_early_data_discard_limit(4096);
-    resumed_server.store_resumption_ticket(server_tickets[1]);
+    resumed_server.store_resumption_ticket(resumed_server_ticket);
 
     tls_records resumed_server_records;
     // The ticket is bound to h2. Configure the server's ALPN policy before
@@ -184,8 +196,10 @@ static void test_tls13_new_session_ticket_early_data_resumption(const char* func
     _test_case.assert(0 == resumed_server.get_keyvalue().get(session_server_psk_selected_identity), function_name,
                       "select the sole server-issued ticket at ClientHello identity zero");
     _test_case.assert(4096 == resumed_server_early_state.get(session_early_data_limit), function_name, "restore the same per-ticket allowance on the server");
-    _test_case.assert(server_tickets[1].identity == resumed_server.get_early_data_ticket().identity, function_name,
+    _test_case.assert(resumed_server_ticket.identity == resumed_server.get_early_data_ticket().identity, function_name,
                       "retain the selected server-issued ticket as the eligible early-data ticket");
+    _test_case.assert(wrapping_ticket_age_add == resumed_server.get_early_data_ticket().age_add, function_name,
+                      "retain the wrapped ticket_age_add used to decode the ClientHello age");
 
     tls_handshake_encrypted_extensions resumed_encrypted_extensions(&resumed_server);
     // The ALPN selected while parsing ClientHello is already scheduled for

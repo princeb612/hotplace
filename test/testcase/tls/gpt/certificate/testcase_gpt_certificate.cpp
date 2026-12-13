@@ -9,8 +9,9 @@
 
 void test_tls13_certificate_verify_signature_policy();
 void test_tls13_certificate_verify_signature_failure();
+void test_tls13_certificate_verify_rejects_before_server_hello();
+void test_tls12_certificate_verify_requires_client_key_exchange();
 void test_tls13_certificate_request_signature_algorithms();
-void testcase_gpt_signature_algorithms_tls12();
 void test_tls13_certificate_request_rejects_selected_psk_on_read();
 void test_tls13_certificate_request_rejects_selected_psk_on_write();
 void test_tls13_certificate_request_allows_declined_psk();
@@ -19,21 +20,26 @@ void test_tls13_certificate_request_rejects_client_finished_without_server_finis
 void test_tls13_certificate_request_rejects_server_finished_only_state();
 void test_tls13_certificate_request_direction_and_tls12_compatibility();
 void test_tls13_certificate_request_rejects_after_server_certificate();
+void test_tls13_certificate_request_rejects_before_server_hello();
+void test_tls12_certificate_request_rejects_before_server_hello();
 
 void testcase_gpt_certificate() {
     // CertificateVerify and main-handshake CertificateRequest signature-policy checks.
     test_tls13_certificate_verify_signature_policy();
     test_tls13_certificate_verify_signature_failure();
+    test_tls13_certificate_verify_rejects_before_server_hello();
+    test_tls12_certificate_verify_requires_client_key_exchange();
     test_tls13_certificate_request_signature_algorithms();
-    // Keep TLS 1.2 signature-algorithm compatibility in its own focused testcase group.
-    testcase_gpt_signature_algorithms_tls12();
     // Main-handshake PSK selection/decline and CertificateRequest compatibility.
     test_tls13_certificate_request_rejects_selected_psk_on_read();
     test_tls13_certificate_request_rejects_selected_psk_on_write();
     test_tls13_certificate_request_allows_declined_psk();
     test_tls13_certificate_request_allows_type33_external_psk();
+
     test_tls13_certificate_request_rejects_client_finished_without_server_finished();
     test_tls13_certificate_request_rejects_server_finished_only_state();
     test_tls13_certificate_request_direction_and_tls12_compatibility();
     test_tls13_certificate_request_rejects_after_server_certificate();
+    test_tls13_certificate_request_rejects_before_server_hello();
+    test_tls12_certificate_request_rejects_before_server_hello();
 }

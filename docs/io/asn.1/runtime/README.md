@@ -4,7 +4,7 @@
 
 ## Context
 
-In Revision 1102, `asn1_runtime` and `asn1_runtime_context` were renamed to `asn1_module` and `asn1_module_context`. The source directory remains `runtime` because it also contains parser, publisher, and typed-value processing components.
+The current API uses `asn1_module` and `asn1_module_context`; the source directory remains `runtime` because it also contains parser, publisher, and typed-value processing components.
 
 `asn1_module` is the runtime environment in which ASN.1 semantic definitions, references, schemas, and values are registered and used.
 
@@ -115,7 +115,7 @@ These concepts should not be collapsed into one operation.
 
 ## Current construction path
 
-Revision 1090 already contains a working schema-to-runtime path through `add_schema()`:
+The schema-to-runtime path is exposed through `add_schema()`:
 
 ```text
 schema text
@@ -414,7 +414,7 @@ Module metadata
        resolve / linkage
 ```
 
-## Study & Verification
+## Study Path
 
 The runtime tests and examples demonstrate several layers of use.
 
@@ -433,27 +433,6 @@ Once definitions are registered, the runtime can:
 - publish notation or DER output.
 
 The `case24_type2` style experiments remain useful as direct semantic-construction verification. Separately, the active parser/loader/publisher tests demonstrate selected source-to-module paths; the manual examples do not replace those integration tests.
-
-## Status
-
-The runtime module model is the destination for published semantic definitions. The loader is intentionally a thin source-input adapter; parsing and semantic publication are separate components, not missing loader features.
-
-Current:
-
-```text
-[x] parser integration
-[x] parse_tree input
-[x] publisher integration
-[x] semantic object registration
-[x] name lookup
-[x] schema retention
-[x] reference dependency resolution
-[x] linkage update
-[x] typed runtime processing
-[~] broader Module-level semantics
-```
-
-The loader's own `load()` and `load_file()` methods stop at `parse_tree`. Module construction is implemented by `asn1_publisher::build()`, called directly by tests or through `asn1_parser::to_result()`. Therefore the complete path is split across loader, parser, and publisher; it is incorrect to describe module construction as unimplemented.
 
 ## Related topics
 

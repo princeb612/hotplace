@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Base HTTP/2 frame representation with common frame-header serialization,
+ *         stream metadata, and HPACK header-block helpers.
  *
  * Revision History
  * Date         Name                Description
@@ -19,6 +20,17 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Base representation of an HTTP/2 frame.
+ * @details Derived frame classes implement frame-specific payload parsing and writing.
+ *          The base class handles the 9-byte frame header, stream identifier, payload
+ *          length, and shared HPACK header-block operations.
+ * @example
+ *          http2_frame frame(h2_frame_t::settings);
+ *          frame.set_stream_id(0);
+ *          binary_t wire;
+ *          frame.write(wire);
+ */
 class HOTPLACE_NET_API http2_frame {
    public:
     http2_frame();
@@ -26,7 +38,9 @@ class HOTPLACE_NET_API http2_frame {
     http2_frame(const http2_frame& other);
     virtual ~http2_frame();
 
+    /** @brief Return the complete serialized frame size, including its frame header. */
     uint32 get_frame_size() const;
+    /** @brief Return the frame payload size in bytes. */
     size_t get_payload_size() const;
     uint8 get_type() const;
     uint8 get_flags() const;
@@ -40,23 +54,25 @@ class HOTPLACE_NET_API http2_frame {
     http2_frame& set_hpack_dyntable(hpack_dynamic_table* session);
     hpack_dynamic_table* get_hpack_dyntable();
 
+    /** @brief Parse one frame from the input buffer and advance pos. */
     virtual return_t read(const byte_t* stream, size_t size, size_t& pos);
+    /** @brief Serialize this frame, including its common header, into frame. */
     virtual return_t write(binary_t& frame);
     virtual void dump(stream_t* s);
     /**
      * @brief   read header
-     * @param   const byte_t* buf [in] binary stream
-     * @param   size_t size [in] size of binary stream
-     * @param   std::function<void(const std::string&, const std::string&)> v [in]
+     * @param[in] buf - (const byte_t*) binary stream
+     * @param[in] size - (size_t) size of binary stream
+     * @param[in] v - (std::function<void(const std::string&, const std::string&)>)
      */
     virtual void read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v);
     virtual void read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v);
     /**
      * @brief   write header
-     * @param   binary_t& frag [out]
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
-     * @param   uint32 flags [inopt] hpack_indexing | hpack_huffman
+     * @param[out] frag - (binary_t&)
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
+     * @param[in] flags - (uint32 optional) hpack_indexing | hpack_huffman
      * @return  error code (see error.hpp)
      * @remarks HEADERS, CONTINUATION, PUSH_PROMISE fragment
      */

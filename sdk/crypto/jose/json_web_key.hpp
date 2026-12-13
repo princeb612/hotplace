@@ -42,22 +42,22 @@ class HOTPLACE_CRYPTO_API json_web_key : public crypto_keychain {
 
     /**
      * @brief load from buffer
-     * @param crypto_key* cryptokey [in]
-     * @param keyflag_t mode [in] see keyflag_t
-     * @param const char* buffer [in]
-     * @param size_t size [in]
-     * @param keydesc&& desc [inopt]
-     * @param int flag [inopt]
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] mode - (keyflag_t) see keyflag_t
+     * @param[in] buffer - (const char*)
+     * @param[in] size - (size_t)
+     * @param[in] desc - (keydesc&& optional)
+     * @param[in] flag - (int optional)
      * @return error code (see error.hpp)
      */
     virtual return_t load_ownspec(crypto_key* cryptokey, const char* buffer, size_t size, keydesc&& desc = {}, int flag = 0);
     /**
      * @brief write
      * @brief write into buffer
-     * @param const crypto_key* cryptokey [in]
-     * @param keyflag_t mode [in] see keyflag_t
-     * @param stream_t* stream [in]
-     * @param int flags [in] public_key | private_key
+     * @param[in] cryptokey - (const crypto_key*)
+     * @param[in] mode - (keyflag_t) see keyflag_t
+     * @param[in] stream - (stream_t*)
+     * @param[in] flags - (int) public_key | private_key
      * @return error code (see error.hpp)
      * @example
      *          json_web_key jwk;
@@ -70,16 +70,16 @@ class HOTPLACE_CRYPTO_API json_web_key : public crypto_keychain {
     virtual return_t write(const crypto_key* cryptokey, keyflag_t mode, stream_t* stream, int flags = public_key);
     /**
      * @brief   write
-     * @param   const crypto_key* cryptokey [in]
-     * @param   std::string& buf [out]
-     * @param   int flags [inopt] public_key | private_key
+     * @param[in] cryptokey - (const crypto_key*)
+     * @param[out] buf - (std::string&)
+     * @param[in] flags - (int optional) public_key | private_key
      */
     return_t write(const crypto_key* cryptokey, std::string& buf, int flags = public_key);
     /**
      * @brief   write
-     * @param   const crypto_key* cryptokey [in]
-     * @param   stream_t* buf [out]
-     * @param   int flags [inopt] public_key | private_key
+     * @param[in] cryptokey - (const crypto_key*)
+     * @param[out] buf - (stream_t*)
+     * @param[in] flags - (int optional) public_key | private_key
      */
     return_t write(const crypto_key* cryptokey, stream_t* buf, int flags = public_key);
 

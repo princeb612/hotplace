@@ -33,8 +33,8 @@ class HOTPLACE_ODBC_API odbc_query {
 
     /**
      * @brief
-     * @param   LPCTSTR query_string    [in] query
-     * @return
+     * @param[in] query_string - (const char*) SQL statement format string.
+     * @return Error code (see error.hpp) indicating whether the SQL query was submitted successfully.
      * @sa
      * @remarks
      *
@@ -70,8 +70,8 @@ class HOTPLACE_ODBC_API odbc_query {
 
     /**
      * @brief
-     * @param   LPCTSTR         query_string    [in] query
-     * @return
+     * @param[in] query_string - (LPCTSTR) query
+     * @return Error code (see error.hpp) indicating the result of direct SQL execution.
      * @sa
      * @remarks SQLExecDirect
      */
@@ -80,17 +80,23 @@ class HOTPLACE_ODBC_API odbc_query {
     return_t execute(const wchar_t* query_string, ...);
 #endif
 
+    /**
+     * @brief Prepare an SQL statement for parameter binding.
+     * @param[in] query_string - (const char*) SQL statement containing parameter markers.
+     * @return Error code (see error.hpp) indicating whether the statement was prepared.
+     */
     return_t prepare_statement(const char* query_string);
 #if defined _UNICODE || defined UNICODE
     return_t prepare_statement(const wchar_t* query_string);
 #endif
-    /*
+    /**
      * @brief
-     * @param   UINT    index       [IN] starting at 0
-     * @param   DWORD   column_type [IN] SQL_C_CHAR, SQL_C_LONG, ...
-     * @param   DWORD   sql_type    [IN] SQL_CHAR, SQL_VARCHAR, SQL_INTEGER, ...
-     * @param   void*   data        [IN]
-     * @param   size_t  data_size   [IN]
+     * @param[in] index - (UINT) starting at 0
+     * @param[in] column_type - (DWORD) SQL_C_CHAR, SQL_C_LONG, ...
+     * @param[in] sql_type - (DWORD) SQL_CHAR, SQL_VARCHAR, SQL_INTEGER, ...
+     * @param[in] data - (void*)
+     * @param[in] data_size - (size_t)
+     * @return Error code (see error.hpp) indicating whether the input parameter was bound.
      * @remarks
      *          rs->prepare_statement("insert into mytable (name, tag) values (?, ?);
      *          rs->bind_statement_parameter(1, SQL_C_CHAR, SQL_VARCHAR, name.c_str(), name.size());
@@ -98,12 +104,15 @@ class HOTPLACE_ODBC_API odbc_query {
      *          rs->execute_statement();
      */
     return_t bind_statement_parameter(UINT index, DWORD column_type, DWORD sql_type, void* data, size_t data_size);
+    /**
+     * @brief Execute the prepared SQL statement.
+     * @return Error code (see error.hpp); busy indicates asynchronous execution is still in progress.
+     */
     return_t execute_statement();
 
     /**
      * @brief   close(sync)/cancel(async)
-     * @param
-     * @return
+     * @return Error code (see error.hpp) indicating the result of closing or cancelling the statement.
      * @sa
      * @remarks
      */
@@ -111,8 +120,8 @@ class HOTPLACE_ODBC_API odbc_query {
 
     /**
      * @brief
-     * @param   odbc_record*    sqlRecord   [out] record
-     * @return
+     * @param[out] sqlRecord - (odbc_record*) Receives the fetched row.
+     * @return Error code (see error.hpp); no_data indicates that the result set has no further row.
      * @sa
      * @remarks
      *  query 수행후 result set 에 대한 row 를 얻는다.
@@ -121,8 +130,7 @@ class HOTPLACE_ODBC_API odbc_query {
 
     /**
      * @brief   필드 정보를 얻는다.
-     * @param
-     * @return
+     * @return Pointer to the query's current result-set field metadata record.
      * @sa
      * @remarks
      *  query method 를 수행하면 result set 에 대한 필드 정보를 구성한다.
@@ -131,16 +139,15 @@ class HOTPLACE_ODBC_API odbc_query {
     odbc_record* get_fieldinfo(void);
     /**
      * @brief
-     * @param   DWORD*      column_count   [out]
-     * @param   DWORD*      row_count      [out] affected rows
-     * @return
+     * @param[out] column_count - (DWORD*) Receives the result-set column count.
+     * @param[out] row_count - (DWORD*) Receives the affected-row count.
+     * @return Error code (see error.hpp) indicating whether result-set metadata was retrieved.
      * @sa
      */
     return_t get_resultset(DWORD* column_count, DWORD* row_count);
     /**
-     * @brief
-     * @param
-     * @return
+     * @brief Advance to the next result set.
+     * @return Error code (see error.hpp); an error is returned when the driver cannot advance.
      * @sa
      * @remarks
      */
@@ -159,9 +166,9 @@ class HOTPLACE_ODBC_API odbc_query {
 
     /**
      * @brief
-     * @param   LPCTSTR     query_string    [in]
-     * @param   va_list     ap              [in]
-     * @return
+     * @param[in] query_string - (LPCTSTR)
+     * @param[in] ap - (va_list) Variadic SQL parameter list.
+
      * @sa
      * @remarks
      */
@@ -171,11 +178,12 @@ class HOTPLACE_ODBC_API odbc_query {
 #endif
     /**
      * @brief
-     * @param   LPCTSTR     query_string    [in]
-     * @param   va_list     ap              [in]
-     * @return
+     * @param[in] query_string - (LPCTSTR)
+     * @param[in] ap - (va_list)
+
      * @sa
      * @remarks
+      * @return Error code (see error.hpp) indicating the result of submitting the statement asynchronously.
      */
     return_t execute_async(const char* query_string, va_list ap);
 #if defined _UNICODE || defined UNICODE
@@ -183,11 +191,12 @@ class HOTPLACE_ODBC_API odbc_query {
 #endif
     /**
      * @brief
-     * @param   LPCTSTR     query_string    [in]
-     * @return
+     * @param[in] query_string - (LPCTSTR)
+
      * @sa
      * @remarks
      *  SQLExecDirect 수행
+      * @return Error code (see error.hpp) indicating the result of executing the SQL statement directly.
      */
     return_t execute_direct(const char* query_string);
 #if defined _UNICODE || defined UNICODE
@@ -196,17 +205,16 @@ class HOTPLACE_ODBC_API odbc_query {
 
     /**
      * @brief   field information
-     * @param
-     * @return
+
      * @sa
      * @remarks
+      * @return Error code (see error.hpp) indicating whether result-set column metadata was collected.
      */
     return_t build_fieldinfo(void);
 
     /**
      * @brief   field information
-     * @param
-     * @return
+
      * @sa
      * @remarks
      */
@@ -231,10 +239,12 @@ class HOTPLACE_ODBC_API odbc_sinker {
     ~odbc_sinker();
 
     /**
-     * @return
+
      *          errorcode_t::success
      *          errorcode_t::busy
      *          errorcode_t::timeout
+      * @return errorcode_t::success when the asynchronous query is ready, errorcode_t::busy while it is running, or errorcode_t::timeout when the configured wait
+     expires.
      */
     return_t ready();
 

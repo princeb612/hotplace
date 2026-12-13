@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_alps.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Read-only codec for the Application-Layer Protocol Settings extension
+ *         associated with an ALPN protocol.
  *
  * Revision History
  * Date         Name                Description
@@ -29,6 +30,7 @@ class HOTPLACE_NET_API tls_extension_alps : public tls_extension {
     tls_extension_alps(tls_handshake* handshake);
     virtual ~tls_extension_alps();
 
+    /** @brief Return the application-settings bytes decoded from the extension. */
     const binary_t& get_alpn() const;
 
    protected:

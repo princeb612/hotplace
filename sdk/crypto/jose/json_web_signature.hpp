@@ -68,11 +68,11 @@ class HOTPLACE_CRYPTO_API json_web_signature {
 
     /**
      * @brief sign
-     * @param crypto_key* crypto_key [in]
-     * @param const std::string& header [in]
-     * @param const std::string& claims [in]
-     * @param std::string& signature [out]
-     * @param jose_serialization_t mode [in]
+     * @param[in] crypto_key - (crypto_key*)
+     * @param[in] header - (const std::string&)
+     * @param[in] claims - (const std::string&)
+     * @param[out] signature - (std::string&)
+     * @param[in] mode - (jose_serialization_t)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::sign
      * @example
@@ -91,11 +91,11 @@ class HOTPLACE_CRYPTO_API json_web_signature {
                          jose_serialization_t mode = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param crypto_key* crypto_key [in]
-     * @param const std::list<std::string>& headers [in]
-     * @param const std::string& claims [in]
-     * @param std::string& signature [out]
-     * @param jose_serialization_t mode [in]
+     * @param[in] crypto_key - (crypto_key*)
+     * @param[in] headers - (const std::list<std::string>&)
+     * @param[in] claims - (const std::string&)
+     * @param[out] signature - (std::string&)
+     * @param[in] mode - (jose_serialization_t)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::sign
      * @example
@@ -109,11 +109,11 @@ class HOTPLACE_CRYPTO_API json_web_signature {
                          jose_serialization_t mode = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param crypto_key* crypto_key [in]
-     * @param jws_t alg header [in]
-     * @param const std::string& claims [in]
-     * @param std::string& signature [out]
-     * @param jose_serialization_t mode [in]
+     * @param[in] crypto_key - (crypto_key*)
+     * @param[in] alg - (jws_t) Signature algorithm.
+     * @param[in] claims - (const std::string&)
+     * @param[out] signature - (std::string&)
+     * @param[in] mode - (jose_serialization_t)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::sign
      * @example
@@ -123,11 +123,11 @@ class HOTPLACE_CRYPTO_API json_web_signature {
                          jose_serialization_t mode = jose_serialization_t::jose_compact);
     /**
      * @brief sign
-     * @param crypto_key* crypto_key [in]
-     * @param std::list<jws_t> const& algs [in]
-     * @param const std::string& claims [in]
-     * @param std::string& signature [out]
-     * @param jose_serialization_t mode [in]
+     * @param[in] crypto_key - (crypto_key*)
+     * @param[in] algs - (std::list<jws_t> const&)
+     * @param[in] claims - (const std::string&)
+     * @param[out] signature - (std::string&)
+     * @param[in] mode - (jose_serialization_t)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::sign
      * @example
@@ -141,9 +141,9 @@ class HOTPLACE_CRYPTO_API json_web_signature {
                          jose_serialization_t mode = jose_serialization_t::jose_compact);
     /**
      * @brief verify
-     * @param crypto_key* crypto_key [in]
-     * @param const std::string& signature [in]
-     * @param bool& result [out]
+     * @param[in] crypto_key - (crypto_key*)
+     * @param[in] signature - (const std::string&)
+     * @param[out] result - (bool&)
      * @return error code (see error.hpp)
      * @remarks see json_object_signing_encryption::verify
      */

@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_goaway.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 GOAWAY control frame used to communicate the stream or push-ID
+ *         boundary beyond which the endpoint will not accept new work.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 7.2.6.  GOAWAY
+ * @brief HTTP/3 GOAWAY frame.
+ * @details Represents the GOAWAY control-stream frame defined by RFC 9114 §7.2.6.
+ *          The identifier's meaning depends on whether the sender is a client or server.
  */
 class HOTPLACE_NET_API http3_frame_goaway : public http3_frame {
    public:

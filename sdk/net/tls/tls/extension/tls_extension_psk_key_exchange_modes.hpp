@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_psk_key_exchange_modes.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.3 ClientHello psk_key_exchange_modes extension codec for the
+ *         psk_ke and psk_dhe_ke negotiation options.
  *
  * Revision History
  * Date         Name                Description
@@ -24,6 +25,9 @@ namespace net {
  * one-byte-length-prefixed vector. get_modes() returns a bit mask for the
  * low-numbered mode values, allowing negotiation to test psk_ke and
  * psk_dhe_ke offers.
+ * @example
+ *          tls_extension_psk_key_exchange_modes modes(handshake);
+ *          modes.add(0).add(1);  // psk_ke and psk_dhe_ke
  */
 class HOTPLACE_NET_API tls_extension_psk_key_exchange_modes : public tls_extension {
    public:
@@ -32,6 +36,7 @@ class HOTPLACE_NET_API tls_extension_psk_key_exchange_modes : public tls_extensi
 
     tls_extension_psk_key_exchange_modes& add(uint8 code);
     tls_extension_psk_key_exchange_modes& add(const std::string& name);
+    /** @brief Return the bit mask of the advertised PSK key-exchange modes. */
     uint8 get_modes() const;
 
    protected:

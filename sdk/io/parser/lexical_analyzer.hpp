@@ -152,9 +152,9 @@ class HOTPLACE_IO_API lexical_analyzer {
 
     /**
      * @brief   add token
-     * @param   const std::string& token [in]
-     * @param   uint32 token [in]
-     * @param   uint32 tag [inopt]
+     * @param[in] token - (const std::string&)
+     * @param[in] tokenid - (uint32) Token identifier assigned to the text.
+
      * @sample
      *          p.add_token("::=", token_assign).add_token("--", token_comments);
      */
@@ -167,9 +167,10 @@ class HOTPLACE_IO_API lexical_analyzer {
 
     /*
      * @brief   parse
-     * @param   lexical_context& context [out]
-     * @param   const char* p [in]
-     * @param   size_t size [in]
+     * @param[out] context - (lexical_context&)
+     * @param[in] p - (const char*)
+     * @param[in] size - (size_t) Number of input bytes.
+     * @param[in] flags - (uint32) Parser options from parser_flag_t.
      * @remarks
      */
     return_t parse(lexical_context& context, const char* p, size_t size, uint32 flags = 0);
@@ -217,23 +218,23 @@ class HOTPLACE_IO_API lexical_analyzer {
    protected:
     /**
      * @brief   lookup
-     * @param   const std::string& word [in]
-     * @param   int& idx [out]
-     * @param   uint32 flags [inopt]
+     * @param[in] word - (const std::string&)
+     * @param[out] idx - (int&)
+     * @param[in] flags - (uint32 optional)
      */
     bool lookup(const std::string& word, int& idx, uint32 flags = 0);
     /**
      * @brief   lookup
-     * @param   int index [in]
-     * @param   std::string& word [out]
+     * @param[in] index - (int)
+     * @param[out] word - (std::string&)
      */
     bool rlookup(int index, std::string& word);
     /**
      * @brief   lookup
-     * @param   const char* p [in]
-     * @param   size_t size [in]
-     * @param   std::string& token_name [out]
-     * @param   uint32& token_type [out]
+     * @param[in] p - (const char*)
+     * @param[in] size - (size_t)
+     * @param[out] token_name - (std::string&)
+     * @param[out] token_type - (uint32&)
      */
     bool lookup(const char* p, size_t size, std::string& token_name, uint32& token_type /*, uint32& token_tag*/);
 

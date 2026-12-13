@@ -32,13 +32,31 @@ At its center is `return_t`, backed by `errorcode_t`. The same result value is t
 
 The important point is that **error code, category, control flow, and test reporting are one connected model**.
 
-## History
+## Learning Path
 
-The current error infrastructure predates the recent protocol work. The `CHANGELOG.md` provides a useful anchor at Revision 1023, where `error_traits` was explicitly improved. Revision 1024 then records the integration of `encoder_stream` / `decode_stream` with HTTP Huffman coding.
+Read the error model from the value returned by a function toward the
+meaning assigned to that value:
 
-The current source also preserves an older unit-test lineage: `test_case` is documented as a prototype from codename.grape Revision 288, while the hotplace reboot begins at Revision 9. The present model therefore combines an established testcase/reporting mechanism with the later unified `return_t` / `error_traits` approach.
+```text
+operation result
+      ↓
+return_t / errorcode_t
+      ↓
+error_traits classification
+      ↓
+control-flow policy
+      ↓
+logging / reporting / diagnostics
+```
 
-This document does not infer development order beyond the milestones recorded in `CHANGELOG.md`.
+Start with the distinction between a result code and its category. Then
+follow how `error_traits` supplies classification and how `error_advisor`
+provides names and descriptions. Finally, study how `return_t` participates
+in ordinary control flow, pipeline propagation, and testcase reporting.
+
+The encoder/decoder stream use in HTTP Huffman coding is an example of a
+consumer of the common result model. It does not make HTTP Huffman part of
+the error subsystem.
 
 ## Conceptual
 
@@ -373,7 +391,7 @@ function_pipeline
 
 This is one of the strongest reasons to keep `error_traits` in the same conceptual document as the error model.
 
-## Study & Verification
+## Study Path
 
 The relationship is exercised by the project's unit-test infrastructure rather than by one isolated error testcase.
 
@@ -411,37 +429,4 @@ one abstraction
 
 The broad `test/testcase` tree consequently benefits from the same result vocabulary instead of inventing independent pass/fail handling for each protocol test.
 
-## Status
 
-The historical implementation checkpoint recorded in the earlier edition is Revision 1078; this edition additionally reviews the current source through Revision 1146:
-
-- `errorcode_t` and `return_t` provide the common result representation.
-- `error_advisor` provides error-code/message lookup and category interpretation.
-- `error_category_hint` connects categories to testcase names and console presentation.
-- `error_traits` adapts `return_t`, errno-style integers, and OpenSSL-style integers.
-- `function_pipeline` uses `error_traits` to control conditional execution and convert results.
-- `test_case` uses the error category to classify and report unit-test results, including a failure-only group/case detail section.
-- DEBUG `return_t` assignment hooks provide a filtered diagnostic observation point without changing the release result model.
-- `logger` can serve as the output path without owning test-result semantics.
-- Pipeline behavior is directly exercised by unit tests, including foreign error conventions.
-
-The resulting structure is best understood as a shared semantic layer:
-
-```text
-             ERROR MODEL
-                  │
-       ┌──────────┴──────────┐
-       ▼                     ▼
- error_advisor          error_traits
-       │                     │
-       ▼                     ▼
- category / hint      function_pipeline
-       │                     │
-       ▼                     │
-   test_case ◄───────────────┘
-       │
-       ▼
- console / logger
-```
-
-This shared model is what allows protocol and cryptographic testcases throughout `test/testcase` to use consistent success, failure, expected-failure, skip, warning, and presentation semantics.

@@ -25,8 +25,8 @@ class HOTPLACE_IO_API asn1_loader {
     ~asn1_loader();
 
     /**
-     * @param   const char* asn1file [in]
-     * @param   parse_tree* pt [out]
+     * @param[in] asn1file - (const char*)
+     * @param[out] pt - (parse_tree*)
      * @examples
      *          // sketch
      *          auto modules = asn1_modules::get_instance();
@@ -34,9 +34,9 @@ class HOTPLACE_IO_API asn1_loader {
      */
     return_t load_file(const char* asn1file, parse_tree* pt);
     /**
-     * @param   const char* asn1 [in]
-     * @param   size_t size [in]
-     * @param   parse_tree* pt [out]
+     * @param[in] asn1 - (const char*)
+     * @param[in] size - (size_t)
+     * @param[out] pt - (parse_tree*)
      * @examples
      *          // sketch
      *          auto modules = asn1_modules::get_instance();

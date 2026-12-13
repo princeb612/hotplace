@@ -2,7 +2,8 @@
 /**
  * @file   hpack_dynamic_table.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Per-connection HPACK dynamic header table used by the HTTP/2 encoder
+ *         and decoder.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   separate dynamic table per dyntable
+ * @brief   HPACK dynamic table state.
+ * @details Maintain one table per HTTP/2 connection and coordinate commits with the
+ *          corresponding header-block encoder/decoder lifecycle.
  * @sa      hpack_encoder
  */
 class HOTPLACE_NET_API hpack_dynamic_table : public http_dynamic_table {
@@ -29,12 +32,12 @@ class HOTPLACE_NET_API hpack_dynamic_table : public http_dynamic_table {
     virtual void dump(const std::string& desc, std::function<void(const char*, size_t)> f) const;
 
     /**
-     * @brief   HPACK query function
-     * @param   int cmd [in] see header_compression_cmd_t
-     * @param   void* req [in]
-     * @param   size_t reqsize [in]
-     * @param   void* resp [out]
-     * @param   size_t& respsize [inout]
+     * @brief   Process an HPACK-specific dynamic-table query command.
+     * @param[in] cmd - (int) see header_compression_cmd_t
+     * @param[in] req - (void*)
+     * @param[in] reqsize - (size_t)
+     * @param[out] resp - (void*)
+     * @param[in,out] respsize - (size_t&)
      * @return  error code (see error.hpp)
      */
     virtual return_t query(int cmd, void* req, size_t reqsize, void* resp, size_t& respsize) const;

@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_encrypted_client_hello.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Parser for the Encrypted ClientHello extension payload, including
+ *         the KDF/AEAD identifiers, config ID, encapsulated key, and ciphertext.
  *
  * Revision History
  * Date         Name                Description
@@ -22,7 +23,8 @@ namespace net {
  *
  * Exposes the parsed ClientHello type, KDF and AEAD identifiers, config ID,
  * encapsulated key, and encrypted payload through its internal representation.
- * The current body writer is not implemented and returns not_supported.
+ * The current body writer is not implemented and returns not_supported. Use this
+ * declaration to inspect a received extension; it does not construct an ECH offer.
  */
 class HOTPLACE_NET_API tls_extension_encrypted_client_hello : public tls_extension {
    public:

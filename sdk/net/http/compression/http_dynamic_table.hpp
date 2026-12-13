@@ -2,7 +2,8 @@
 /**
  * @file   http_dynamic_table.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Shared base implementation for the HPACK and QPACK dynamic header tables.
+ *         Tracks indexed entries, pending insertions, capacity, and acknowledgement state.
  *
  * Revision History
  * Date         Name                Description
@@ -19,7 +20,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   dynamic table
+ * @brief   Base interface and storage for an HTTP dynamic header table.
+ * @details Concrete HPACK and QPACK tables provide protocol-specific indexing and
+ *          control-stream behavior while sharing entry accounting and lookup operations.
  * @sa      hpack_dynamic_table, qpack_dynamic_table
  */
 class HOTPLACE_NET_API http_dynamic_table {
@@ -42,45 +45,45 @@ class HOTPLACE_NET_API http_dynamic_table {
     bool operator!=(const http_dynamic_table& other);
     /**
      * @brief   match
-     * @param   uint32 flags [in]
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
-     * @param   size_t& index [out]
+     * @param[in] flags - (uint32)
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
+     * @param[out] index - (size_t&)
      * @return  match_result_t
      */
     virtual match_result_t match(uint32 flags, const std::string& name, const std::string& value, size_t& index);
     /**
      * @brief   select
-     * @param   uint32 flags [in]
-     * @param   size_t index [in]
-     * @param   std::string& name [out]
-     * @param   std::string& value [out]
+     * @param[in] flags - (uint32)
+     * @param[in] index - (size_t)
+     * @param[out] name - (std::string&)
+     * @param[out] value - (std::string&)
      * @return  error code (see error.hpp)
      */
     virtual return_t select(uint32 flags, size_t index, std::string& name, std::string& value);
     /**
-     * @brief   insert into queue
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
+     * @brief   Queue a header field for insertion into the dynamic table.
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
      * @return  error code (see error.hpp)
      */
     virtual return_t insert(const std::string& name, const std::string& value);
     /**
-     * @brief   commit queue
+     * @brief   Apply queued insertions to the dynamic table.
      */
     virtual return_t commit();
     /**
-     * @brief   evict
+     * @brief   Evict entries as required by the configured capacity.
      * @return  error code (see error.hpp)
      */
     virtual return_t evict();
     /**
-     * @brief   capacity (SETTINGS_QPACK_MAX_TABLE_CAPACITY)
+     * @brief   Set the maximum dynamic-table capacity in bytes.
      */
     void set_capacity(size_t capacity);
     size_t get_capacity() const;
     /**
-     * @brief   table size
+     * @brief   Return the current dynamic-table size in bytes.
      */
     size_t get_tablesize() const;
     /**
@@ -89,11 +92,11 @@ class HOTPLACE_NET_API http_dynamic_table {
     size_t get_entries() const;
     /**
      * @brief   HPACK/QPACK query function
-     * @param   int cmd [in] see header_compression_cmd_t
-     * @param   void* req [in]
-     * @param   size_t reqsize [in]
-     * @param   void* resp [out]
-     * @param   size_t& respsize [inout]
+     * @param[in] cmd - (int) see header_compression_cmd_t
+     * @param[in] req - (void*)
+     * @param[in] reqsize - (size_t)
+     * @param[out] resp - (void*)
+     * @param[in,out] respsize - (size_t&)
      * @return  error code (see error.hpp)
      */
     virtual return_t query(int cmd, void* req, size_t reqsize, void* resp, size_t& respsize) const;

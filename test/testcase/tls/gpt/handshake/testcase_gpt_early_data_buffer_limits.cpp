@@ -13,11 +13,10 @@
 
 #include "testcase_gpt_common.hpp"
 
-static void test_tls13_clienthello_fragmentation_preserves_incomplete_records(const binary_t& client_hello_wire) {
-    // Scenario under test: preserve incomplete TLS records across fragmented ClientHello input.
-    // Action: deliver the ClientHello at record-header and record-body boundaries.
+static void exercise_tls13_clienthello_fragmentation_preserves_incomplete_records(const binary_t& client_hello_wire) {
+    // Subscenario: preserve incomplete TLS records across fragmented ClientHello input.
+    // Exercise: deliver the ClientHello at record-header and record-body boundaries.
     // Expected: commit ClientHello only after the complete record body arrives.
-    _test_case.begin("TLS 1.3 ClientHello fragmentation preserves incomplete records");
 
     return_t ret = errorcode_t::success;
     // A TCP input chunk may end after part of the TLS record header, after the
@@ -100,11 +99,10 @@ static void test_tls13_clienthello_fragmentation_preserves_incomplete_records(co
     }
 }
 
-static void test_tls13_coalesced_clienthello_early_data_pending_buffer_limits(const binary_t& client_hello_wire, const binary_t& early_record_wire) {
-    // Scenario under test: enforce pending-ciphertext limits when ClientHello and early data arrive together.
-    // Action: coalesce a PSK-capable ClientHello with 0-RTT records at and beyond buffer limits.
+static void exercise_tls13_coalesced_clienthello_early_data_pending_buffer_limits(const binary_t& client_hello_wire, const binary_t& early_record_wire) {
+    // Subscenario: enforce pending-ciphertext limits when ClientHello and early data arrive together.
+    // Exercise: coalesce a PSK-capable ClientHello with 0-RTT records at and beyond buffer limits.
     // Expected: reject both configured pending-buffer overflow and the hard record-buffer ceiling.
-    _test_case.begin("TLS 1.3 coalesced ClientHello and early data pending-buffer limits");
 
     return_t ret = errorcode_t::success;
     binary_t coalesced_client_hello_wire = client_hello_wire;
@@ -149,10 +147,11 @@ static void test_tls13_coalesced_clienthello_early_data_pending_buffer_limits(co
         }
         existing_extension_pos += 4 + extension_size;
     }
+    binary_stream coalesced_early_data_and_psk_stream(coalesced_early_data_and_psk);
     if (has_psk_key_exchange_modes) {
-        coalesced_early_data_and_psk.erase(coalesced_early_data_and_psk.begin(), coalesced_early_data_and_psk.begin() + 6);
+        coalesced_early_data_and_psk_stream.erase(0, 6);
     }
-    const size_t coalesced_extra_size = coalesced_early_data_and_psk.size();
+    const size_t coalesced_extra_size = coalesced_early_data_and_psk_stream.size();
     const size_t coalesced_handshake_length = test_read_u24(coalesced_client_hello_wire, 6);
     const size_t coalesced_record_length = test_read_u16(coalesced_client_hello_wire, 3);
     if ((coalesced_record_length != coalesced_client_hello_wire.size() - 5) || (coalesced_handshake_length != coalesced_handshake_end - 9) ||
@@ -179,7 +178,7 @@ static void test_tls13_coalesced_clienthello_early_data_pending_buffer_limits(co
     append_coalesced_range(9, coalesced_extensions_len_pos);
     coalesced_rewritten.append(static_cast<uint16>(coalesced_extensions_len + coalesced_extra_size));
     append_coalesced_range(coalesced_extensions_len_pos + 2, coalesced_extensions_end);
-    coalesced_rewritten.append(coalesced_early_data_and_psk);
+    coalesced_rewritten.append(coalesced_early_data_and_psk_stream.get());
     append_coalesced_range(coalesced_handshake_end, coalesced_client_hello_wire.size());
     coalesced_client_hello_wire = coalesced_rewritten.get();
 
@@ -230,11 +229,10 @@ static void test_tls13_coalesced_clienthello_early_data_pending_buffer_limits(co
 }
 
 template <typename TPrepareServer>
-static void test_tls13_server_pending_early_data_buffer_limits(const binary_t& early_record_wire, size_t first_fragment_size, TPrepareServer prepare_server) {
-    // Scenario under test: enforce pending early-data byte, record-count, and callback buffer limits.
-    // Action: exceed configured limits through direct input and callback stream APIs.
+static void exercise_tls13_server_pending_early_data_buffer_limits(const binary_t& early_record_wire, size_t first_fragment_size, TPrepareServer prepare_server) {
+    // Subscenario: enforce pending early-data byte, record-count, and callback buffer limits.
+    // Exercise: exceed configured limits through direct input and callback stream APIs.
     // Expected: reject overflow before pending ciphertext storage can exceed its bounds.
-    _test_case.begin("TLS 1.3 server enforces pending early-data buffer limits");
 
     return_t ret = errorcode_t::success;
     tls_session overflow_server;
@@ -431,8 +429,8 @@ void test_tls13_pending_early_data_buffer_limits() {
         return;
     }
 
-    test_tls13_clienthello_fragmentation_preserves_incomplete_records(coalesced_client_hello_wire);
-    test_tls13_coalesced_clienthello_early_data_pending_buffer_limits(coalesced_client_hello_wire, early_record_wire);
+    exercise_tls13_clienthello_fragmentation_preserves_incomplete_records(coalesced_client_hello_wire);
+    exercise_tls13_coalesced_clienthello_early_data_pending_buffer_limits(coalesced_client_hello_wire, early_record_wire);
 
     auto prepare_server = [&](tls_session& session, bool eligible) -> void {
         session.set_type(session_type_t::tls);
@@ -468,5 +466,5 @@ void test_tls13_pending_early_data_buffer_limits() {
     };
 
     const size_t first_fragment_size = 7;
-    test_tls13_server_pending_early_data_buffer_limits(early_record_wire, first_fragment_size, prepare_server);
+    exercise_tls13_server_pending_early_data_buffer_limits(early_record_wire, first_fragment_size, prepare_server);
 }

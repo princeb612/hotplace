@@ -484,8 +484,8 @@ void test_tls12_finished_record_sequence_integration() {
 }
 
 void test_tls12_finished_rejects_invalid_verify_data_without_ticket_activation() {
-    // Action: send an invalid Server Finished while a newly issued session ticket is pending confirmation.
     // Scenario under test: TLS 1.2 Server Finished verification failure with a pending session ticket.
+    // Action: send an invalid Server Finished while a newly issued session ticket is pending confirmation.
     // Expected: reject Finished and keep the ticket unpublished.
     _test_case.begin("TLS 1.2 invalid Server Finished does not activate a pending session ticket");
 
@@ -568,8 +568,8 @@ void test_tls12_finished_rejects_invalid_verify_data_without_ticket_activation()
 }
 
 void test_tls12_abbreviated_finished_rejects_invalid_client_verify_data_without_ticket_activation() {
-    // Action: send an invalid abbreviated Client Finished after the server staged a ticket renewal.
     // Scenario under test: TLS 1.2 abbreviated Client Finished verification failure.
+    // Action: send an invalid abbreviated Client Finished after the server staged a ticket renewal.
     // Expected: discard the server's pending renewal without removing an older confirmed ticket.
     _test_case.begin("TLS 1.2 invalid abbreviated Client Finished does not activate a pending ticket");
 
@@ -641,3 +641,33 @@ void test_tls12_abbreviated_finished_rejects_invalid_client_verify_data_without_
 ;
 
 ;
+
+void test_tls12_server_finished_rejects_before_server_hello() {
+    // Scenario: TLS 1.2 record protection has been activated, but the handshake
+    // state is still before ServerHello.
+    // Action: pass a peer Server Finished handshake message to the message parser.
+    // Expected: reject the out-of-order message with fatal unexpected_message.
+    _test_case.begin("TLS 1.2 Server Finished rejects before ServerHello");
+
+    tls_session reader;
+    reader.set_type(session_type_t::tls);
+    reader.get_tls_protection().set_tls_version(tls1_2);
+    reader.get_keyvalue().set(session_tls_version, tls1_2);
+    reader.update_session_status(session_status_client_hello);
+    // Finished is only valid after ChangeCipherSpec; bypass record decryption
+    // while representing the already-activated inbound protection state.
+    reader.get_session_info(from_server).begin_protection();
+
+    const binary_t wire{0x14, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    tls_handshake_finished incoming_finished(&reader);
+    size_t pos = 0;
+    return_t ret = incoming_finished.read(from_server, wire.data(), wire.size(), pos);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject peer Finished before ServerHello");
+
+    std::set<tls_alertdesc_t> read_alerts;
+    size_t read_fatal_count = test_collect_fatal_alerts(reader, from_server, read_alerts);
+    _test_case.assert(1 == read_fatal_count, __FUNCTION__, "queue exactly one fatal alert for premature Server Finished");
+    _test_case.assert(read_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::unexpected_message}, __FUNCTION__,
+                      "use unexpected_message for Server Finished before ServerHello");
+    _test_case.assert(0 == reader.get_session_status(), __FUNCTION__, "retire the invalid peer handshake state");
+}

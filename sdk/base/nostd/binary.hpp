@@ -22,6 +22,16 @@
 
 namespace hotplace {
 
+namespace detail {
+inline void erase_secure(binary_t& data) noexcept {
+    volatile byte_t* p = data.data();
+    for (size_t i = 0; i < data.size(); ++i) {
+        p[i] = 0;
+    }
+    data.clear();
+}
+}  // namespace detail
+
 /**
  * @sample
  *          binary_t bin;
@@ -120,11 +130,11 @@ HOTPLACE_BASE_API return_t binary_append48(binary_t& target, uint64 value, uint6
 
 /**
  * @brief   append
- * @param   binary_t& target [out]
- * @param   uint32 len [in] limited up to sizeof(T)
+ * @param[out] target - (binary_t&)
+ * @param[in] bnlen - (uint32) Number of bytes to append, limited to sizeof(T)
  *          in case of (len == sizeof(T)) it works like binary_append
- * @param   T value [in]
- * @param   transformer_t func [inopt] hton16, ..., hton128
+ * @param[in] value - (T)
+ * @param[in] func - (transformer_t optional) hton16, ..., hton128
  * @sample
  *          uint32 ui32 = 0x12345678;
  *

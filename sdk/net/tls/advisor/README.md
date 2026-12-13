@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -33,6 +33,19 @@ The main resource families are populated from `resource.cpp`, `resource_ciphersu
 | QUIC maps | Parameter, frame, error or packet-type identifier | QUIC diagnostic/interpretation names |
 | Version hints | TLS/DTLS version enum | Version classification and version name |
 | Cross-advisor mappings | Cipher suite → crypto scheme/digest metadata | Follow-up lookup through `crypto_advisor` |
+
+### Version hints: recognition versus negotiation eligibility
+
+The version-hint table retains identifiers for TLS 1.0/1.1 and DTLS 1.0/1.1 so they can be recognized and described. Retaining a hint does not make the version eligible for ordinary negotiation. The `support` field is the eligibility gate used by the ClientHello supported-version builder and the protection-context selector.
+
+| Protocol version | Mapped TLS specification | `tls_flag_support` | Ordinary negotiation |
+|---|---:|---:|---|
+| TLS 1.3 / TLS 1.2 | 1.3 / 1.2 | enabled | eligible |
+| TLS 1.1 / TLS 1.0 | 1.1 / 1.0 | disabled | excluded |
+| DTLS 1.3 / DTLS 1.2 | 1.3 / 1.2 | enabled | eligible |
+| DTLS 1.1 / DTLS 1.0 | 1.1 / 1.0 | disabled | excluded |
+
+For DTLS, `tls_version_hint_t::spec` maps the DTLS wire identifier to its corresponding TLS specification level. This lets shared selection policy compare protocol generations without relying on the numerically reversed DTLS wire-version values.
 
 The TLS advisor's records are not the same kind of objects as the crypto advisor's `hint_cipher_t`, `hint_digest_t`, or backend `EVP_CIPHER`/`EVP_MD` handles. TLS metadata tells callers how a protocol identifier maps; `crypto_advisor` describes reusable primitives and may separately resolve a backend method. A TLS cipher-suite entry can therefore be present without proving that a provider can execute every operation associated with it.
 

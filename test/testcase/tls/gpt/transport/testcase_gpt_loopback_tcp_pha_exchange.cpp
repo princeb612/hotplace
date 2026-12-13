@@ -15,8 +15,8 @@
 
 #include "testcase_gpt_common.hpp"
 
-
-static return_t test_tls13_send_server_request_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_context, tls_session* session, tls_session* client_session, unsigned timeout) {
+static return_t test_tls13_send_server_request_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_context, tls_session* session,
+                                                                     tls_session* client_session, unsigned timeout) {
     if ((nullptr == server_context) || (nullptr == session) || (nullptr == client_session)) {
         return errorcode_t::invalid_parameter;
     }
@@ -51,7 +51,6 @@ static return_t test_tls13_send_server_request_loopback_close_notify(trial_tls_s
     }
     return ret;
 }
-
 
 class test_tls13_pha_client_socket : public trial_tls_client_socket {
    public:
@@ -191,10 +190,10 @@ void test_tls13_pha_server_request_over_socket_loopback_tcp() {
         {
             timescope elapsed(_test_case, "scope.req");
             ret = server_socket.request_post_handshake_auth(server_context, request_context, [](tls_handshake_certificate_request* request) -> return_t {
-            auto algorithms = new tls_extension_signature_algorithms(request);
-            algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
-            request->get_extensions().add(algorithms);
-            return errorcode_t::success;
+                auto algorithms = new tls_extension_signature_algorithms(request);
+                algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                request->get_extensions().add(algorithms);
+                return errorcode_t::success;
             });
         }
         _test_case.test(ret, function_name, "send the protected PHA CertificateRequest through the production server socket API");
@@ -220,7 +219,8 @@ void test_tls13_pha_server_request_over_socket_loopback_tcp() {
     } while (false);
 
     if (client_connected) {
-        return_t close_notify_ret = test_tls13_send_server_request_loopback_close_notify(server_socket, server_context, server_context ? server_context->handle.session : nullptr, client.get_session(), 3000);
+        return_t close_notify_ret = test_tls13_send_server_request_loopback_close_notify(
+            server_socket, server_context, server_context ? server_context->handle.session : nullptr, client.get_session(), 3000);
         _test_case.test(close_notify_ret, function_name, "send the peer close_notify before client shutdown");
         timescope elapsed(_test_case, "scope.ccls");
         client.close();

@@ -76,6 +76,27 @@ tls_handshake_certificate_request::tls_handshake_certificate_request(tls_session
 
 tls_handshake_certificate_request::~tls_handshake_certificate_request() {}
 
+return_t tls_handshake_certificate_request::do_preprocess(tls_direction_t dir, tls_io_operation_t opdir) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        auto session = get_session();
+        auto& protection = session->get_tls_protection();
+        if (((session_type_t::tls == session->get_type()) || (session_type_t::dtls == session->get_type())) && protection.is_kindof_tls1_2() && (from_server == dir) &&
+            (0 == (session->get_session_status() & session_status_server_hello))) {
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            }
+            __leave2_trace(ret);
+        }
+    }
+    __finally2 {}
+    return ret;
+}
+
 const binary_t& tls_handshake_certificate_request::get_request_context() const { return _request_context; }
 
 void tls_handshake_certificate_request::set_request_context(const binary_t& context) { _request_context = context; }

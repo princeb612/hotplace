@@ -251,14 +251,18 @@ static void test_tls13_post_handshake_certificate_request_context_rules() {
         _test_case.assert(rejected_main_message.empty(), __FUNCTION__, "do not emit a malformed main-handshake CertificateRequest");
 
         binary_t nonempty_main_message = request_message;
-        nonempty_main_message.insert(nonempty_main_message.begin() + 5, {0x4d, 0x41, 0x49, 0x4e});
-        nonempty_main_message[4] = 4;
-        uint32 main_body_size =
+        const bool context_inserted = test_insert_wire_bytes(nonempty_main_message, 5, binary_t{0x4d, 0x41, 0x49, 0x4e});
+        const bool context_length_updated = test_replace_wire_bytes(nonempty_main_message, 4, binary_t{4});
+        _test_case.assert(context_inserted && context_length_updated, __FUNCTION__, "rebuild the non-empty main-handshake request_context with binary_stream");
+        if (false == (context_inserted && context_length_updated)) {
+            return;
+        }
+        const uint32 main_body_size =
             (static_cast<uint32>(nonempty_main_message[1]) << 16) | (static_cast<uint32>(nonempty_main_message[2]) << 8) | static_cast<uint32>(nonempty_main_message[3]);
-        main_body_size += 4;
-        nonempty_main_message[1] = static_cast<byte_t>((main_body_size >> 16) & 0xff);
-        nonempty_main_message[2] = static_cast<byte_t>((main_body_size >> 8) & 0xff);
-        nonempty_main_message[3] = static_cast<byte_t>(main_body_size & 0xff);
+        binary_stream main_body_length_wire;
+        main_body_length_wire.set_endian(true).append24(main_body_size + 4);
+        const bool main_body_length_updated = test_replace_wire_bytes(nonempty_main_message, 1, main_body_length_wire.get());
+        _test_case.assert(main_body_length_updated, __FUNCTION__, "recalculate the CertificateRequest Handshake length");
         {
             tls_session reader;
             reader.set_type(session_type_t::tls);
@@ -391,19 +395,23 @@ static void test_tls13_post_handshake_certificate_request_malformed_offer() {
             return;
         }
 
-        malformed_client_hello.insert(malformed_client_hello.begin() + post_handshake_auth_pos + 4, 0x00);
-        // The inserted byte belongs to post_handshake_auth itself. Update the
-        // extension's own length, not only the enclosing ClientHello length.
-        malformed_client_hello[post_handshake_auth_pos + 2] = 0x00;
-        malformed_client_hello[post_handshake_auth_pos + 3] = 0x01;
-        uint16 extension_length = t_binary_to_integer<uint16>(&malformed_client_hello[extension_length_pos], sizeof(uint16)) + 1;
-        malformed_client_hello[extension_length_pos] = (byte_t)(extension_length >> 8);
-        malformed_client_hello[extension_length_pos + 1] = (byte_t)extension_length;
-        uint32 handshake_length = ((uint32)malformed_client_hello[1] << 16) | ((uint32)malformed_client_hello[2] << 8) | malformed_client_hello[3];
-        ++handshake_length;
-        malformed_client_hello[1] = (byte_t)(handshake_length >> 16);
-        malformed_client_hello[2] = (byte_t)(handshake_length >> 8);
-        malformed_client_hello[3] = (byte_t)handshake_length;
+        const bool payload_inserted = test_insert_wire_bytes(malformed_client_hello, post_handshake_auth_pos + 4, binary_t{0x00});
+        const bool extension_body_length_updated = test_replace_wire_bytes(malformed_client_hello, post_handshake_auth_pos + 2, binary_t{0x00, 0x01});
+        _test_case.assert(payload_inserted && extension_body_length_updated, __FUNCTION__, "rebuild the malformed post_handshake_auth body with binary_stream");
+        if (false == (payload_inserted && extension_body_length_updated)) {
+            return;
+        }
+        // The inserted byte belongs to post_handshake_auth itself. Update its
+        // own length, the enclosing extensions vector, and the Handshake length.
+        const uint16 extension_length = static_cast<uint16>(t_binary_to_integer<uint16>(&malformed_client_hello[extension_length_pos], sizeof(uint16)) + 1);
+        binary_stream extension_length_wire;
+        extension_length_wire.set_endian(true).append(extension_length);
+        const bool extension_length_updated = test_replace_wire_bytes(malformed_client_hello, extension_length_pos, extension_length_wire.get());
+        const uint32 handshake_length = ((uint32)malformed_client_hello[1] << 16) | ((uint32)malformed_client_hello[2] << 8) | malformed_client_hello[3];
+        binary_stream handshake_length_wire;
+        handshake_length_wire.set_endian(true).append24(handshake_length + 1);
+        const bool handshake_length_updated = test_replace_wire_bytes(malformed_client_hello, 1, handshake_length_wire.get());
+        _test_case.assert(extension_length_updated && handshake_length_updated, __FUNCTION__, "recalculate enclosing extension and Handshake lengths");
 
         tls_session server;
         server.set_type(session_type_t::tls);
@@ -431,6 +439,7 @@ static void test_tls13_post_handshake_certificate_request_direction_and_hrr() {
     {
         tls_session server;
         server.set_type(session_type_t::tls);
+        server.get_tls_protection().set_tls_version(tls1_3);
         tls_handshake_encrypted_extensions encrypted_extensions(&server);
         encrypted_extensions.get_extensions().add(new tls_extension_unknown(tls_extension_type_t::post_handshake_auth, &encrypted_extensions));
         binary_t wire;
@@ -448,6 +457,7 @@ static void test_tls13_post_handshake_certificate_request_direction_and_hrr() {
 
 static void test_tls13_post_handshake_certificate_request_external_psk_policy() {
     // Scenario under test: ordinary external PSK authentication without RFC 9973 type 33 prohibits PHA.
+    // Action: serialize and parse a post-handshake CertificateRequest after ordinary external-PSK selection.
     // Expected: reject local serialization and a peer's forbidden ordinary external-PSK PHA request.
     _test_case.begin("TLS 1.3 ordinary external PSK prohibits post-handshake CertificateRequest");
 

@@ -2,7 +2,8 @@
 /**
  * @file   html_documents.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Maps URI prefixes to document roots, resolves file extensions to content
+ *         types, and loads static document content for HTTP responses.
  *
  * Revision History
  * Date         Name                Description
@@ -18,6 +19,17 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Static-document service for HTTP responses.
+ * @details Configure URI-to-directory mappings and content types, then use compose()
+ *          to populate an HTTP response for a matching document. Loaded files may be
+ *          cached by the service.
+ * @example
+ *          html_documents documents("/", "/srv/www");
+ *          documents.add_content_type(".html", "text/html")
+ *                    .add_content_type(".css", "text/css")
+ *                    .set_default_document("index.html");
+ */
 class HOTPLACE_NET_API html_documents {
    public:
     html_documents();
@@ -25,12 +37,12 @@ class HOTPLACE_NET_API html_documents {
 
     bool test();
 
-    /*
-     * @brief   documents
-     * @sample
+    /**
+     * @brief   Register a URI prefix and filesystem root for static documents.
+     * @example
      *          documents.add_documents_root("/", "/opt/htmldocs/")
      *                   .add_content_type(".html", "text/html")
-     *                   .set_default_document("index.html);
+     *                   .set_default_document("index.html");
      */
     html_documents& add_documents_root(const std::string& root_uri, const std::string& directory);
     html_documents& add_content_type(const std::string& dot_ext, const std::string& content_type);
@@ -47,28 +59,28 @@ class HOTPLACE_NET_API html_documents {
     return_t get_content_type(const std::string& uri, std::string& content_type) const;
 
     /**
-     * @brief   load
-     * @param   const std::string& uri [in]
-     * @param   std::string& content_type [out]
-     * @param   binary_t& content [out]
+     * @brief   Load the document matching a URI and return its content type and bytes.
+     * @param[in] uri - (const std::string&)
+     * @param[out] content_type - (std::string&)
+     * @param[out] content - (binary_t&)
      */
     return_t load(const std::string& uri, std::string& content_type, binary_t& content);
     /**
      * @brief   loadable
-     * @param   const std::string& uri [in]
-     * @param   std::string& content_type [out]
+     * @param[in] uri - (const std::string&)
+     * @param[out] content_type - (std::string&)
      */
     return_t loadable(const std::string& uri, std::string& content_type) const;
     /**
-     * @brief   compose response
-     * @param   const std::string& uri [in]
-     * @param   http_response* response [out]
+     * @brief   Load a document and compose it into the supplied HTTP response.
+     * @param[in] uri - (const std::string&)
+     * @param[out] response - (http_response*)
      */
     return_t compose(const std::string& uri, http_response* response);
     /**
      * @brief   redirect
-     * @param   const std::string& uri [in]
-     * @param   std::string& local [out]
+     * @param[in] uri - (const std::string&)
+     * @param[out] local - (std::string&)
      * @return  true/false
      * @remarks
      *          get_html_documents().add_documents_root("/", ".").set_default_document("index.html");

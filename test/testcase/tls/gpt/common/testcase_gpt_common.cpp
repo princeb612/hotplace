@@ -65,14 +65,41 @@ bool test_get_hello_extensions_offset(const binary_t& message, uint8 handshake_t
     return true;
 }
 
-test_tls_group_policy_guard::test_tls_group_policy_guard() : _deny_all(false) {
+bool test_replace_wire_bytes(binary_t& wire, size_t offset, const binary_t& replacement) {
+    if ((offset > wire.size()) || (replacement.size() > wire.size() - offset)) {
+        return false;
+    }
+
+    binary_stream rebuilt;
+    rebuilt.set_endian(true).append(wire.data(), offset).append(replacement).append(wire.data() + offset + replacement.size(), wire.size() - offset - replacement.size());
+    wire = rebuilt.get();
+    return true;
+}
+
+bool test_insert_wire_bytes(binary_t& wire, size_t offset, const binary_t& insertion) {
+    if (offset > wire.size()) {
+        return false;
+    }
+
+    binary_stream rebuilt;
+    rebuilt.set_endian(true).append(wire.data(), offset).append(insertion).append(wire.data() + offset, wire.size() - offset);
+    wire = rebuilt.get();
+    return true;
+}
+
+test_tls_group_policy_guard::test_tls_group_policy_guard() : _unrestricted(false), _deny_all(false) {
     auto tlsadvisor = tls_advisor::get_instance();
     auto advisor = crypto_advisor::get_instance();
-    bool has_supported_group = false;
+    bool has_group = false;
+    bool all_groups_enabled = true;
     advisor->enum_tls_group([&](const hint_group_t* hint) {
-        if ((nullptr != hint) && (nullptr != hint->name) && (0 != (tls_flag_support & hint->flags))) {
-            has_supported_group = true;
-            if (tlsadvisor->test_tls_group(hint->group)) {
+        if ((nullptr != hint) && (nullptr != hint->name)) {
+            has_group = true;
+            const bool enabled = tlsadvisor->test_tls_group(hint->group);
+            if (false == enabled) {
+                all_groups_enabled = false;
+            }
+            if (enabled && (0 != (tls_flag_support & hint->flags))) {
                 if (false == _groups.empty()) {
                     _groups += ":";
                 }
@@ -80,16 +107,22 @@ test_tls_group_policy_guard::test_tls_group_policy_guard() : _deny_all(false) {
             }
         }
     });
-    _deny_all = has_supported_group && _groups.empty();
+    // Unrestricted policy permits every registered group, including groups this
+    // build cannot implement. Preserve that policy instead of narrowing it to
+    // the locally supported subset when the guard leaves scope.
+    _unrestricted = has_group && all_groups_enabled;
+    _deny_all = has_group && (false == all_groups_enabled) && _groups.empty();
 }
 
 test_tls_group_policy_guard::~test_tls_group_policy_guard() {
     auto tlsadvisor = tls_advisor::get_instance();
     return_t ignored = errorcode_t::success;
-    if (_deny_all) {
+    if (_unrestricted) {
+        ignored = tlsadvisor->set_default_tls_groups();
+    } else if (_deny_all) {
         ignored = tlsadvisor->set_tls_group_policy(tls_group_policy_t::deny_all);
     } else if (_groups.empty()) {
-        ignored = tlsadvisor->set_tls_group_policy(tls_group_policy_t::unrestricted);
+        ignored = tlsadvisor->set_default_tls_groups();
     } else {
         ignored = tlsadvisor->set_tls_groups(_groups.c_str());
         if (errorcode_t::success == ignored) {
@@ -100,6 +133,46 @@ test_tls_group_policy_guard::~test_tls_group_policy_guard() {
 }
 
 return_t test_tls_group_policy_guard::reset() { return tls_advisor::get_instance()->set_default_tls_groups(); }
+
+test_tls_cipher_suite_guard::test_tls_cipher_suite_guard() : _default(true) {
+    auto tlsadvisor = tls_advisor::get_instance();
+    bool has_suite = false;
+    bool all_suites_enabled = true;
+    tlsadvisor->enum_cipher_suites([&](const tls_cipher_suite_t* suite) {
+        if (nullptr == suite) {
+            return;
+        }
+        has_suite = true;
+        const bool enabled = tlsadvisor->test_ciphersuite(suite->code);
+        if (false == enabled) {
+            all_suites_enabled = false;
+        }
+        if (enabled && (0 != (tls_flag_support & suite->flags))) {
+            std::string name;
+            if (nullptr != suite->name_iana) {
+                name = suite->name_iana;
+            } else {
+                name = tlsadvisor->nameof_tls_cipher_suite(suite->code);
+            }
+            if (false == name.empty()) {
+                if (false == _ciphersuites.empty()) {
+                    _ciphersuites += ":";
+                }
+                _ciphersuites += name;
+            }
+        }
+    });
+    // A default empty allow-list permits every registered suite, including
+    // entries this build does not implement. Do not turn a restricted
+    // all-supported-suite list into the broader default policy on scope exit.
+    _default = (false == has_suite) || all_suites_enabled;
+}
+
+test_tls_cipher_suite_guard::~test_tls_cipher_suite_guard() {
+    auto tlsadvisor = tls_advisor::get_instance();
+    const return_t ignored = _default ? tlsadvisor->set_default_ciphersuites() : tlsadvisor->set_ciphersuites(_ciphersuites.c_str());
+    (void)ignored;
+}
 
 test_tls_certificate_key_scope::test_tls_certificate_key_scope(crypto_key& keys, const std::string& kid) : _keys(keys), _kid(kid) {
     _keys.for_each([&](const crypto_key_object* item, void*) -> void {
@@ -678,10 +751,8 @@ bool test_set_tls_serverhello_random_suffix(binary_t& wire, const byte_t suffix[
     if ((wire.size() < random_offset + 32) || (wire[0] != 0x16) || (wire[5] != (byte_t)tls_handshake_type_t::server_hello) || (suffix_offset + 8 > random_offset + 32)) {
         return false;
     }
-    for (size_t i = 0; i < 8; ++i) {
-        wire[suffix_offset + i] = suffix[i];
-    }
-    return true;
+    const binary_t replacement(suffix, suffix + 8);
+    return test_replace_wire_bytes(wire, suffix_offset, replacement);
 }
 
 void test_configure_tls13_inner_plaintext_session(tls_session& session, bool server_finished, bool client_finished) {

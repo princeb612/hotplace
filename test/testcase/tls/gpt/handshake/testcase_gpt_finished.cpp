@@ -8,12 +8,10 @@
 #include "testcase_gpt_common.hpp"
 
 void test_finished_calculation_propagates_invalid_algorithm();
-void test_tls_lightweight_session_default_retains_full_secret_store();
-void test_tls13_lightweight_session_compacts_transient_secrets();
-void test_tls12_lightweight_session_preserves_active_record_material();
-void test_trial_server_socket_builder_enables_lightweight_sessions();
 void test_tls13_finished_postprocess_unsupported_local_cipher_suite_is_terminal();
 void test_tls13_finished_requires_cipher_suite();
+void test_tls13_finished_rejects_duplicate_main_handshake_message();
+void test_tls13_finished_enforces_directional_prerequisites();
 void test_finished_record_sequence_transition();
 void test_tls13_finished_record_boundary();
 void test_tls13_finished_application_epoch_integration();
@@ -27,16 +25,15 @@ void test_tls13_alert_flush_uses_opposite_protected_direction();
 void test_tls12_finished_record_sequence_integration();
 void test_tls12_finished_rejects_invalid_verify_data_without_ticket_activation();
 void test_tls12_abbreviated_finished_rejects_invalid_client_verify_data_without_ticket_activation();
+void test_tls12_server_finished_rejects_before_server_hello();
 
 void testcase_gpt_finished() {
     // Calculation and prerequisite checks, followed by record-sequence transitions.
     test_finished_calculation_propagates_invalid_algorithm();
-    test_tls_lightweight_session_default_retains_full_secret_store();
-    test_tls13_lightweight_session_compacts_transient_secrets();
-    test_tls12_lightweight_session_preserves_active_record_material();
-    test_trial_server_socket_builder_enables_lightweight_sessions();
     test_tls13_finished_postprocess_unsupported_local_cipher_suite_is_terminal();
     test_tls13_finished_requires_cipher_suite();
+    test_tls13_finished_rejects_duplicate_main_handshake_message();
+    test_tls13_finished_enforces_directional_prerequisites();
     test_finished_record_sequence_transition();
     test_tls13_finished_record_boundary();
     test_tls13_finished_application_epoch_integration();
@@ -52,4 +49,5 @@ void testcase_gpt_finished() {
     test_tls12_finished_record_sequence_integration();
     test_tls12_finished_rejects_invalid_verify_data_without_ticket_activation();
     test_tls12_abbreviated_finished_rejects_invalid_client_verify_data_without_ticket_activation();
+    test_tls12_server_finished_rejects_before_server_hello();
 }

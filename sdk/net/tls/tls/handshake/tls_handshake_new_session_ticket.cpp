@@ -18,6 +18,7 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_new_session_ticket.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
+#include <hotplace/sdk/net/tls/tls_secret_buffer_guard.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
 #include <limits>
 
@@ -134,6 +135,7 @@ return_t tls_handshake_new_session_ticket::do_read_body(tls_direction_t dir, con
 
         // tls_advisor* tlsadvisor = tls_advisor::get_instance();
         auto session = get_session();
+        const bool lightweight = 0 != session->get_keyvalue().get(session_conf_lightweight_session);
         auto& protection = session->get_tls_protection();
         auto& secrets = protection.get_secrets();
 
@@ -291,7 +293,10 @@ return_t tls_handshake_new_session_ticket::do_read_body(tls_direction_t dir, con
         if (0 == ticket_lifetime) {
             session->remove_resumption_ticket(session_ticket);
             const binary_t& legacy_ticket = secrets.get(tls_secret_t::new_session_ticket);
-            if ((legacy_ticket == session_ticket) || (legacy_ticket.empty() && session->get_resumption_tickets().empty())) {
+            auto cached_tickets = session->get_resumption_tickets();
+            hotplace::detail::tls_secret_buffer_guard cached_ticket_buffers(lightweight);
+            cached_ticket_buffers.watch_range(cached_tickets, [](tls13_resumption_ticket& ticket) -> binary_t& { return ticket.psk; });
+            if ((legacy_ticket == session_ticket) || (legacy_ticket.empty() && cached_tickets.empty())) {
                 secrets.assign(tls_secret_t::new_session_ticket, binary_t());
                 auto& ticket_kv = session->get_session_info(from_server).get_keyvalue();
                 ticket_kv.set(session_ticket_lifetime, 0);
@@ -301,6 +306,8 @@ return_t tls_handshake_new_session_ticket::do_read_body(tls_direction_t dir, con
             }
         } else {
             tls13_resumption_ticket ticket;
+            hotplace::detail::tls_secret_buffer_guard ticket_buffers(lightweight);
+            ticket_buffers.watch(ticket.psk);
             ticket.identity = session_ticket;
             ticket.server_name = session->get_client_server_name();
             ticket.nonce = ticket_nonce;
@@ -321,6 +328,8 @@ return_t tls_handshake_new_session_ticket::do_read_body(tls_direction_t dir, con
             }
 
             binary_t resumption_psk;
+            hotplace::detail::tls_secret_buffer_guard resumption_psk_buffers(lightweight);
+            resumption_psk_buffers.watch(resumption_psk);
             ret = protection.calc_resumption_ticket_psk(ticket_nonce, resumption_psk);
             if (errorcode_t::success != ret) {
                 __leave2;
@@ -460,6 +469,9 @@ return_t tls_handshake_new_session_ticket::do_write_body(tls_direction_t dir, bi
                     break;
                 }
                 tls13_resumption_ticket existing_ticket;
+                const bool lightweight = 0 != session->get_keyvalue().get(session_conf_lightweight_session);
+                hotplace::detail::tls_secret_buffer_guard existing_ticket_buffers(lightweight);
+                existing_ticket_buffers.watch(existing_ticket.psk);
                 if (false == session->find_resumption_ticket(session_ticket, existing_ticket)) {
                     unique_identity = true;
                     break;
@@ -486,6 +498,9 @@ return_t tls_handshake_new_session_ticket::do_write_body(tls_direction_t dir, bi
         }
 
         binary_t ticket_psk;
+        const bool lightweight = 0 != session->get_keyvalue().get(session_conf_lightweight_session);
+        hotplace::detail::tls_secret_buffer_guard ticket_psk_buffers(lightweight);
+        ticket_psk_buffers.watch(ticket_psk);
         ret = protection.calc_resumption_ticket_psk(ticket_nonce, ticket_psk);
         if (errorcode_t::success != ret) {
             __leave2;
@@ -510,6 +525,8 @@ return_t tls_handshake_new_session_ticket::do_write_body(tls_direction_t dir, bi
         // well. A later ClientHello may select any ticket from this connection;
         // the singleton secret fields are only a compatibility view.
         tls13_resumption_ticket issued_ticket;
+        hotplace::detail::tls_secret_buffer_guard issued_ticket_buffers(lightweight);
+        issued_ticket_buffers.watch(issued_ticket.psk);
         issued_ticket.identity = session_ticket;
         issued_ticket.nonce = ticket_nonce;
         issued_ticket.psk = std::move(ticket_psk);

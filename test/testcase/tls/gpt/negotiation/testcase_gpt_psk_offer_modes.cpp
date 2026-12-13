@@ -85,6 +85,9 @@ static void test_tls13_client_falls_back_when_server_declines_psk() {
     ret = tls_composer::construct_server_hello(&server_hello, &server, nullptr);
     _test_case.test(ret, __FUNCTION__, "construct a full-handshake ServerHello without a PSK selection");
     if ((errorcode_t::success != ret) || (nullptr == server_hello)) {
+        if (nullptr != server_hello) {
+            server_hello->release();
+        }
         return;
     }
     _test_case.assert(nullptr == server_hello->get_extensions().get(tls_extension_type_t::pre_shared_key), __FUNCTION__,
@@ -284,9 +287,9 @@ static void test_tls13_psk_ke_serverhello_roundtrip() {
 }
 
 static void test_tls13_psk_offer_requires_key_exchange_modes() {
-    // Scenario under test: TLS 1.3 PSK offer requires psk_key_exchange_modes.
-    // Action: construct a TLS 1.3-capable ClientHello.
-    // Expected: locate ClientHello session ID.
+    // Scenario under test: a TLS 1.3 PSK offer requires psk_key_exchange_modes and a final pre_shared_key extension.
+    // Action: remove the modes extension and then place it after pre_shared_key in separate ClientHello fixtures.
+    // Expected: reject the missing modes extension with missing_extension and the invalid extension order with illegal_parameter.
     _test_case.begin("TLS 1.3 PSK offer requires psk_key_exchange_modes");
 
     tls_session client;
@@ -497,8 +500,8 @@ static void test_tls13_psk_key_exchange_modes_vector() {
 }
 
 static void test_tls13_psk_key_exchange_modes_message_scope() {
-    // Action: place psk_key_exchange_modes in EncryptedExtensions and parse it on the receiving endpoint.
     // Scenario under test: TLS 1.3 PSK key exchange modes are ClientHello-only.
+    // Action: place psk_key_exchange_modes in EncryptedExtensions and parse it on the receiving endpoint.
     // Expected: reject psk_key_exchange_modes received in EncryptedExtensions.
     _test_case.begin("TLS 1.3 PSK key exchange modes are ClientHello-only");
 

@@ -210,207 +210,207 @@ class HOTPLACE_CRYPTO_API crypto_key {
 
     /**
      * @brief add
-     * @param crypto_key_object key [in]
-     * @param bool up_ref [inopt] false by default
+     * @param[in] key - (crypto_key_object)
+     * @param[in] up_ref - (bool optional) false by default
      * @return error code (see error.hpp)
      */
     return_t add(const crypto_key_object& key, bool up_ref = false);
     return_t add(crypto_key_object&& key, bool up_ref = false);
     /**
      * @brief add
-     * @param EVP_PKEY* key [in]
-     * @param const char* kid [inopt]
-     * @param bool up_ref [inopt] false by default
+     * @param[in] key - (EVP_PKEY*)
+     * @param[in] kid - (const char* optional)
+     * @param[in] up_ref - (bool optional) false by default
      * @return error code (see error.hpp)
      */
     return_t add(EVP_PKEY* key, const char* kid = nullptr, bool up_ref = false);
     /**
      * @brief add
-     * @param EVP_PKEY* key [in]
-     * @param const char* kid [inopt]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt] false by default
+     * @param[in] key - (EVP_PKEY*)
+     * @param[in] kid - (const char* optional)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional) false by default
      * @return error code (see error.hpp)
      */
     return_t add(EVP_PKEY* key, const char* kid, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false);
     /**
      * @brief return any key
-     * @param bool up_ref [inopt]
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* any(bool up_ref = false) const;
     /**
      * @brief select
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param crypto_kty_t kty [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kty - (crypto_kty_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(crypto_kty_t kty, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param uint32 nid [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] nid - (uint32)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select_nid(uint32 nid, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param tls_group_t group [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] group - (tls_group_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(tls_group_t group, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param jwa_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] alg - (jwa_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(jwa_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param signature_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] sig - (signature_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(signature_t sig, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param jws_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] sig - (jws_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(jws_t sig, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param std::string& kid [out]
-     * @param crypto_kty_t kty [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[out] kid - (std::string&)
+     * @param[in] kty - (crypto_kty_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(std::string& kid, crypto_kty_t kty, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param std::string& kid [out]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[out] kid - (std::string&)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(std::string& kid, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param std::string& kid [out]
-     * @param jwa_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[out] kid - (std::string&)
+     * @param[in] alg - (jwa_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(std::string& kid, jwa_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param std::string& kid [out]
-     * @param signature_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[out] kid - (std::string&)
+     * @param[in] alg - (signature_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(std::string& kid, signature_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param std::string& kid [out]
-     * @param jws_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[out] kid - (std::string&)
+     * @param[in] alg - (jws_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(std::string& kid, jws_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief select
-     * @param std::string& kid [out]
-     * @param cose_alg_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[out] kid - (std::string&)
+     * @param[in] alg - (cose_alg_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* select(std::string& kid, cose_alg_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find(const char* kid, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param crypto_kty_t kty [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] kty - (crypto_kty_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find(const char* kid, crypto_kty_t kty, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param uint32 nid [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] nid - (uint32)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find_nid(const char* kid, uint32 nid, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     bool remove_nid(const char* kid, uint32 nid, crypto_use_t use = crypto_use_t::use_any);
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param tls_group_t group [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] group - (tls_group_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find(const char* kid, tls_group_t group, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     const EVP_PKEY* find_group(const char* kid, tls_group_t group, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param jwa_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] alg - (jwa_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find(const char* kid, jwa_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param signature_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] alg - (signature_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find(const char* kid, signature_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param jws_t alg [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] alg - (jws_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find(const char* kid, jws_t alg, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
 
     /**
      * @brief find
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const X509* select_x509(crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
     /**
      * @brief find
-     * @param const char* kid [in]
-     * @param crypto_kty_t kty [in]
-     * @param crypto_use_t use [inopt] crypto_use_t::use_any
-     * @param bool up_ref [inopt]
+     * @param[in] kid - (const char*)
+     * @param[in] kty - (crypto_kty_t)
+     * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any
+     * @param[in] up_ref - (bool optional)
      */
     const X509* find_x509(const char* kid, crypto_kty_t kty, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
 
     /**
      * @brief public key
-     * @param const EVP_PKEY* pkey [in]
-     * @param binary_t& pub1 [out]
-     * @param binary_t& pub2 [out]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] pub1 - (binary_t&)
+     * @param[out] pub2 - (binary_t&)
      * @remarks
      *          | key type   | public_key1           | public_key2         |
      *          | kty_oct    | N/A                   | N/A                 |
@@ -459,22 +459,22 @@ class HOTPLACE_CRYPTO_API crypto_key {
     static return_t ec_compressed_key(const EVP_PKEY* pkey, binary_t& compressed, binary_t& priv);
     /**
      * @brief private key
-     * @param const EVP_PKEY* pkey [in]
-     * @param binary_t& priv [out]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] pub - (binary_t&) Receives the encoded public key.
      */
     static return_t get_private_key(const EVP_PKEY* pkey, binary_t& priv);
     /**
      * @brief public key
-     * @param const EVP_PKEY* pkey [in]
-     * @param binary_t& priv [out]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] priv - (binary_t&)
      */
     static return_t get_asn1public_key(const EVP_PKEY* pkey, binary_t& pub);
     /**
      * @brief synonym public_key(pkey, public_key | private_key, pub, priv, preserve)
-     * @param const EVP_PKEY* pkey [in]
-     * @param binary_t& pub [out]
-     * @param binary_t& priv [out]
-     * @param bool preserve [inopt] false
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] pub - (binary_t&)
+     * @param[out] priv - (binary_t&)
+     * @param[in] preserve - (bool optional) false
      * @remarks
      *          | key type   | public_key                        | private_key              |
      *          | kty_oct    | N/A                               | crypt_item_t::hmac_k     |
@@ -500,12 +500,12 @@ class HOTPLACE_CRYPTO_API crypto_key {
     static return_t get_key(const EVP_PKEY* pkey, binary_t& pub, binary_t& priv, bool preserve = false);
     /**
      * @brief key
-     * @param const EVP_PKEY* pkey [in]
-     * @param int flags [in] public_key | private_key, asn1public_key | private_key
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] flags - (int) public_key | private_key, asn1public_key | private_key
      *                       if there are both public_key | asn1public_key in the flag, asn1public_key has higher priority.
-     * @param binary_t& pub [out]
-     * @param binary_t& priv [out]
-     * @param bool preserve [inopt] false
+     * @param[out] pub - (binary_t&)
+     * @param[out] priv - (binary_t&)
+     * @param[in] preserve - (bool optional) false
      * @remarks
      *          | key type   | public_key                        | asn1public_key        | private_key            |
      *          | kty_oct    | N/A                               | N/A                   | crypt_item_t::hmac_k   |
@@ -522,11 +522,11 @@ class HOTPLACE_CRYPTO_API crypto_key {
     static return_t get_key(const EVP_PKEY* pkey, int flags, binary_t& pub, binary_t& priv, bool preserve = false);
     /**
      * @brief key
-     * @param const EVP_PKEY* pkey [in]
+     * @param[in] pkey - (const EVP_PKEY*)
      * @parambinary_t& pub1 [out]
      * @parambinary_t& pub2 [out]
      * @parambinary_t& priv [out]
-     * @param bool preserve [inopt] preserve leading zero (default false)
+     * @param[in] preserve - (bool optional) preserve leading zero (default false)
      * @remarks
      *          | key type   | public_key1           | public_key2         | private_key            |
      *          | kty_oct    | N/A                   | N/A                 | crypt_item_t::hmac_k   |
@@ -543,31 +543,31 @@ class HOTPLACE_CRYPTO_API crypto_key {
     static return_t get_key(const EVP_PKEY* pkey, binary_t& pub1, binary_t& pub2, binary_t& priv, bool preserve = false);
     /**
      * @brief key
-     * @param const EVP_PKEY* pkey [in]
-     * @param int flags [in] crypt_access_t
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] flags - (int) crypt_access_t
      * @parambinary_t& pub1 [out]
      * @parambinary_t& pub2 [out]
      * @parambinary_t& priv [out]
-     * @param bool preserve [inopt] preserve leading zero (default false)
+     * @param[in] preserve - (bool optional) preserve leading zero (default false)
      */
     static return_t get_key(const EVP_PKEY* pkey, int flags, binary_t& pub1, binary_t& pub2, binary_t& priv, bool preserve = false);
     /**
      * @brief key
-     * @param const EVP_PKEY* pkey [in]
-     * @param int flags [in] crypt_access_t
-     * @param crypto_kty_t type [out] crypto_kty_t::kty_oct, crypto_kty_t::kty_rsa, crypto_kty_t::kty_ec
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] flags - (int) crypt_access_t
+     * @param[out] type - (crypto_kty_t) crypto_kty_t::kty_oct, crypto_kty_t::kty_rsa, crypto_kty_t::kty_ec
      * @parambinary_t& pub1 [out]
      * @parambinary_t& pub2 [out]
      * @parambinary_t& priv [out]
-     * @param bool preserve [inopt] preserve leading zero (default false)
+     * @param[in] preserve - (bool optional) preserve leading zero (default false)
      */
     static return_t get_key(const EVP_PKEY* pkey, int flags, crypto_kty_t& type, binary_t& pub1, binary_t& pub2, binary_t& priv, bool preserve = false);
     /**
      * @brief key
-     * @param const EVP_PKEY* pkey [in]
-     * @param crypto_kty_t type [out] crypto_kty_t::kty_oct, crypto_kty_t::kty_rsa, crypto_kty_t::kty_ec
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] type - (crypto_kty_t) crypto_kty_t::kty_oct, crypto_kty_t::kty_rsa, crypto_kty_t::kty_ec
      * @parambinary_t& priv [out]
-     * @param bool preserve [inopt] preserve leading zero (default false)
+     * @param[in] preserve - (bool optional) preserve leading zero (default false)
      */
     static return_t get_privkey(const EVP_PKEY* pkey, crypto_kty_t& type, binary_t& priv, bool preserve = false);
     /**
@@ -587,8 +587,8 @@ class HOTPLACE_CRYPTO_API crypto_key {
 
     /**
      * @brief dump
-     * @param std::function<void(crypto_key_object*, void*)> func [in]
-     * @param void* param [inopt]
+     * @param[in] func - (std::function<void(crypto_key_object*, void*)>)
+     * @param[in] param - (void* optional)
      * @example
      *  void dump_crypto_key (const crypto_key_object* key, void*)
      *  {
@@ -610,9 +610,9 @@ class HOTPLACE_CRYPTO_API crypto_key {
 
     /**
      * @brief   choose key
-     * @param   const std::string& kid [in]
-     * @param   crypto_kty_t kty [in]
-     * @param   return_t& code [out]
+     * @param[in] kid - (const std::string&)
+     * @param[in] kty - (crypto_kty_t)
+     * @param[out] code - (return_t&)
      * @remarks
      *          return key, errorcode_t::success       : kid found
      *          return key, errorcode_t::inaccurate    : not found kid, but kty exists
@@ -621,20 +621,20 @@ class HOTPLACE_CRYPTO_API crypto_key {
     const EVP_PKEY* choose(const std::string& kid, crypto_kty_t kty, return_t& code) const;
     /**
      * @brief   copy pointer (EVP_PKEY_up_ref, X509_up_ref)
-     * @param   crypto_key* skeys [in]
-     * @param   crypto_kty_t kty [in]
-     * @param   const char* sname [in]
-     * @param   const char* dname [inopt] can be nullptr if same as sname
+     * @param[in] skeys - (crypto_key*)
+     * @param[in] kty - (crypto_kty_t)
+     * @param[in] sname - (const char*)
+     * @param[in] dname - (const char* optional) can be nullptr if same as sname
      */
     return_t reference(crypto_key* skeys, crypto_kty_t kty, const char* sname, const char* dname = nullptr);
 
     /**
      * @brief extract
-     * @param const EVP_PKEY* pkey [in]
-     * @param int flags [in] crypt_access_t
-     * @param crypto_kty_t type [out]
-     * @param crypt_datamap_t& datamap [out]
-     * @param bool plzero [inopt] preserve leading zero (default false)
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] flags - (int) crypt_access_t
+     * @param[out] type - (crypto_kty_t)
+     * @param[out] datamap - (crypt_datamap_t&)
+     * @param[in] plzero - (bool optional) preserve leading zero (default false)
      */
     static return_t extract(const EVP_PKEY* pkey, int flags, crypto_kty_t& type, crypt_datamap_t& datamap, bool plzero = false);
 
@@ -671,17 +671,17 @@ class HOTPLACE_CRYPTO_API crypto_key {
 };
 
 /**
- * @param crypto_key_object key [in]
+ * @param[in] key - (crypto_key_object)
  */
 HOTPLACE_CRYPTO_API crypto_kty_t ktyof_evp_pkey(crypto_key_object& key);
 
 /**
  * @brief   dump
- * @param   const EVP_PKEY* pkey [in]
- * @param   stream_t* stream [out]
- * @param   uint8 hex_part [inopt] default 15
- * @param   uint8 indent [inopt] default 4
- * @param   uint8 flags [inopt]
+ * @param[in] pkey - (const EVP_PKEY*)
+ * @param[out] stream - (stream_t*)
+ * @param[in] hex_part - (uint8 optional) default 15
+ * @param[in] indent - (uint8 optional) default 4
+ * @param[in] flags - (uint8 optional)
  * @sample
  *          // case.1
  *          bs.printf("informations");
@@ -694,14 +694,14 @@ HOTPLACE_CRYPTO_API crypto_kty_t ktyof_evp_pkey(crypto_key_object& key);
 HOTPLACE_CRYPTO_API return_t dump_key(const EVP_PKEY* pkey, stream_t* stream, uint8 hex_part = 15, uint8 indent = 4, uint8 flags = 0);
 /**
  * @brief   pem
- * @param   const EVP_PKEY* pkey [in]
- * @param   stream_t* stream [out]
+ * @param[in] pkey - (const EVP_PKEY*)
+ * @param[out] stream - (stream_t*)
  */
 HOTPLACE_CRYPTO_API return_t dump_pem(const EVP_PKEY* pkey, stream_t* stream);
 /**
  * @brief   pem
- * @param   const EVP_PKEY* pkey [in]
- * @param   BIO* bio [out]
+ * @param[in] pkey - (const EVP_PKEY*)
+ * @param[out] bio - (BIO*)
  */
 HOTPLACE_CRYPTO_API return_t dump_pem(const EVP_PKEY* pkey, BIO* bio);
 

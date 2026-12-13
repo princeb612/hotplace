@@ -1,6 +1,6 @@
 # ASN.1 Loader
 
-> Source base : Revision 1132
+> Source base : Revision 1149
 
 ## Context
 
@@ -90,13 +90,12 @@ The module APIs then provide distinct operations:
 
 This separation keeps source acquisition, syntax parsing, semantic reconstruction, and cross-module resolution independently inspectable.
 
-## 4. Current limitations and evidence boundaries
+## 4. Learning Boundaries
 
-- A successful `load()` or `load_file()` means that the input reached a parse tree; it does not by itself prove successful semantic publication or reference resolution.
-- A successful publisher result for selected fixtures does not establish complete ASN.1 grammar or semantic conformance.
-- Parameterized parser/loader/publisher integration is active for the inline `FRAME` case and file-based `example6.asn1` case, but the broader `example7.asn1` vector remains in progress.
+- A `load()` or `load_file()` result is a syntax tree, not a semantic module. Publication and cross-module reference resolution are later stages.
+- The selected publisher examples illustrate particular grammar and semantic paths; they should not be generalized to every ASN.1 production or module dependency pattern.
+- Parameterized parser/loader/publisher integration can be followed through the inline `FRAME` case and file-based `example6.asn1` case. The broader `example7.asn1` vector is commented out and is not part of those active walkthroughs.
 - The ASN.1 compiler directory remains a design/documentation artifact; the loader is not a source-to-C++ compiler.
-- The supplied aggregate ASN.1 test report is historical runtime evidence associated with Revision 1104 context. This document's Source base is Revision 1132; no test execution is claimed by this documentation update.
 
 ## 5. Related implementation and tests
 

@@ -2,7 +2,8 @@
 /**
  * @file   network_stream.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Queued byte-stream abstraction used by network_session to separate raw
+ *         transport input from protocol-composed message data.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief stream data that produced and consumed by network_stream
+ * @brief Reference-counted node containing one received byte range.
+ * @details A node may also carry a peer address for datagram input and a priority used
+ *          by the session's consumer queue. Nodes are linked in arrival order.
  */
 class HOTPLACE_NET_API network_stream_data {
     friend class network_stream;
@@ -27,27 +30,30 @@ class HOTPLACE_NET_API network_stream_data {
     ~network_stream_data();
 
     /**
-     * @brief assign
-     * @param   byte_t* ptr     [IN]
-     * @param   size_t  size    [IN]
+     * @brief Assign a byte range to this stream node.
+     * @param[in] ptr - (byte_t*)
+     * @param[in] size - (size_t)
      */
     return_t assign(byte_t* ptr, size_t size);
     /**
-     * @brief content size
+     * @brief Return the number of bytes stored in the node.
      */
     size_t size() const;
     /**
-     * @brief content
+     * @brief Return a pointer to the node's byte content.
      */
     byte_t* content();
 
     /**
-     * @brief next node
+     * @brief Return the next node in the queued stream chain.
      */
     network_stream_data* next();
+    /** @brief Link this node to the next queued node. */
     void set_next(network_stream_data* next);
 
+    /** @brief Return the scheduling priority associated with this node. */
     int get_priority() const;
+    /** @brief Set the scheduling priority associated with this node. */
     void set_priority(int priority);
 
     int addref();
@@ -59,8 +65,11 @@ class HOTPLACE_NET_API network_stream_data {
     /*
      * udp client address
      */
+    /** @brief Store the peer address associated with a received datagram. */
     void set_sockaddr(const sockaddr_storage_t* cliaddr);
+    /** @brief Copy the stored peer address to the caller's buffer. */
     void get_sockaddr(sockaddr_storage_t* cliaddr);
+    /** @brief Return a borrowed pointer to the stored peer address, if present. */
     const sockaddr_storage_t* get_sockaddr();
 
    protected:
@@ -74,8 +83,10 @@ class HOTPLACE_NET_API network_stream_data {
 };
 
 /**
- * @brief network_stream_data container
- *        member of network_session
+ * @brief Thread-safe queue of network_stream_data nodes.
+ * @details produce() appends received bytes. consume() transfers the head node to the
+ *          caller, while read()/write() move data between raw and protocol-composed
+ *          streams using the registered network_protocol_group.
  */
 class HOTPLACE_NET_API network_stream {
    public:
@@ -83,19 +94,19 @@ class HOTPLACE_NET_API network_stream {
     ~network_stream();
 
     /**
-     * @brief produce
-     * @param   byte_t* buf_read         [IN]
-     * @param   size_t  size_buf_read    [IN]
-     * @param   const sockaddr_storage_t* addr [inopt]
+     * @brief Append a received byte range and optional peer address to the queue.
+     * @param[in] buf_read - (byte_t*)
+     * @param[in] size_buf_read - (size_t)
+     * @param[in] addr - (const sockaddr_storage_t* optional)
      */
     return_t produce(byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr = nullptr);
     /**
-     * @brief data ready
+     * @brief Return whether the queue contains consumable data.
      */
     bool ready();
     /**
-     * @brief consume
-     * @param   network_stream_data**  ptr_buffer_object    [OUT] use release to free
+     * @brief Remove the next queued node and transfer its reference to the caller.
+     * @param[out] ptr_buffer_object - (network_stream_data**) use release to free
      * @return error code (see error.hpp)
      * @remarks
      *          network_stream_data* buffer;
@@ -110,16 +121,16 @@ class HOTPLACE_NET_API network_stream {
      */
     return_t consume(network_stream_data** ptr_buffer_object);
     /**
-     * @brief read from stream using protocol interpreter
-     * @param   network_protocol_group* protocol_group  [IN]
-     * @param   network_stream*        from             [IN]
+     * @brief Interpret bytes from another stream and append completed protocol data here.
+     * @param[in] protocol - (network_protocol_group*) Protocol group used to encode the stream.
+     * @param[in] from - (network_stream*)
      * @return error code (see error.hpp)
      */
     return_t read(network_protocol_group* protocol_group, network_stream* from);
     /**
-     * @brief write into stream using protocol interpreter
-     * @param   network_protocol_group* protocol_group  [IN]
-     * @param   network_stream*        target           [IN]
+     * @brief Dispatch composed protocol data into the target stream.
+     * @param[in] protocol_group - (network_protocol_group*)
+     * @param[in] target - (network_stream*)
      * @return error code (see error.hpp)
      */
     return_t write(network_protocol_group* protocol, network_stream* target);
@@ -127,14 +138,14 @@ class HOTPLACE_NET_API network_stream {
    protected:
     /**
      * @brief write if no protocol interpreter exist
-     * @param   network_stream*        target           [OUT]
+     * @param[out] target - (network_stream*)
      * @return error code (see error.hpp)
      */
     return_t do_write(network_stream* target);
     /**
      * @brief write using protocol interpreter
-     * @param   network_protocol_group* protocol        [IN]
-     * @param   network_stream*        target           [OUT]
+     * @param[in] protocol - (network_protocol_group*)
+     * @param[out] target - (network_stream*)
      * @return error code (see error.hpp)
      */
     return_t do_writep(network_protocol_group* protocol, network_stream* target);

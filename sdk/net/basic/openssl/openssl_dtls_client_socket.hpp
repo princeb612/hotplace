@@ -2,7 +2,8 @@
 /**
  * @file   openssl_dtls_client_socket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   UDP client socket implementation that establishes a DTLS session and
+ *         exchanges protected datagrams with a configured peer.
  *
  * Revision History
  * Date         Name                Description
@@ -19,17 +20,23 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   DTLS client socket
+ * @brief OpenSSL-backed DTLS client socket.
+ * @details Uses the supplied openssl_tls engine with a UDP transport. open() prepares
+ *          the peer address and DTLS context; sendto()/recvfrom() exchange application
+ *          datagrams through the secure session.
  */
 class HOTPLACE_NET_API openssl_dtls_client_socket : public client_socket {
    public:
     openssl_dtls_client_socket(openssl_tls* tls);
     virtual ~openssl_dtls_client_socket();
 
+    /** @brief Resolve the peer address and initialize the DTLS client context. */
     virtual return_t open(sockaddr_storage_t* sa, const char* address, uint16 port);
     virtual return_t close();
 
+    /** @brief Receive and decrypt one datagram from the peer. */
     virtual return_t recvfrom(char* ptr_data, size_t size_data, size_t* cbread, struct sockaddr* addr, socklen_t* addrlen);
+    /** @brief Protect and send one datagram to the specified peer. */
     virtual return_t sendto(const char* ptr_data, size_t size_data, size_t* cbsent, const struct sockaddr* addr, socklen_t addrlen);
 
     virtual bool support_tls() const;

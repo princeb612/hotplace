@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -63,6 +63,33 @@ handshake offers / selected parameters
 1. **Resolve the negotiated suite.** Protection setup asks `tls_advisor` for the cipher-suite record and related TLS parameters. The suite metadata describes the hash and cipher mapping; it is not an instantiated cryptographic primitive.
 2. **Resolve primitive metadata and backend capability.** The protection calculation path uses `crypto_advisor` to resolve digest/cipher metadata and, where needed, the corresponding backend method. A descriptive hint can exist even when the current OpenSSL build/provider cannot supply an executable method, so the code must treat those results separately.
 
+### TLS/DTLS version floor and offer intersection
+
+The default `tls_protection::negotiate()` entry point starts at TLS specification level 1.2. The explicit-range overload does not provide a way to re-enable TLS/DTLS 1.0 or 1.1: `protection_context::select_from()` raises a lower bound below 1.2 to 1.2 for TLS, DTLS, and TLS-based QUIC selection. It then intersects peer offers with locally supported versions and the matching transport family. If no eligible version overlaps, selection returns `low_version` before cipher-suite selection.
+
+DTLS versions are mapped through `tls_version_hint_t::spec`; do not compare DTLS wire values as if they increased in the same direction as TLS versions. The same specification-level floor is applied while keeping TLS and DTLS transport-family checks separate.
+
+```text
+peer version offers + local version range
+                  |
+                  v
+       raise TLS-spec lower bound to 1.2
+                  |
+                  v
+  filter by support flag + TLS/DTLS family
+                  |
+                  v
+       eligible version intersection?
+             /           \\
+           yes            no
+            |              |
+            v              v
+    continue suite/group   low_version
+       selection
+```
+
+This selection-time floor is separate from the client-side ServerHello validation. The latter rejects a deprecated selected version with fatal `protocol_version`, including when the peer uses the legacy `ServerHello.legacy_version` field.
+
 **Group negotiation is a separate offer-and-selection process.** In the Trial path, the peer's `supported_groups` list is filtered by protocol-version eligibility, `tls_flag_support`, and the active Trial `tls_advisor` group policy. Eligible PQC groups are placed ahead of classical groups while preserving the peer's order within each class; the peer's `key_share` order is retained separately, and server selection is made from the filtered SupportedGroups list. A selected group without a ClientHello1 key share can lead to HelloRetryRequest. The PQC branch is currently limited to TLS 1.3 and OpenSSL 3.5-or-newer builds. This PQC-first order is a Hotplace implementation policy, not a TLS 1.3 protocol requirement. The OpenSSL socket adapter uses its own `SSL_CTX` group configuration path and does not use the Trial `tls_advisor` policy.
 3. **Initialize transcript hashing.** The transcript-hash object is created lazily from the hash associated with the selected cipher suite. Handshake processing decides when bytes are added and when a digest/checkpoint is requested. Record headers and arbitrary transport bytes are not a substitute for protocol-defined transcript input.
 4. **Calculate the applicable schedule.**
@@ -71,6 +98,35 @@ handshake offers / selected parameters
    - **QUIC:** QUIC-specific key/IV/header-protection material is derived from TLS 1.3 secrets using QUIC labels; the result is consumed by QUIC packet protection, not TLS record protection.
 5. **Apply protection only when the handshake path activates it.** The record encryption/decryption routines construct the nonce/IV and AAD appropriate to the record and selected suite, then encrypt/authenticate or verify/decrypt. The session's directional protection flag and record-number state are managed by session/handshake logic; the primitive does not independently advance the handshake.
 6. **Propagate errors at the caller boundary.** A missing hint, unavailable backend, invalid key material, failed authentication, or invalid transcript input can stop a later stage. A successful low-level operation is not by itself evidence that the handshake has reached its terminal state.
+
+### PSK credential class determines the binder derivation
+
+A PSK identity does not by itself identify the derivation path. The session keeps resumption tickets, ordinary external PSKs, and RFC 9258 imported PSKs as separate credential classes, and the binder label follows that provenance:
+
+| Credential | Binder label | Source of PSK/hash metadata |
+|---|---|---|
+| TLS 1.3 resumption ticket | res binder | Per-ticket suite/hash and ticket metadata |
+| Ordinary external PSK | ext binder | Application-provisioned PSK and associated hash |
+| RFC 9258 imported PSK | imp binder | ImportedIdentity target protocol/KDF and target hash |
+
+For an imported PSK, the application supplies the EPSK and context. The importer uses the EPSK-associated hash for its extraction/identity processing, while the target KDF determines the diversified IPSK's output length and hash metadata. The resulting target hash is then used by the TLS/DTLS 1.3 PSK binder and key-schedule path. This is not merely an ordinary external PSK with a different identity encoding.
+
+~~~text
+EPSK + application context + target protocol/KDF
+                    |
+                    v
+             RFC 9258 importer
+                    |
+          ImportedIdentity + IPSK
+                    |
+                    v
+       target-hash Early Secret / imp binder
+                    |
+                    v
+          TLS 1.3 or DTLS 1.3 schedule
+~~~
+
+The current runtime boundary is TLS 1.3 and DTLS 1.3. Do not infer imported-PSK runtime support for TLS/DTLS 1.2, 0-RTT, or QUIC from the availability of shared HKDF or QUIC key-schedule helpers.
 
 ### Finished calculation, key-block storage, and activation boundaries
 
@@ -190,6 +246,26 @@ The legacy CBC path is implemented separately in `tls_protection_encryption_cbch
 ### Transcript handling and protocol-specific input
 
 The transcript hash is a running cryptographic state, not a hash of every received packet. The implementation updates it with handshake representations supplied by the handshake/session path. In DTLS 1.3, the implementation specifically hashes the TLS-style handshake header and body while omitting DTLS message-sequence and fragmentation reconstruction fields. Other DTLS/TLS paths follow their own protocol-defined message representation. HelloRetryRequest and Finished require stage-specific transcript treatment, so their handling must be read with the calculation/handshake call sites.
+
+### Provisional PSK material has a shorter lifetime than session credentials
+
+A candidate PSK can be rejected after an Early Secret or binder intermediate has already been derived. That provisional material must not survive into the next candidate or a later handshake attempt. The failure paths therefore erase the candidate's Early Secret and binder hash/key/Finished values before identity-collision fallback, and clear provisional PSK state on parse failure or handshake rollback. Temporary PSK copies used by offer snapshots and binder calculation are also cleared when their owning operation ends.
+
+~~~text
+candidate credential
+       |
+       v
+derive Early Secret / binder intermediates
+       |
+       +---- binder valid ----> retain only state needed by handshake
+       |
+       +---- binder rejected -> securely erase provisional values
+                                |
+                                v
+                         try next credential / fail
+~~~
+
+This is a key-lifecycle property, separate from whether the KDF calculation itself succeeded. Stored credentials are cleared on replacement/removal/destruction; temporary copies and provisional schedule values require their own cleanup.
 
 ### TLS 1.3 KeyUpdate: derive first, activate one direction
 

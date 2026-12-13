@@ -121,15 +121,15 @@ HOTPLACE_BASE_API binary_t base64_decode(const basic_stream& source, encoding_t 
 
 /**
  * @brief   decode (use this only if the original source is a string)
- * @param   const std::string& source [in]
- * @param   encoding_t encoding [inopt] see encoding_t
+ * @param[in] source - (const std::string&)
+ * @param[in] encoding - (encoding_t optional) see encoding_t
  */
 HOTPLACE_BASE_API std::string base64_decode_careful(const std::string& source, encoding_t encoding = encoding_t::encoding_base64);
 /**
  * @brief   decode (use this only if the original source is a string)
- * @param   const char* source [in]
- * @param   size_t source_size [in]
- * @param   encoding_t encoding [inopt] see encoding_t
+ * @param[in] source - (const char*)
+ * @param[in] source_size - (size_t)
+ * @param[in] encoding - (encoding_t optional) see encoding_t
  */
 HOTPLACE_BASE_API std::string base64_decode_careful(const char* source, size_t source_size, encoding_t encoding = encoding_t::encoding_base64);
 

@@ -23,30 +23,44 @@ enum splitter_flag_t : uint32 {
 };
 
 /**
- * @brief split
- * @param const byte_t* stream [in]
- * @param size_t size [in]
- * @param size_t fragment_size [in]
- * @param std::function<void(const byte_t*, size_t, size_t, size_t)> fn [in]
- *              const byte_t* stream
- *              size_t size
- *              size_t fragment_offset
- *              size_t fragment_size
- */
+ * @brief Split a binary buffer into fragments.
+ * @param[in] stream - (const binary_t&) Input buffer.
+ * @param[in] fragment_size - (size_t) Maximum size of each fragment.
+ * @param[in] fn - (std::function<void(const byte_t*, size_t, size_t, size_t)>) Callback receiving the data pointer, total input size, fragment offset, and fragment
+ * length.
+ * @return Error code (see error.hpp); invalid_parameter is returned when fragment_size is zero or fn is null.
+ */
 HOTPLACE_BASE_API return_t split(const binary_t& stream, size_t fragment_size, std::function<void(const byte_t*, size_t, size_t, size_t)> fn);
+/**
+ * @brief Split a byte buffer into fragments.
+ * @param[in] stream - (const byte_t*) Input buffer.
+ * @param[in] size - (size_t) Number of input bytes.
+ * @param[in] fragment_size - (size_t) Maximum size of each fragment.
+ * @param[in] fn - (std::function<void(const byte_t*, size_t, size_t, size_t)>) Callback receiving the data pointer, total input size, fragment offset, and fragment
+ * length.
+ * @return Error code (see error.hpp); invalid_parameter is returned when a non-empty input has a null pointer, fragment_size is zero, or fn is null.
+ */
 HOTPLACE_BASE_API return_t split(const byte_t* stream, size_t size, size_t fragment_size, std::function<void(const byte_t*, size_t, size_t, size_t)> fn);
 /**
- * @brief split
- * @param const byte_t* stream [in]
- * @param size_t size [in]
- * @param size_t fragment_size [in]
- * @param size_t pre [in]
- *                          case fragment_size 50
- *                            if size of last block of previous stream 30
- *                            size of first block of current stream 20 (not 50)
- * @param std::function<void(const byte_t*, size_t, size_t, size_t)> fn [in]
+ * @brief Split a binary buffer into fragments, accounting for a prefix already supplied by the previous buffer.
+ * @param[in] stream - (const binary_t&) Input buffer.
+ * @param[in] fragment_size - (size_t) Maximum combined fragment size.
+ * @param[in] pre - (size_t) Number of prefix bytes already supplied by the previous buffer; the first fragment contains fragment_size - pre new bytes.
+ * @param[in] fn - (std::function<void(const byte_t*, size_t, size_t, size_t)>) Callback receiving the data pointer, total input size, fragment offset, and fragment
+ * length.
+ * @return Error code (see error.hpp); invalid_parameter is returned when fragment_size is zero or fn is null.
  */
 HOTPLACE_BASE_API return_t split(const binary_t& stream, size_t fragment_size, size_t pre, std::function<void(const byte_t*, size_t, size_t, size_t)> fn);
+/**
+ * @brief Split a byte buffer into fragments, accounting for a prefix already supplied by the previous buffer.
+ * @param[in] stream - (const byte_t*) Input buffer.
+ * @param[in] size - (size_t) Number of input bytes.
+ * @param[in] fragment_size - (size_t) Maximum combined fragment size.
+ * @param[in] pre - (size_t) Number of prefix bytes already supplied by the previous buffer; must be less than fragment_size.
+ * @param[in] fn - (std::function<void(const byte_t*, size_t, size_t, size_t)>) Callback receiving the data pointer, total input size, fragment offset, and fragment
+ * length.
+ * @return Error code (see error.hpp); invalid_parameter is returned when a non-empty input has a null pointer, fragment_size is zero, or fn is null.
+ */
 HOTPLACE_BASE_API return_t split(const byte_t* stream, size_t size, size_t fragment_size, size_t pre, std::function<void(const byte_t*, size_t, size_t, size_t)> fn);
 
 }  // namespace io

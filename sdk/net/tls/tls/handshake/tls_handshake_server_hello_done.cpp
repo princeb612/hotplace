@@ -47,13 +47,51 @@ return_t tls_handshake_server_hello_done::do_preprocess(tls_direction_t dir, tls
         }
 
         auto session = get_session();
+        auto& protection = session->get_tls_protection();
 
-        if (session->get_tls_protection().is_kindof_tls1_2()) {
-            auto session_status = session->get_session_status();
-            if (0 == (session_status_server_key_exchange & session_status)) {
+        // ServerHelloDone was removed from the TLS 1.3 handshake.
+        // Reject it on receipt; do not let a TLS 1.3 peer advance the handshake.
+        if ((session_type_t::tls == session->get_type()) && protection.is_kindof_tls1_3()) {
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
                 session->reset_session_status();
                 ret = errorcode_t::handshake_failure;
+            }
+            __leave2_trace(ret);
+        }
+
+        if (protection.is_kindof_tls1_2()) {
+            auto session_status = session->get_session_status();
+            bool requires_server_key_exchange = false;
+            auto tlsadvisor = tls_advisor::get_instance();
+            auto cipher_suite = tlsadvisor->hintof_cipher_suite(protection.get_cipher_suite());
+            if (nullptr != cipher_suite) {
+                switch (cipher_suite->keyexchange) {
+                    case keyexchange_t::dhe:
+                    case keyexchange_t::ecdhe:
+                    case keyexchange_t::srp:
+                        requires_server_key_exchange = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+
+            // ServerHelloDone cannot precede ServerHello. ServerKeyExchange is
+            // additionally required only by key-exchange methods that need the
+            // server's ephemeral parameters; static RSA/DH/ECDH suites omit it.
+            bool missing_prerequisite =
+                (0 == (session_status_server_hello & session_status)) || (requires_server_key_exchange && (0 == (session_status_server_key_exchange & session_status)));
+            if (missing_prerequisite) {
+                if (tls_io_operation_t::write == opdir) {
+                    ret = errorcode_t::invalid_parameter;
+                } else {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                    session->reset_session_status();
+                    ret = errorcode_t::handshake_failure;
+                }
                 __leave2_trace(ret);
             }
         }

@@ -156,7 +156,7 @@ static inline bool ends_with(const std::wstring& source, const std::wstring& suf
 
 /**
  * @brief tolower
- * @param const char* input [in]
+ * @param[in] input - (const char*)
  */
 static inline std::string lowername(const char* input) {
     std::string ret_value;
@@ -188,7 +188,7 @@ static inline std::string uppername(const char* input) {
 
 /**
  * @brief tolower
- * @param std::string source [in]
+ * @param[in] input - (const std::string&)
  */
 static inline std::string lowername(const std::string& input) {
     std::string ret_value;
@@ -326,8 +326,9 @@ static inline std::wstring concat_filepath(const std::wstring& path, const std::
 
 /**
  * @brief xor
- * @param byte_t* target [inout] sizeof target >= len
- * @paramconst byte_t* mask [in] sizeof mask >= len
+ * @param[in,out] target - (byte_t*) sizeof target >= len
+ * @param[in] mask - (const byte_t*) Mask bytes; sizeof mask >= len.
+ * @param[in] len - (size_t) Number of bytes to XOR.
  */
 static inline return_t memxor(byte_t* target, const byte_t* mask, size_t len) {
     return_t ret = errorcode_t::success;

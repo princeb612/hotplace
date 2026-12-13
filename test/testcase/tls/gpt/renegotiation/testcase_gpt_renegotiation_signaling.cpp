@@ -14,6 +14,7 @@
 #include "testcase_gpt_renegotiation_negotiation_helpers.hpp"
 
 void test_tls12_initial_secure_renegotiation_scsv() {
+    // Scenario under test: initial TLS 1.2 ClientHello uses SCSV to signal secure renegotiation and validates the server response.
     // Scenario: an initial TLS 1.2 handshake negotiates secure renegotiation
     // with a peer that may or may not signal RFC 5746 support.
     // Action: inspect the ClientHello SCSV, the ServerHello renegotiation_info
@@ -185,6 +186,7 @@ void test_tls12_initial_secure_renegotiation_scsv() {
 }
 
 void test_tls12_hello_request_secure_renegotiation() {
+    // Scenario under test: a TLS 1.2 client receives HelloRequest with and without permission to renegotiate.
     // Scenario: a server requests renegotiation from a client with an
     // established TLS 1.2 connection, both with and without secure-renegotiation
     // permission and the RFC 5746 binding.
@@ -197,6 +199,35 @@ void test_tls12_hello_request_secure_renegotiation() {
     _test_case.begin("TLS 1.2 HelloRequest starts secure renegotiation");
 
     const binary_t hello_request_wire{0x00, 0x00, 0x00, 0x00};
+
+    {
+        // A ClientHello milestone without both Finished milestones means the
+        // current handshake has not completed. HelloRequest must be ignored.
+        tls_session client;
+        client.get_tls_protection().set_tls_version(tls1_2);
+        client.get_keyvalue().set(session_tls_version, tls1_2);
+        client.update_session_status(session_status_client_hello);
+        client.update_session_status(session_status_server_hello);
+
+        const uint32 status_before = client.get_session_status();
+        const tls_flow_t flow_before = client.get_tls_protection().get_flow();
+
+        tls_handshake_builder builder;
+        auto request = builder.set(tls_handshake_type_t::hello_request).set(&client).build();
+        _test_case.assert(nullptr != request, __FUNCTION__, "construct the in-progress handshake HelloRequest parser");
+        if (nullptr != request) {
+            size_t pos = 0;
+            return_t ret = request->read(from_server, hello_request_wire.data(), hello_request_wire.size(), pos);
+            _test_case.test(ret, __FUNCTION__, "ignore HelloRequest while a TLS 1.2 handshake is in progress");
+            _test_case.assert(hello_request_wire.size() == pos, __FUNCTION__, "consume the ignored HelloRequest");
+            _test_case.assert(status_before == client.get_session_status(), __FUNCTION__, "preserve handshake milestones when ignoring HelloRequest");
+            _test_case.assert(flow_before == client.get_tls_protection().get_flow(), __FUNCTION__, "preserve the current flow when ignoring HelloRequest");
+            size_t alert_count = 0;
+            client.get_alert(from_server, [&](tls_alertlevel_t, tls_alertdesc_t) -> void { ++alert_count; });
+            _test_case.assert(0 == alert_count, __FUNCTION__, "do not queue an alert for an ignored HelloRequest");
+            request->release();
+        }
+    }
 
     {
         tls_session server;
@@ -289,6 +320,7 @@ void test_tls12_hello_request_secure_renegotiation() {
 }
 
 void test_tls12_server_initiated_renegotiation() {
+    // Scenario under test: a TLS 1.2 server initiates renegotiation after both peers established secure-renegotiation support.
     // Scenario: client and server have completed a secure TLS 1.2 handshake and
     // both permit renegotiation; the server initiates the next handshake.
     // Action: send HelloRequest, receive it at the client, and exchange the

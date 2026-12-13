@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -283,6 +283,31 @@ trial backend selected
 ```
 
 Use the applet to understand the caller lifecycle and this composer model to inspect transport-specific serialization. This is not evidence that every TLS/DTLS/QUIC option has identical feature support.
+
+### PSK provisioning and binder processing are below the composer
+
+The composer participates in the handshake serialization path, but it is not the owner of PSK derivation or credential storage. An application first derives/provisions the credential; the session and protection layers decide which credential is eligible and verify the binder. The composer constructs the ClientHello and publishes its encoded handshake through the selected transport path.
+
+~~~text
+application / credential setup
+  -> tls_psk_importer::derive()       [RFC 9258, when used]
+  -> tls_session PSK store
+  -> tls_composer ClientHello construction
+  -> pre_shared_key extension
+       -> identity list + per-identity binder
+       -> HRR retry uses retained offer snapshot
+       -> binder recalculated for retry transcript
+  -> server lookup / binder verification
+  -> negotiated session and key schedule
+  -> composer callback
+       TLS  -> TLS record / TCP
+       DTLS -> DTLS record / UDP
+       QUIC -> CRYPTO frame / QUIC packet (separate runtime path)
+~~~
+
+Three PSK classes must remain distinct: ticket-backed resumption uses res binder, ordinary externally configured PSKs use ext binder, and RFC 9258 imported PSKs use imp binder. The imported identity includes application-supplied context and target-protocol/KDF metadata. Imported-PSK runtime selection is currently limited to TLS 1.3 and DTLS 1.3; QUIC's use of TLS 1.3 handshake semantics does not imply that this imported-PSK path is enabled for QUIC.
+
+After HelloRetryRequest, ClientHello2 must use the retained ClientHello1 offer provenance rather than treating a mutable credential store as the original offer. The server's selected_identity is the position in the ClientHello identity vector, not an index into a server-side cache. These are session/extension invariants that the composer must preserve by constructing the retry from the correct state.
 
 ## 4. Relationships
 - `secure_prosumer.hpp/.cpp` — secure I/O composition and status coordination.

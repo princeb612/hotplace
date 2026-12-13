@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_builder.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Factory for constructing the concrete HTTP/2 frame class selected by
+ *         a frame type and optionally associating its connection HPACK table.
  *
  * Revision History
  * Date         Name                Description
@@ -16,13 +17,30 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Builder for concrete HTTP/2 frame objects.
+ * @details Select the frame type and optional HPACK dynamic table, then call build()
+ *          to create the matching derived frame object.
+ * @example
+ *          http2_frame_builder builder;
+ *          http2_frame* frame = builder.set(h2_frame_t::settings).build();
+ *          if (nullptr != frame) {
+ *              binary_t wire;
+ *              frame->write(wire);
+ *              frame->release();
+ *          }
+ */
 class HOTPLACE_NET_API http2_frame_builder {
    public:
     http2_frame_builder();
 
+    /** @brief Select the protocol-defined HTTP/2 frame type. */
     http2_frame_builder& set(h2_frame_t type);
+    /** @brief Select a frame type from its wire value. */
     http2_frame_builder& set(uint8 type);
+    /** @brief Associate the HPACK dynamic table for header-bearing frames. */
     http2_frame_builder& set(hpack_dynamic_table* table);
+    /** @brief Construct and return the selected reference-counted frame object. */
     http2_frame* build();
 
    protected:

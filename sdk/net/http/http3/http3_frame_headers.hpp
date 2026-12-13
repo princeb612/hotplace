@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_headers.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 HEADERS frame carrying a QPACK-encoded header field section
+ *         associated with the enclosing QUIC request stream.
  *
  * Revision History
  * Date         Name                Description
@@ -18,12 +19,22 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 7.2.2.  HEADERS
+ * @brief HTTP/3 HEADERS frame.
+ * @details The frame encodes the supplied name/value fields using the QPACK state
+ *          associated with the TLS/QUIC session. Keep the session alive while the
+ *          frame is serialized or parsed.
+ * @example
+ *          http3_frame_headers headers(session);
+ *          headers.add(":status", "200").add("content-type", "text/plain");
+ *          binary_t wire;
+ *          headers.write(wire);
+
  */
 class HOTPLACE_NET_API http3_frame_headers : public http3_frame {
    public:
     http3_frame_headers(tls_session* session);
 
+    /** @brief Append a header field to the QPACK field section. */
     http3_frame_headers& add(const std::string& name, const std::string& value);
 
    protected:

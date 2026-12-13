@@ -16,6 +16,7 @@ void testcase_gpt_record_sequence();
 void testcase_gpt_handshake_protection();
 void testcase_gpt_record();
 void testcase_gpt_finished();
+void testcase_gpt_session();
 void testcase_gpt_post_handshake_auth();
 void testcase_gpt_key_update();
 void testcase_gpt_session_ticket();
@@ -35,6 +36,7 @@ void testcase_gpt_loopback_tcp();
 void testcase_gpt_openssl_external_psk();
 void testcase_gpt_openssl_type33();
 void testcase_gpt_loopback_tcp_tls12();
+void testcase_gpt_signature_algorithms_tls12();
 
 void testcase_gpt(test_case& tc) {
     auto measure = [&tc](const char* testcase, const char* scope_name, void (*action)()) {
@@ -48,6 +50,8 @@ void testcase_gpt(test_case& tc) {
     // Basic handshake negotiation and certificate policy.
     measure("gpt.negotiation", "dispatch", testcase_gpt_negotiation);
     measure("gpt.certificate", "dispatch", testcase_gpt_certificate);
+    // Keep TLS 1.2 signature policy as its own measured group, not a nested certificate-dispatch call.
+    measure("gpt.signature_algorithms_tls12", "dispatch", testcase_gpt_signature_algorithms_tls12);
 
     // TLS 1.2 EMS wire validation and ClientKeyExchange key-schedule failure.
     measure("gpt.ems", "dispatch", testcase_gpt_extended_master_secret);
@@ -59,6 +63,8 @@ void testcase_gpt(test_case& tc) {
     measure("gpt.handshake_protection", "dispatch", testcase_gpt_handshake_protection);
     measure("gpt.record", "dispatch", testcase_gpt_record);
     measure("gpt.finished", "dispatch", testcase_gpt_finished);
+    // Retain session secrets according to protocol version and server-construction policy.
+    measure("gpt.session", "dispatch", testcase_gpt_session);
     // TLS 1.3 post-handshake authentication request/response and composer lifecycle.
     measure("gpt.post_handshake_auth", "dispatch", testcase_gpt_post_handshake_auth);
 

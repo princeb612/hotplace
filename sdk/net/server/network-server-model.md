@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -123,6 +123,8 @@ consumer worker
 ```
 
 The priority queue schedules sessions, not individual TCP packets as independent requests. A single consumer pass may yield multiple complete messages; incomplete trailing data remains buffered. Protocol selection and message framing are owned by `network_protocol_group`, `network_protocol`, and `network_stream`, not by the event backend.
+
+`network_server::add_protocol()` retains the registered interpreter through the protocol group. The current `remove_protocol()` path has a caveat: `network_protocol_group::remove()` releases the stored reference but leaves the protocol-id map entry in place. It is therefore not a safe unregister operation in this source state. `clear_protocols()` releases the registered references and clears the map; do not describe `remove_protocol()` as equivalent to erasing an entry.
 
 ### Shutdown and ownership
 

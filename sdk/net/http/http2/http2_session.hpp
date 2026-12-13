@@ -2,7 +2,8 @@
 /**
  * @file   http2_session.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Per-connection HTTP/2 state for frame processing, request assembly,
+ *         stream metadata, and HPACK dynamic-table management.
  *
  * Revision History
  * Date         Name                Description
@@ -18,21 +19,34 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief HTTP/2 connection session state.
+ * @details Keep one session per HTTP/2 connection. consume() processes received frames,
+ *          maintains request fragments by stream identifier, and exposes a completed
+ *          http_request only when its header/body state is ready.
+ * @example
+ *          http2_session session;
+ *          http_request* request = nullptr;
+ *          binary_t response_frames;
+ *          session.consume(data, size, &request, response_frames);
+ */
 class HOTPLACE_NET_API http2_session {
    public:
     http2_session();
 
     /**
-     * @brief   consume
-     * @param   uint32 type [in]
-     * @param   uint32 data_count [in]
-     * @param   void* data_array[] [in]
-     * @param   http_server* server [in]
-     * @param   http_request** request [outopt] can be nullptr if END_HEADERS, END_STREAM is not set
+     * @brief   Process a multiplexer event and dispatch any completed HTTP/2 request.
+     * @param[in] type - (uint32)
+     * @param[in] data_count - (uint32)
+     * @param[in] data_array - (void*[]) Array of callback data values.
+     * @param[in] server - (http_server*)
+     * @param[out] request - (http_request** optional) can be nullptr if END_HEADERS, END_STREAM is not set
      */
     http2_session& consume(uint32 type, uint32 data_count, void* data_array[], http_server* server, http_request** request);
+    /** @brief Parse a byte sequence of HTTP/2 frames and collect generated response frames. */
     return_t consume(const byte_t* buf, size_t bufsize, http_request** request, binary_t& bin_resp);
 
+    /** @brief Access this connection's HPACK dynamic table. */
     hpack_dynamic_table& get_hpack_dyntable();
 
     /**

@@ -1,8 +1,8 @@
 # Hotplace Trial / OpenSSL Comparison Architecture
 
-> **Review baseline:** Revision 1146
+> **Review baseline:** Revision 1149
 >
-> **Source base : Revision 1146**
+> **Source base : Revision 1149**
 
 ## Review thesis
 
@@ -50,6 +50,22 @@ common Net socket/server contracts
                  |
        sessions / protocols
 ```
+
+### Revision 1149 credential-path boundary
+
+Revision 1149 adds RFC 9258 imported-PSK processing to the in-tree TLS/DTLS
+session, extension, and protection path. That path keeps imported PSKs separate
+from resumption tickets and ordinary external PSKs, and uses the `imp binder`
+label with ImportedIdentity target-protocol/KDF metadata. The implementation
+scope recorded by the source-tree study is TLS 1.3 and DTLS 1.3.
+
+This addition belongs to the in-tree Trial protocol engine, not to the common
+Net adapter contract. The OpenSSL socket adapter remains a separate
+`SSL_CTX`/`SSL` protocol engine. This review did not verify equivalent imported-
+PSK support through that adapter and does not infer feature parity from the
+shared socket interface. It also does not add a new imported-PSK external-peer
+interoperability result to the four-cell matrix; such a result requires its own
+peer, protocol, credential, and capture/test evidence.
 
 ## Bidirectional interoperability matrix
 
@@ -106,13 +122,13 @@ hotplace debug log
 
 This creates two complementary forms of evidence. Debug information explains **why** the implementation produced a value; packet capture shows **what actually crossed the wire**.
 
-## Current source-backed evidence at Revision 1146
+## Current source-backed evidence at Revision 1149
 
 | Evidence path | What it demonstrates | Boundary |
 |---|---|---|
-| `test/applet/tlsserver` (default) + external `openssl s_client` | Exercises the OpenSSL-backed Hotplace server adapter against an external OpenSSL client. | The user previously confirmed TLS 1.3 and TLS 1.2 runs against `openssl s_client` with both server adapters. Preserve the exact protocol/tool/certificate parameters with each run record. |
-| `test/applet/tlsserver -T` + external `openssl s_client` | Exercises the Trial server adapter against an external OpenSSL client; the applet README preserves a TLS 1.3 ML-KEM group-list scenario. | The retained scenario is specific to its command, selected group list, certificate, and tool build; the user also confirmed the TLS 1.3/1.2 server interoperability checks with both backend selections. |
-| `test/applet/netclient` (default) + external `openssl s_server` | Exercises the OpenSSL-backed Hotplace client adapter against an external OpenSSL server. | The source selects `openssl_tls_client_socket` when `-T` is absent. A matching user-confirmed run record was not found in the reviewed handoff/docs. |
+| `test/applet/tlsserver` (default) + external `openssl s_client` | Exercises the OpenSSL-backed Hotplace server adapter against an external OpenSSL client. | Previously reported runs cover TLS 1.3 and TLS 1.2 against `openssl s_client` with both server adapters. Preserve the exact protocol/tool/certificate parameters with each run record. |
+| `test/applet/tlsserver -T` + external `openssl s_client` | Exercises the Trial server adapter against an external OpenSSL client; the applet README preserves a TLS 1.3 ML-KEM group-list scenario. | The retained scenario is specific to its command, selected group list, certificate, and tool build; previously reported TLS 1.3/1.2 server interoperability checks cover both backend selections. |
+| `test/applet/netclient` (default) + external `openssl s_server` | Exercises the OpenSSL-backed Hotplace client adapter against an external OpenSSL server. | The source selects `openssl_tls_client_socket` when `-T` is absent. The reviewed documentation does not include a matching run artifact. |
 | `test/applet/netclient -T` + external `openssl s_server` | Exercises the Trial client adapter against an external OpenSSL server. | The raw external-PSK testcase preserves this direction for the Trial path; its scope is TLS 1.3 external PSK. |
 | Trial HTTP server + `curl` | Captured HTTP/1.1/HTTP/2-over-TLS exchanges connect trial TLS debug output, SSL key-log material, and wire traffic. | Evidence is limited to the specific capture and negotiated parameters. |
 | `test/applet/tlsserver` without `-T` | The same applet can select the OpenSSL-backed TLS/DTLS socket adapter instead of the trial protocol implementation. | This is an alternative in-process backend, not an external peer interoperability test. |
@@ -139,7 +155,7 @@ OpenSSL cannot by itself prove that hotplace is correct. Two implementations can
 
 ## Current state
 
-Revision 1146 retains both selectable socket-adapter paths, plus recorded external-client captures and TLS/DTLS capture-replay tests. The Trial adapter owns the in-tree TLS/DTLS/QUIC protocol path; the OpenSSL adapter delegates TLS/DTLS to OpenSSL. Both sit beneath the shared Net socket/server abstractions, and neither adapter replaces `network_server` orchestration. The documented matrix has four cells (two directions × two Hotplace adapters). Existing retained artifacts explicitly show the Trial server/`s_client` scenario and the Trial client/`s_server` raw-external-PSK scenario. The source provides the OpenSSL-adapter alternatives, but this documentation pass did not execute them; attach their own transcripts/captures before labeling those cells as freshly verified.
+Revision 1149 retains both selectable socket-adapter paths, plus the previously recorded external-client captures and TLS/DTLS capture-replay tests. The Trial adapter selects the in-tree TLS/DTLS/QUIC protocol implementation; the OpenSSL adapter delegates TLS/DTLS to OpenSSL and does not provide the Trial QUIC/QUIC2 scheme mapping. Both are sibling backends beneath the shared Net socket/server abstractions, and neither replaces `network_server` orchestration. The documented matrix has four cells (two directions × two Hotplace adapters). Existing retained artifacts explicitly show the Trial server/`s_client` scenario and the Trial client/`s_server` raw-external-PSK scenario. Revision 1149's imported-PSK implementation is part of the in-tree Trial TLS/DTLS path; this review did not establish equivalent support in the OpenSSL adapter or a new external-peer interoperability result. The source provides the OpenSSL-adapter alternatives, but this documentation pass did not execute them; attach their own transcripts/captures before labeling those cells as freshly verified.
 
 ### Related source / documents
 
@@ -154,4 +170,4 @@ Revision 1146 retains both selectable socket-adapter paths, plus recorded extern
 
 **Reviewer**
 
-Prepared with the assistance of ChatGPT (GPT-6) as an external reviewer. Reviewed against the hotplace source/documentation state at **Revision 1146**. This document audit did not execute a live interoperability test or rerun the retained captures.
+Prepared with the assistance of ChatGPT (GPT-6) as an external reviewer. Reviewed against the hotplace source/documentation state at **Revision 1149**. This document audit did not execute a live interoperability test or rerun the retained captures.

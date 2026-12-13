@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -78,6 +78,43 @@ The native socket and any TLS/DTLS backend context have lifetimes that must be r
 ### 3.3 Backend distinction
 
 `naive/` implements direct TCP/UDP operations, `openssl/` integrates secure socket operations with OpenSSL, and `trial/` is an experimental composition area. Capability claims belong to the concrete backend and build configuration, not the shared interface alone.
+
+### 3.4 Adapter selection is a seam inside Net, not the whole Net implementation
+
+The adapter is the backend-selection boundary for secure server sockets. It does not replace the common socket contracts, the builder, or the network-server lifecycle. The same Net path can select OpenSSL or Trial; Trial is one adapter implementation, not the definition of the entire Net layer.
+
+~~~text
+application / server configuration
+        |
+        v
+server_socket_builder
+        |
+        | backend marker + requested scheme
+        v
+server_socket_adapter contract
+        |
+        +-----------------------------+
+        |                             |
+        v                             v
+openssl_server_socket_adapter   trial_server_socket_adapter
+        |                             |
+        v                             v
+OpenSSL TLS / DTLS socket        Trial TLS / DTLS / QUIC socket
+        |                             |
+        +--------------+--------------+
+                       |
+                       v
+             concrete server_socket
+                       |
+                       v
+                network_server
+          listener / accept / events
+                       |
+                       v
+       network_session / network_stream / protocol
+~~~
+
+The adapter validates and maps the requested scheme and exposes the selected concrete socket. network_server remains responsible for listener and event orchestration, while the selected backend owns its transport/security implementation. A shared adapter contract does not imply equal protocol coverage: OpenSSL currently selects TLS/DTLS, while Trial also exposes QUIC/QUIC2 paths.
 
 ## 4. Relationships
 - `basic_socket.hpp/.cpp`

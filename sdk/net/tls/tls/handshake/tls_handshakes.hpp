@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshakes.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Ordered collection and wire codec for the handshake messages associated
+ *         with one TLS/DTLS session and direction.
  *
  */
 
@@ -23,20 +24,29 @@ namespace net {
  * messages. It also serializes the collection in order and exposes lookup,
  * iteration, ownership, and DTLS message-sequence helpers. A failed insertion or
  * initializer is retained until clear() releases the collection and resets its status.
+ * @example
+ *          tls_handshakes messages;
+ *          messages.add(tls_handshake_type_t::client_hello, session);
+ *          messages.write(session, from_client, handshake_bytes);
  */
 class HOTPLACE_NET_API tls_handshakes {
    public:
     tls_handshakes();
     virtual ~tls_handshakes();
 
+    /** @brief Parse consecutive handshake messages from the input stream. */
     return_t read(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, size_t& pos);
+    /** @brief Parse handshake messages from a complete binary buffer. */
     return_t read(tls_session* session, tls_direction_t dir, const binary_t& bin);
+    /** @brief Serialize the stored handshake messages in insertion order. */
     return_t write(tls_session* session, tls_direction_t dir, binary_t& bin);
 
+    /** @brief Add an existing message; upref controls whether an additional reference is acquired. */
     return_t add(tls_handshake* handshake, bool upref = false);
     tls_handshakes& add(tls_handshake_type_t type, tls_session* session, std::function<return_t(tls_handshake*)> func = nullptr, bool upref = false);
     tls_handshakes& operator<<(tls_handshake* handshake);
     return_t for_each(std::function<return_t(tls_handshake*)> func);
+    /** @brief Find a message by type; optionally acquire an additional reference. */
     tls_handshake* get(tls_handshake_type_t type, bool upref = false);
     tls_handshake* getat(size_t index, bool upref = false);
     tls_handshake* operator[](size_t index);

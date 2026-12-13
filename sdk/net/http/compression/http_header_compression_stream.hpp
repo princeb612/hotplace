@@ -2,7 +2,8 @@
 /**
  * @file   http_header_compression_stream.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Stateful convenience wrapper that binds an HPACK or QPACK dynamic table
+ *         to the corresponding encoder and accumulates encoded instructions or fields.
  *
  * Revision History
  * Date         Name                Description
@@ -20,7 +21,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   HPACK/QPACK encoding/decoding
+ * @brief   Stateful HPACK/QPACK header compression stream.
+ * @details The template pairs a dynamic-table type with its encoder. Keep the dynamic
+ *          table alive for the lifetime of the stream and share it with the corresponding
+ *          connection-side decoder/encoder state as required by the protocol.
  * @sample
  *          // HPACK encoding
  *          {
@@ -44,14 +48,14 @@ namespace net {
  *                  .begin()
  *                  .encode_header(name1, value1)
  *                  .encode_header(name2, value2);
- *              _logger->dump(hp.get_binary());
+ *              _logger->dump(qp.get_binary());
  *          }
  *          // HPACK decoding
  *          {
  *              hpack_stream hp;
  *              hpack_dynamic_table session_decoder;
  *              size_t pos = 0;
- *              hp.set_dyntable(session_decoder);
+ *              hp.set_dyntable(&session_decoder);
  *              while (pos < streamsize) {
  *                  hp.decode_header(stream, streamsize, pos, name, value);
  *                  // do something
@@ -65,7 +69,7 @@ namespace net {
  *              qpack_stream qp;
  *              qpack_dynamic_table session_decoder;
  *              size_t pos = 0;
- *              qp.set_dyntable(session_decoder);
+ *              qp.set_dyntable(&session_decoder);
  *              while (pos < streamsize) {
  *                  qp.decode_header(stream, streamsize, pos, name, value);
  *                  // do something
@@ -82,8 +86,8 @@ class http_header_compression_stream {
     ~http_header_compression_stream() {}
 
     /**
-     * @brief   set
-     * @param   DYNAMIC_T* dyntable [in]
+     * @brief   Attach the connection's dynamic table to this compression stream.
+     * @param[in] dyntable - (DYNAMIC_T*)
      * @remarks reduce repetition of the following values : dyntable, binary, flags
      */
     http_header_compression_stream<DYNAMIC_T, ENCODER_T>& set_dyntable(DYNAMIC_T* dyntable) {
@@ -104,10 +108,10 @@ class http_header_compression_stream {
         return *this;
     }
     /**
-     * @brief   encode
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
-     * @param   uint32 flags [inopt] if zero, follows set_encode_flags
+     * @brief   Encode one name/value field using the configured encoder flags.
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
+     * @param[in] flags - (uint32 optional) if zero, follows set_encode_flags
      * @sample
      *          hpack_stream hp;
      *          hpack_dynamic_table dyntable;
@@ -135,12 +139,12 @@ class http_header_compression_stream {
     }
 
     /**
-     * @brief   decode
-     * @param   const byte_t* source [in]
-     * @param   size_t size [in]
-     * @param   size_t& pos [inout]
-     * @param   std::string& name [out]
-     * @param   std::string& value [out]
+     * @brief   Decode the next name/value field and advance the source cursor.
+     * @param[in] source - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in,out] pos - (size_t&)
+     * @param[out] name - (std::string&)
+     * @param[out] value - (std::string&)
      * @sample
      *          pos = 0;
      *          hp.set_dyntable(dyntable);
@@ -220,7 +224,7 @@ class http_header_compression_stream {
     }
 
     /**
-     * @brief   encoded data
+     * @brief   Return the accumulated encoded bytes or control instructions.
      */
     binary_t& get_binary() { return _bin; }
 

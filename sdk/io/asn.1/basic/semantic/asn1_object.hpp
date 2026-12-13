@@ -180,15 +180,15 @@ class HOTPLACE_IO_API asn1_object {
 
     /**
      * @brief   accept (asn1_ast_visitor, asn1_notation_visitor)
-     * @param   stream_t* s [out]
-     * @param   const asn1_value* value [inopt]
+     * @param[out] s - (stream_t*)
+     * @param[in] value - (const asn1_value* optional)
      */
     virtual void represent(stream_t* s, const asn1_value* value = nullptr) const;
     /**
      * @brief   accept (asn1_der_visitor)
-     * @param   binary_t* b [out]
-     * @param   const asn1_value* value [inopt]
-     * @param   uint16 flags [inopt] see asn1_visitor_set_of
+     * @param[out] b - (binary_t*)
+     * @param[in] value - (const asn1_value* optional)
+     * @param[in] flags - (uint16 optional) see asn1_visitor_set_of
      */
     virtual bool represent(binary_t* b, const asn1_value* value = nullptr, uint16 flags = 0) const;
     /**

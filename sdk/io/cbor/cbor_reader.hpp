@@ -41,59 +41,59 @@ class HOTPLACE_IO_API cbor_reader {
    public:
     cbor_reader();
 
-    /*
+    /**
      * @brief   parse
-     * @param   cbor_reader_context_t** handle [out]
+     * @param[out] handle - (cbor_reader_context_t**)
      * @return  error code (see error.hpp)
      */
     return_t open(cbor_reader_context_t** handle);
-    /*
+    /**
      * @brief   parse
-     * @param   cbor_reader_context_t* handle [in]
+     * @param[in] handle - (cbor_reader_context_t*)
      * @return  error code (see error.hpp)
      */
     return_t close(cbor_reader_context_t* handle);
-    /*
+    /**
      * @brief   parse
-     * @param   cbor_reader_context_t* handle [in]
-     * @param   const char* expr [in] base16 encoded
+     * @param[in] handle - (cbor_reader_context_t*)
+     * @param[in] expr - (const char*) base16 encoded
      * @return  error code (see error.hpp)
      */
     return_t parse(cbor_reader_context_t* handle, const char* expr);
-    /*
+    /**
      * @brief   parse
-     * @param   cbor_reader_context_t* handle [in]
-     * @param   const byte_t* data [in]
-     * @param   size_t size [in]
+     * @param[in] handle - (cbor_reader_context_t*)
+     * @param[in] data - (const byte_t*)
+     * @param[in] size - (size_t)
      * @return  error code (see error.hpp)
      */
     return_t parse(cbor_reader_context_t* handle, const byte_t* data, size_t size);
-    /*
+    /**
      * @brief   parse
-     * @param   cbor_reader_context_t* handle [in]
-     * @param   const char* expr [in]
+     * @param[in] handle - (cbor_reader_context_t*)
+     * @param[in] bin - (const binary_t&) Encoded CBOR input.
      * @return  error code (see error.hpp)
      */
     return_t parse(cbor_reader_context_t* handle, const binary_t& bin);
 
-    /*
+    /**
      * @brief   publish
-     * @param   cbor_reader_context_t* handle [in]
-     * @param   stream_t* stream [out] diagnostic
+     * @param[in] handle - (cbor_reader_context_t*)
+     * @param[out] stream - (stream_t*) diagnostic
      * @return  error code (see error.hpp)
      */
     return_t publish(cbor_reader_context_t* handle, stream_t* stream);
-    /*
+    /**
      * @brief   publish
-     * @param   cbor_reader_context_t* handle [in]
-     * @param   binary_t* bin [out] cbor
+     * @param[in] handle - (cbor_reader_context_t*)
+     * @param[out] bin - (binary_t*) cbor
      * @return  error code (see error.hpp)
      */
     return_t publish(cbor_reader_context_t* handle, binary_t* bin);
-    /*
+    /**
      * @brief   publish
-     * @param   cbor_reader_context_t* handle [in]
-     * @param   cbor_object** root [out]
+     * @param[in] handle - (cbor_reader_context_t*)
+     * @param[out] root - (cbor_object**)
      * @return  error code (see error.hpp)
      */
     return_t publish(cbor_reader_context_t* handle, cbor_object** root);
@@ -123,8 +123,8 @@ class HOTPLACE_IO_API cbor_reader {
 
 /**
  * @brief   parse
- * @param   cbor_object** object [out]
- * @param   const binary_t& cbor [in]
+ * @param[out] object - (cbor_object**)
+ * @param[in] cbor - (const binary_t&)
  * @return  error code (see error.hpp)
  *          no_data if cbor is empty
  * @remarks

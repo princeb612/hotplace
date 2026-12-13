@@ -33,7 +33,7 @@ class HOTPLACE_BASE_API semaphore : public semaphore_t {
     /**
      * @brief wait
      *
-     * @param unsigned msec [in]
+     * @param[in] msec - (unsigned) Timeout in milliseconds.
      */
     virtual return_t wait(unsigned msec);
 

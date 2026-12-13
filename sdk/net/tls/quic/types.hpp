@@ -2,7 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC version, packet/header, frame, stream-ID, transport-parameter,
+ *         and error-code values shared by the QUIC packet and frame codecs.
  *
  * Revision History
  * Date         Name                Description
@@ -19,6 +20,7 @@
 namespace hotplace {
 namespace net {
 
+/** QUIC version identifiers implemented by the protocol codecs. */
 enum quic_version_t : uint32 {
     quic_1 = 0x00000001,  // RFC 9000
     quic_2 = 0x6b3343cf,  // RFC 9369
@@ -29,6 +31,7 @@ enum quic_version_t : uint32 {
  * 17.2.  Long Header Packets
  * 17.3.  Short Header Packets
  */
+/** Bit fields used to interpret QUIC long- and short-header first bytes. */
 enum quic_packet_field_t : uint8 {
     quic_packet_field_hf = 0x80,          // RFC 9000 Figure 13, Header Form
     quic_packet_field_fb = 0x40,          // RFC 9000 Figure 13, Fixed Bit
@@ -57,6 +60,7 @@ enum quic_packet_field_t : uint8 {
  *          17.3.1.  1-RTT Packet
  * RFC 9369 3.2.  Long Header Packet Types
  */
+/** Packet categories recognized by the QUIC packet builder and parser. */
 enum quic_packet_t : uint8 {
     quic_packet_type_initial = 1,
     quic_packet_type_0_rtt = 2,
@@ -66,9 +70,7 @@ enum quic_packet_t : uint8 {
     quic_packet_type_1_rtt = 6,
 };
 
-/*
- * RFC 9000 12.4.  Frames and Frame Types
- */
+/** QUIC frame type identifiers recognized by this implementation, including extensions. */
 enum quic_frame_t : uint64 {
     quic_frame_type_padding = 0,                  // RFC 9000 19.1  IH01
     quic_frame_type_ping = 1,                     // RFC 9000 19.2  IH01
@@ -120,6 +122,7 @@ enum quic_frame_t : uint64 {
  *        \ \_ initiated, 0 client  1 server
  *         \__ direction, 0 bidi    1 uni
  */
+/** Stream initiator and direction bits used to classify a QUIC stream identifier. */
 enum quic_stream_id_t : uint8 {
     quic_stream_client_initiated = 0x00,
     quic_stream_server_initiated = 0x01,
@@ -134,6 +137,7 @@ enum quic_stream_id_t : uint8 {
 /**
  * RFC 9000 18.  Transport Parameter Encoding
  */
+/** QUIC transport-parameter identifiers, including implementation/vendor extensions. */
 enum quic_param_t : uint64 {
     quic_param_original_destination_connection_id = 0x00,
     quic_param_max_idle_timeout = 0x01,
@@ -172,6 +176,7 @@ enum quic_param_t : uint64 {
 /**
  * RFC 9000 20.  Error Codes
  */
+/** QUIC transport and application error-code values. */
 enum quic_errorcode_t : uint64 {
     quic_no_error = 0x00,
     quic_internal_error = 0x01,
@@ -197,6 +202,7 @@ enum quic_errorcode_t : uint64 {
     quic_bdp_token_error = 0x4143414213370002,
 };
 
+/** Optional fields encoded in the low bits of a QUIC STREAM frame type. */
 enum quic_frame_stream_flag_t : uint8 {
     quic_frame_stream_off = 0x04,
     quic_frame_stream_len = 0x02,

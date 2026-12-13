@@ -29,7 +29,7 @@ class HOTPLACE_BASE_API decoder_stream {
    public:
     /**
      * @brief   ctor
-     * @param   encoding_t enc
+     * @param[in] enc - (encoding_t) Encoding used to decode the stream.
      *          encoding_base16     // BASE16
      *          encoding_base64     // BASE64    + /
      *          encoding_base64url  // BASE64URL - _ without padding

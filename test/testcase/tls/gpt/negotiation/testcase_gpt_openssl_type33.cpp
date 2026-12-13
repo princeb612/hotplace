@@ -153,6 +153,9 @@ static int openssl_type33_parse_server_hello(SSL*, unsigned int, unsigned int co
 }
 
 static void test_tls13_openssl_external_psk_interop(bool cert_with_extern_psk) {
+    // Scenario: an independent OpenSSL TLS 1.3 client negotiates ordinary external PSK or the RFC 9973 type-33 profile.
+    // Action: exchange handshake records through a BIO pair and feed the peer flight into Trial's secure prosumer.
+    // Expected: on a capable peer, verify the selected PSK, type-33 acknowledgement, and corresponding server-flight authentication.
     const char* function_name = __FUNCTION__;
     _test_case.begin(cert_with_extern_psk ? "TLS 1.3 RFC 9973 type-33 handshake with an independent OpenSSL client"
                                           : "TLS 1.3 ordinary external-PSK handshake with an independent OpenSSL client");
@@ -311,6 +314,9 @@ static void test_tls13_openssl_external_psk_interop(bool cert_with_extern_psk) {
 #else
 
 static void test_tls13_openssl_external_psk_interop(bool cert_with_extern_psk) {
+    // Scenario: the build's OpenSSL version lacks the TLS 1.3 external-PSK session callbacks.
+    // Action: enter the compile-time fallback for the independent-peer interoperability probe.
+    // Expected: report not_supported instead of treating unavailable peer support as a Trial failure.
     (void)cert_with_extern_psk;
     _test_case.begin("TLS 1.3 external-PSK interoperability with an independent OpenSSL client");
     _test_case.test(errorcode_t::not_supported, __FUNCTION__, "OpenSSL 1.1.1 or later is required for TLS 1.3 external-PSK session callbacks");
@@ -319,6 +325,9 @@ static void test_tls13_openssl_external_psk_interop(bool cert_with_extern_psk) {
 #endif
 
 static void test_tls13_rfc9973_openssl_client_interop() {
+    // Scenario: stock OpenSSL 4.0.3 rejects the RFC 9973 certificate-authenticated external-PSK server flight.
+    // Action: retain the wire-level probe but do not execute it against this unsupported peer version.
+    // Expected: report not_supported and keep the peer limitation distinct from a Trial implementation failure.
     // Retained diagnostic fixture: the stock OpenSSL 4.0.3 TLS 1.3 client
     // accepts the selected external PSK, then its state machine permits only
     // Finished after EncryptedExtensions. It rejects the RFC 9973 Certificate

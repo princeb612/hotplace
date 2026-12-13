@@ -2,7 +2,7 @@
 /**
  * @file   http3_frame_data.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 DATA frame carrying the content bytes of an HTTP request or response.
  *
  * Revision History
  * Date         Name                Description
@@ -17,13 +17,23 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 7.2.1.  DATA
+ * @brief HTTP/3 DATA frame.
+ * @details The payload is the application content for its enclosing QUIC stream.
+ *          HTTP/3 frame boundaries do not replace the stream's QUIC flow control.
+ * @example
+ *          http3_frame_data frame;
+ *          frame.set_contents("response body");
+ *          binary_t wire;
+ *          frame.write(wire);
+
  */
 class HOTPLACE_NET_API http3_frame_data : public http3_frame {
    public:
     http3_frame_data();
 
+    /** @brief Set the DATA payload from a string. */
     return_t set_contents(const std::string& contents);
+    /** @brief Return the decoded DATA payload. */
     std::string get_contents() const;
 
    protected:

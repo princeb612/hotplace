@@ -381,8 +381,10 @@ static void test_secure_prosumer_transport_disconnect() {
 }
 
 void testcase_gpt_secure_prosumer() {
-    test_secure_prosumer_fatal_alert();
-    test_tls12_serverhello_unoffered_extension_alert_flush();
+    // Begin with application queue semantics, then transport termination.
     test_secure_prosumer_queue_lifecycle();
     test_secure_prosumer_transport_disconnect();
+    // Finish with protocol-driven fatal-alert handling and malformed TLS 1.2 response policy.
+    test_secure_prosumer_fatal_alert();
+    test_tls12_serverhello_unoffered_extension_alert_flush();
 }

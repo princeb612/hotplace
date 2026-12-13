@@ -19,9 +19,9 @@ class test_tls13_client_hello_preprocess_probe : public tls_handshake_client_hel
     return_t preprocess(tls_direction_t dir, tls_io_operation_t opdir = tls_io_operation_t::read) { return do_preprocess(dir, opdir); }
 };
 
-static void test_tls13_fresh_client_hello_resets_rejected_early_data_counters(const char* test_name) {
-    // Scenario under test: a fresh ClientHello starts a new rejected-early-data accounting epoch.
-    // Action: seed discard byte and record counters, then process a fresh ClientHello.
+static void exercise_tls13_fresh_client_hello_resets_rejected_early_data_counters(const char* test_name) {
+    // Subscenario: a fresh ClientHello starts a new rejected-early-data accounting epoch.
+    // Exercise: seed discard byte and record counters, then process a fresh ClientHello.
     // Expected: reset counters and establish the new discard budget.
     tls_session fresh_session;
     fresh_session.set_type(session_type_t::tls);
@@ -40,9 +40,9 @@ static void test_tls13_fresh_client_hello_resets_rejected_early_data_counters(co
     _test_case.assert(0 == fresh_state.get(session_early_data_discarded_records), test_name, "clear the prior rejected-record count together with its byte count");
 }
 
-static void test_tls13_client_hello2_preserves_rejected_early_data_counters(const char* test_name) {
-    // Scenario under test: ClientHello2 preserves rejected-early-data accounting from ClientHello1.
-    // Action: process ClientHello2 after HelloRetryRequest with existing discard counters.
+static void exercise_tls13_client_hello2_preserves_rejected_early_data_counters(const char* test_name) {
+    // Subscenario: ClientHello2 preserves rejected-early-data accounting from ClientHello1.
+    // Exercise: process ClientHello2 after HelloRetryRequest with existing discard counters.
     // Expected: retain the accumulated byte and record counts across the retry.
     tls_session hrr_session;
     hrr_session.set_type(session_type_t::tls);
@@ -67,15 +67,14 @@ void test_tls13_client_hello_resets_rejected_early_data_counters() {
     // Expected: clear counters only for the fresh ClientHello processing epoch.
     _test_case.begin("TLS 1.3 fresh ClientHello resets rejected early-data counters but ClientHello2 preserves them");
 
-    test_tls13_fresh_client_hello_resets_rejected_early_data_counters(__FUNCTION__);
-    test_tls13_client_hello2_preserves_rejected_early_data_counters(__FUNCTION__);
+    exercise_tls13_fresh_client_hello_resets_rejected_early_data_counters(__FUNCTION__);
+    exercise_tls13_client_hello2_preserves_rejected_early_data_counters(__FUNCTION__);
 }
 
-static void test_tls13_hrr_drains_fragmented_early_data(const binary_t& hrr_random, const binary_t& in_flight_record) {
-    // Scenario under test: drain fragmented in-flight 0-RTT records after committing HelloRetryRequest.
-    // Action: split a pending early-data record at representative header and body boundaries before HRR.
+static void exercise_tls13_hrr_drains_fragmented_early_data(const binary_t& hrr_random, const binary_t& in_flight_record) {
+    // Subscenario: drain fragmented in-flight 0-RTT records after committing HelloRetryRequest.
+    // Exercise: split a pending early-data record at representative header and body boundaries before HRR.
     // Expected: account the rejected ciphertext exactly once as one record after the HRR decision.
-    _test_case.begin("TLS 1.3 HelloRetryRequest drains fragmented in-flight early data");
 
     return_t ret = errorcode_t::success;
 
@@ -120,10 +119,10 @@ static void test_tls13_hrr_drains_fragmented_early_data(const binary_t& hrr_rand
     }
 }
 template <typename TProsumer, typename TEarlyState>
-static void test_tls13_hrr_clienthello2_preserves_rejected_early_data_counters(tls_session& session, const TProsumer& prosumer, TEarlyState& early_state,
-                                                                               const binary_t& in_flight_record, const char* test_name) {
-    // Scenario under test: ClientHello2 does not reset the rejected 0-RTT discard ceiling.
-    // Action: process the retry ClientHello while rejected early-data records remain buffered.
+static void exercise_tls13_hrr_clienthello2_preserves_rejected_early_data_counters(tls_session& session, const TProsumer& prosumer, TEarlyState& early_state,
+                                                                                   const binary_t& in_flight_record, const char* test_name) {
+    // Subscenario: ClientHello2 does not reset the rejected 0-RTT discard ceiling.
+    // Exercise: process the retry ClientHello while rejected early-data records remain buffered.
     // Expected: preserve the first flight's discard counters and configured limits.
     return_t ret = errorcode_t::success;
     // ClientHello2 still carries pre_shared_key, but it must not reset the
@@ -160,9 +159,9 @@ static void test_tls13_hrr_clienthello2_preserves_rejected_early_data_counters(t
     _test_case.assert(0 == consumed, test_name, "never deliver HRR-rejected early-data plaintext to the application");
 }
 
-static void test_tls13_hrr_rejects_buffered_early_data_over_discard_limit(const binary_t& hrr_random, const binary_t& in_flight_record, const char* test_name) {
-    // Scenario under test: HelloRetryRequest rejects buffered early data beyond the discard limit.
-    // Action: buffer more rejected ciphertext than the configured discard budget before HRR.
+static void exercise_tls13_hrr_rejects_buffered_early_data_over_discard_limit(const binary_t& hrr_random, const binary_t& in_flight_record, const char* test_name) {
+    // Subscenario: HelloRetryRequest rejects buffered early data beyond the discard limit.
+    // Exercise: buffer more rejected ciphertext than the configured discard budget before HRR.
     // Expected: reject the over-limit flight without exceeding the configured bound.
     return_t ret = errorcode_t::success;
     tls_session over_limit_session;
@@ -239,11 +238,11 @@ void test_tls13_hrr_drains_buffered_early_data() {
     _test_case.assert(1 == early_state.get(session_early_data_discarded_records), __FUNCTION__,
                       "count the drained HRR early-data record against the independent record ceiling");
 
-    test_tls13_hrr_clienthello2_preserves_rejected_early_data_counters(session, prosumer, early_state, in_flight_record, __FUNCTION__);
+    exercise_tls13_hrr_clienthello2_preserves_rejected_early_data_counters(session, prosumer, early_state, in_flight_record, __FUNCTION__);
 
-    test_tls13_hrr_drains_fragmented_early_data(hrr_random, in_flight_record);
+    exercise_tls13_hrr_drains_fragmented_early_data(hrr_random, in_flight_record);
 
-    test_tls13_hrr_rejects_buffered_early_data_over_discard_limit(hrr_random, in_flight_record, __FUNCTION__);
+    exercise_tls13_hrr_rejects_buffered_early_data_over_discard_limit(hrr_random, in_flight_record, __FUNCTION__);
 }
 
 void test_tls13_hrr_rejected_early_data_discard_bounds() {

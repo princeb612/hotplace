@@ -29,7 +29,7 @@ namespace net {
  *          while (pos < size) {
  *              uint8 content_type = stream[pos];
  *              tls_record_builder builder;
- *              auto record = builder.set(session).set(content_type).build();
+ *              auto record = builder.set(session).set(static_cast<tls_content_type_t>(content_type)).build();
  *              if (record) {
  *                  ret = record->read(from_server, stream, size, pos);
  *                  record->release();
@@ -107,10 +107,10 @@ class HOTPLACE_NET_API tls_record_builder {
      * @brief Build a record and append it to a `tls_records` collection.
      * @details If `func` is supplied, it initializes the newly created record before it
      *          is appended. A failed initializer causes the temporary record to be released.
-     * @param   tls_records* records [in]
-     * @param   tls_content_type_t type [in]
-     * @param   tls_session* session [in]
-     * @param   std::function<return_t(tls_record*)> func [inopt]
+     * @param[in] records - (tls_records*)
+     * @param[in] type - (tls_content_type_t)
+     * @param[in] session - (tls_session*)
+     * @param[in] func - (std::function<return_t(tls_record*)> optional)
      * @example
      *          tls_record_builder builder;
      *          tls_records records;
@@ -143,7 +143,9 @@ class HOTPLACE_NET_API tls_record_builder {
     bool is_construct() const;
     /** Return the explicit protection override used during record selection. */
     bool is_protected() const;
+    /** Return the first construction or initializer error recorded by the builder. */
     return_t get_returncode() const;
+    /** Clear the stored builder error so the builder can be reused. */
     tls_record_builder& clear_returncode();
 
    private:

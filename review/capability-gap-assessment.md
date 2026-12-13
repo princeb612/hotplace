@@ -127,3 +127,41 @@ The distinction is important: hotplace already has substantial testing and
 verification activity. The opportunity is to make its evidence model more
 explicit, distinguish source tests from executed tests, and add independent
 robustness capabilities selectively.
+
+
+## Revision 1149 Addendum — Current Evidence Boundary
+
+This addendum updates the evidence assessment against the private
+`working` source at Revision 1149. The original assessment above remains a
+Revision 1132 snapshot.
+
+The TLS source and testcase tree now expose a broader set of focused
+protocol-state examples: TLS 1.2 renegotiation, TLS 1.3 KeyUpdate and
+post-handshake authentication, PQC/hybrid group negotiation, imported PSK
+processing for TLS 1.3 and DTLS 1.3, version/message-order guards, DTLS
+reordering, and PSK/cache/temporary-secret lifecycle handling. The GPT TLS
+testcase area is grouped by certificate, common, handshake, key schedule,
+negotiation, post-handshake, record, renegotiation, and transport concerns.
+These are source-level examples and test responsibilities; this addendum
+does not claim that a test suite was run during this review.
+
+The current test build structure still separates `testcase`, `applet`,
+and `tool`. The reviewed top-level test configuration does not expose a
+dedicated fuzz-target/corpus/workflow or a distinct benchmark/regression
+target. This remains a potential capability gap, not a statement that no
+local experiment exists.
+
+Interoperability evidence remains scenario-specific. The Trial/OpenSSL
+adapter comparison, external-PSK examples, applets, and packet captures
+provide useful independent-peer or wire-observation paths, but they do not
+form a comprehensive matrix across all protocol versions, directions,
+adapters, and peers.
+
+The COSE security-object path also retains a concrete source-level gap: the Partial IV encryption path uses bitwise OR where RFC 8152 §3.1 describes XOR, and the corresponding MAC combination block is commented out. An RFC C.4.2 Partial IV vector is present, but source presence is not evidence that the nonce construction is correct.
+
+The HTTP/3 boundary remains important when classifying evidence: HTTP/3 frame
+and QPACK components exist, and the HTTP/3 capture example follows QUIC
+packet/stream processing, but that replay does not decode HTTP/3 frames or
+QPACK and the common HTTP server does not dispatch HTTP/3 requests. A QUIC
+capture containing HTTP/3 traffic is not itself HTTP/3 application-level
+verification.

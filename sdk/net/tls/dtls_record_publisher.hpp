@@ -2,7 +2,8 @@
 /**
  * @file   dtls_record_publisher.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   DTLS record fragmentation and datagram publication coordinator, including
+ *         fragment sizing, segment sizing, PMTU estimates, and batch transport callbacks.
  *
  * Revision History
  * Date         Name                Description
@@ -22,6 +23,7 @@
 namespace hotplace {
 namespace net {
 
+/** Options controlling how handshake messages are grouped into DTLS records. */
 enum dtls_record_publisher_flag_t : uint32 {
     // tls_record_handshake contains multiple handshakes if possible
     // if not set tls_record_handshake .. single handshake
@@ -29,7 +31,11 @@ enum dtls_record_publisher_flag_t : uint32 {
 };
 
 /**
- * @brief   fragmentation
+ * @brief DTLS record fragmenter and publisher.
+ * @details Splits oversized handshake records into DTLS handshake fragments, composes
+ *          datagram-sized record batches, and passes serialized datagrams to the supplied
+ *          transport callback. Fragment size, segment size, and PMTU estimate are separate
+ *          inputs; the PMTU estimate is not automatically converted to a segment target.
  * @example
  *          tls_session session_client(session_type_t::dtls);
  *          session_server.get_dtls_record_publisher().set_flags(dtls_record_publisher_multi_handshakes);
@@ -76,7 +82,9 @@ class HOTPLACE_NET_API dtls_record_publisher {
      * DTLS 1.2
      *  RTL_FIELD_SIZE(tls_content_t, dtls) + sizeof(dtls_handshake_t) + fragment
      */
+    /** @brief Set the maximum handshake fragment body size. */
     void set_fragment_size(uint16 size);
+    /** @brief Return the configured handshake fragment body size. */
     uint16 get_fragment_size() const;
 
     /**
@@ -84,7 +92,9 @@ class HOTPLACE_NET_API dtls_record_publisher {
      *      not the exact boundary size
      *      cf. quic_packet_publisher::set_payload_size
      */
+    /** @brief Set the target maximum serialized datagram segment size. */
     void set_segment_size(uint16 size);
+    /** @brief Return the current maximum segment size. */
     uint16 get_max_size() const;
 
     /**
@@ -96,9 +106,9 @@ class HOTPLACE_NET_API dtls_record_publisher {
 
     /**
      * @brief Calculate the DTLS record expansion for one record.
-     * @param dir sending direction
-     * @param plaintext_size record content size before DTLS 1.3 inner content-type encoding
-     * @param expansion output bytes added by DTLS framing and record protection
+     * @param[in] dir - (tls_direction_t) Sending direction.
+     * @param[in] plaintext_size - (size_t) Record content size before DTLS 1.3 inner content-type encoding.
+     * @param[out] expansion - (size_t&) Receives the bytes added by DTLS framing and record protection.
      * @remarks Excludes IP/UDP headers. DTLS 1.3 uses a conservative two-byte sequence header
      *          estimate; connection IDs are not currently emitted by this implementation.
      */
@@ -106,14 +116,19 @@ class HOTPLACE_NET_API dtls_record_publisher {
 
     /**
      * @brief publish
-     * @param tls_record* record [in]
-     * @param tls_direction_t dir [in]
-     * @param std::function<void (tls_session*, binary_t&)> func [in]
+     * @param[in] record - (tls_record*)
+     * @param[in] dir - (tls_direction_t)
+     * @param[in] func - (std::function<void (tls_session*, binary_t&)>)
      */
+    /** @brief Fragment and append serialized datagrams to the caller's container. */
     return_t publish(tls_record* record, tls_direction_t dir, std::list<binary_t>& container);
+    /** @brief Publish one record through a void-returning datagram callback. */
     return_t publish(tls_record* record, tls_direction_t dir, std::function<void(tls_session*, binary_t&)> func);
+    /** @brief Publish a record batch through a void-returning datagram callback. */
     return_t publish(tls_records* records, tls_direction_t dir, std::function<void(tls_session*, binary_t&)> func);
+    /** @brief Publish one record and propagate the datagram callback's result. */
     return_t publish(tls_record* record, tls_direction_t dir, std::function<return_t(tls_session*, binary_t&)> func);
+    /** @brief Publish a record batch and propagate the datagram callback's result. */
     return_t publish(tls_records* records, tls_direction_t dir, std::function<return_t(tls_session*, binary_t&)> func);
     template <typename F>
     auto publish(tls_record* record, tls_direction_t dir, F&& func) ->

@@ -43,10 +43,10 @@ class HOTPLACE_CRYPTO_API cose_unprotected {
     cose_unprotected& add(cose_key_t key, const binary_t& value);
     /**
      * @brief ephemeral key
-     * @param cose_key_t key [in] cose_key_t::epk
-     * @param uint16 curve [in]
-     * @param const binary_t& x [in]
-     * @param const binary_t& y [in]
+     * @param[in] key - (cose_key_t) cose_key_t::epk
+     * @param[in] curve - (uint16)
+     * @param[in] x - (const binary_t&)
+     * @param[in] y - (const binary_t&)
      */
     cose_unprotected& add(cose_key_t key, uint16 curve, const binary_t& x, const binary_t& y);
     cose_unprotected& add(cose_key_t key, uint16 curve, const binary_t& x, bool ysign);

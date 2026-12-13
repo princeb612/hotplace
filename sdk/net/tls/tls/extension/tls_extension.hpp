@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Base class for TLS handshake extensions, including the common wire header,
+ *         body boundaries, parent-handshake association, and reference-counted lifetime.
  *
  * Revision History
  * Date         Name                Description
@@ -21,9 +22,6 @@
 namespace hotplace {
 namespace net {
 
-/**
- * @brief   TLS extension
- */
 /**
  * @brief Common wire codec and lifecycle for one TLS handshake extension.
  *

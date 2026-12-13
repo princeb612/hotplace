@@ -14,6 +14,7 @@
 #include "testcase_gpt_renegotiation_negotiation_helpers.hpp"
 
 void test_tls13_renegotiation_option_is_ignored() {
+    // Scenario under test: enabling the TLS 1.2 renegotiation option must not change TLS 1.3 ClientHello or handshake behavior.
     // Scenario: a TLS 1.3 client has the legacy TLS 1.2 renegotiation option
     // enabled in its configuration.
     // Action: serialize a TLS 1.3 ClientHello and inspect the resulting flow

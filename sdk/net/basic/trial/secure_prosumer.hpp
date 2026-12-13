@@ -2,7 +2,8 @@
 /**
  * @file   secure_prosumer.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Bridge between socket transport buffers and the TLS record/session
+ *         pipeline used by Trial secure sockets.
  *
  * Revision History
  * Date         Name                Description
@@ -38,8 +39,11 @@ class HOTPLACE_NET_API secure_prosumer {
     /** Mark the underlying transport as terminal and wake a pending consumer. */
     return_t notify_transport_closed();
 
+    /** @brief Produce received transport data through a callback that supplies the input stream and peer address. */
     return_t produce(tls_session* session, tls_direction_t dir, std::function<void(basic_stream&, sockaddr_storage_t&)> func);
+    /** @brief Feed a received byte range into the TLS record pipeline, optionally preserving its peer address. */
     return_t produce(tls_session* session, tls_direction_t dir, const byte_t* stream, size_t size, struct sockaddr* addr = nullptr, socklen_t* addrlen = nullptr);
+    /** @brief Wait for decrypted application data and copy it into the caller's buffer. */
     return_t consume(int sock_type, uint32 wto, char* ptr_data, size_t size_data, size_t* cbread, struct sockaddr* addr = nullptr, socklen_t* addrlen = nullptr);
 
    protected:

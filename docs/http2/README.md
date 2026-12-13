@@ -38,19 +38,17 @@ HTTP/2 is therefore both a topic and a boundary: it explains where
 the header block lives, while HPACK explains how that block is
 represented.
 
-## History
+## Learning Path
 
-The project reached HTTP/2/HPACK through protocol study rather than
-through a single isolated implementation task.
+Start with the HTTP/2 connection and frame model, then follow how a stream
+carries HEADERS and DATA. Study HPACK only after the header-block boundary is
+clear: HTTP/2 owns the frame and stream semantics, while HPACK owns the
+compressed representation of header fields.
 
-The study path later continued from HPACK/QPACK into QUIC, then into
-TLS handshake and extension details, and eventually back to ASN.1.
-That path is useful context for understanding why the project contains
-protocol implementations together with RFC-oriented study cases.
-
-The exact chronological details should be refined from project history
-records when those records are available. This document does not
-invent chronology that is not recorded.
+For a broader route, compare HTTP/2/HPACK with HTTP/3/QPACK and then follow
+QUIC's transport and TLS handshake boundaries. This helps explain why the
+same application-level header problem is represented differently by the two
+HTTP protocol families.
 
 ## Conceptual
 
@@ -238,7 +236,7 @@ The diagrams intentionally describe protocol flow rather than a
 specific function-call sequence. Function names may change while
 this relationship remains stable.
 
-## Study & Verification
+## Study Path
 
 The HTTP/2/HPACK study is supported by concrete development traces.
 
@@ -277,7 +275,7 @@ The same approach is used elsewhere in the project: protocol
 understanding is developed alongside executable examples, vectors,
 and traffic analysis.
 
-## Cross-Topic Verification
+## Cross-Topic Study
 
 HTTP/2 verification sits between protocol-specific vectors and transport captures. Frame tests and HPACK vectors verify deterministic representation, while TLS/PCAP captures can verify the same framing when HTTP/2 runs over a real secure connection.
 
@@ -297,27 +295,12 @@ HTTP/2 frame / HPACK vectors
 
 PCAPNG belongs to the observation/reproduction boundary; HTTP/2 remains responsible for frame and stream semantics, and HPACK remains responsible for header-block representation.
 
-## Status
-
-| Area | Current state |
-|---|---|
-| HTTP/2 topic study | documented at a bounded conceptual level |
-| HTTP/2 frame context | included |
-| HPACK relationship | defined and linked |
-| Detailed HPACK mechanics | owned by [HPACK](../hpack/README.md) |
-| HTTP/2 implementation history | requires further reconstruction |
-| HTTP/2 ↔ network server integration | separate topic |
-
-This document is intentionally a first bounded draft. More detailed
-HTTP/2 material should be added only when it clarifies a question
-owned by this topic.
-
 ## Publication
 
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1090            │
+│ Edition 1 · Revision 1132            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

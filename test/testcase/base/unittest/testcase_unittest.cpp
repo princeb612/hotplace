@@ -27,7 +27,6 @@ return_t timescope_thread_routine(void* param) {
 }
 
 void test_timescope(test_case& tc) {
-
     tc.begin("timescope_interleaved");
     {
         timescope scope(tc, "phase");
@@ -116,8 +115,7 @@ void test_timescope(test_case& tc) {
 
     tc.assert(std::string::npos != find_line("phase [cnt=2").find("phase [cnt=2"), __FUNCTION__, "same testcase timescope accumulation");
     tc.assert(std::string::npos != find_line("other [cnt=1").find("other [cnt=1"), __FUNCTION__, "interleaved testcase attribution");
-    tc.assert(std::string::npos != find_line("during_notimecheck [cnt=1").find("during_notimecheck [cnt=1"), __FUNCTION__,
-              "timescope independent of testcase pause");
+    tc.assert(std::string::npos != find_line("during_notimecheck [cnt=1").find("during_notimecheck [cnt=1"), __FUNCTION__, "timescope independent of testcase pause");
     std::string outer_line = find_line("outer [cnt=1");
     std::string inner_line = find_line("inner [cnt=1");
     tc.assert(false == outer_line.empty(), __FUNCTION__, "nested outer timescope");
@@ -139,7 +137,8 @@ void test_timescope(test_case& tc) {
     tc.assert(branch_position(child_scope_line) > branch_position(parent_scope_line), __FUNCTION__, "dotted testcase hierarchy");
     tc.assert(false == find_line("TLS 1.3 descriptive testcase").empty(), __FUNCTION__, "preserve dotted version text in descriptive testcase");
     tc.assert(std::string::npos != report_content.find("timescope_concurrent_blah_blah_blah_blah_..."), __FUNCTION__, "long testcase name truncation");
-    tc.assert(std::string::npos != report_content.find("timescope (hierarchical elapsed; child time overlaps parent)"), __FUNCTION__, "timescope hierarchy report header");
+    tc.assert(std::string::npos != report_content.find("timescope (hierarchical elapsed; child time overlaps parent)"), __FUNCTION__,
+              "timescope hierarchy report header");
 }
 
 void test_testcase() {

@@ -2,7 +2,8 @@
 /**
  * @file   oauth2_credentials.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   OAuth 2.0 application registration, authorization-code, access-token, and
+ *         refresh-token storage used by the OAuth 2.0 grant providers.
  *
  * Revision History
  * Date         Name                Description
@@ -22,7 +23,7 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   tokens (lock required)
+ * @brief Internal token map helper; callers must hold the owning credentials lock.
  */
 template <typename TYPE_T, typename OBJECT_T>
 class t_tokens {
@@ -97,7 +98,7 @@ class t_tokens {
 };
 
 /**
- * @brief   expirable (lock required)
+ * @brief Internal expiry-ordered collection; callers must provide synchronization.
  */
 template <typename OBJECT_T>
 class t_expirable {
@@ -156,7 +157,7 @@ class t_expirable {
 };
 
 /**
- * @brief   expirable tokens (lock required)
+ * @brief Internal set of unique values with expiry tracking; callers must synchronize access.
  */
 template <typename OBJECT_T>
 class t_expirable_tokens : t_expirable<OBJECT_T> {
@@ -213,7 +214,9 @@ class t_expirable_tokens : t_expirable<OBJECT_T> {
 };
 
 /**
- * @brief   access token
+ * @brief Reference-counted OAuth 2.0 access/refresh token pair.
+ * @details Stores the owning client identifier and expiration interval alongside the
+ *          access and refresh token values.
  */
 class HOTPLACE_NET_API access_token_t {
    public:
@@ -239,7 +242,13 @@ class HOTPLACE_NET_API access_token_t {
 };
 
 /**
- * @brief   credentials
+ * @brief OAuth 2.0 client and token credential store.
+ * @details Registers web applications and redirect URIs, issues and verifies short-lived
+ *          authorization codes, and grants, validates, refreshes, or revokes tokens.
+ * @example
+ *          std::string client_id, client_secret;
+ *          credentials.add(client_id, client_secret, "user-1", "sample-app",
+ *                          "https://client.example/callback", {"read"});
  */
 class HOTPLACE_NET_API oauth2_credentials {
    public:
@@ -247,30 +256,30 @@ class HOTPLACE_NET_API oauth2_credentials {
     ~oauth2_credentials();
 
     /**
-     * @brief   register an web application
-     * @param   std::string& client_id [out]
-     * @param   std::string& client_secret [out]
-     * @param   const std::string& userid [in]
-     * @param   const std::string& appname [in]
-     * @param   const std::string& redirect_uri [in]
-     * @param   std::list<std::string> scope [in]
+     * @brief   Register a web application and generate its client identifier and secret.
+     * @param[out] client_id - (std::string&)
+     * @param[out] client_secret - (std::string&)
+     * @param[in] userid - (const std::string&)
+     * @param[in] appname - (const std::string&)
+     * @param[in] redirect_uri - (const std::string&)
+     * @param[in] scope - (std::list<std::string>)
      */
     return_t add(std::string& client_id, std::string& client_secret, const std::string& userid, const std::string& appname, const std::string& redirect_uri,
                  std::list<std::string> scope);
     /**
-     * @brief   add (load from db, ...)
-     * @param   const std::string& client_id [in]
-     * @param   const std::string& client_secret [in]
-     * @param   const std::string& userid [in]
-     * @param   const std::string& appname [in]
-     * @param   const std::string& redirect_uri [in]
-     * @param   std::list<std::string> scope [in]
+     * @brief   Insert a previously registered web application's credentials.
+     * @param[in] client_id - (const std::string&)
+     * @param[in] client_secret - (const std::string&)
+     * @param[in] userid - (const std::string&)
+     * @param[in] appname - (const std::string&)
+     * @param[in] redirect_uri - (const std::string&)
+     * @param[in] scope - (std::list<std::string>)
      */
     return_t insert(const std::string& client_id, const std::string& client_secret, const std::string& userid, const std::string& appname,
                     const std::string& redirect_uri, std::list<std::string> scope);
     /**
-     * @brief   unregister an web application
-     * @param   const std::string& client_id [in]
+     * @brief   Remove a registered web application by client identifier.
+     * @param[in] client_id - (const std::string&)
      */
     return_t remove(const std::string& client_id);
     /**
@@ -289,29 +298,29 @@ class HOTPLACE_NET_API oauth2_credentials {
     return_t clear_grant_codes();
 
     /**
-     * @brief   access_token
-     * @param   std::string& access_token [out]
-     * @param   std::string& refresh_token [out]
-     * @param   const std::string& client_id [in]
-     * @param   uint16 expire [inopt]
+     * @brief   Grant an access token and refresh token to a registered client.
+     * @param[out] access_token - (std::string&)
+     * @param[out] refresh_token - (std::string&)
+     * @param[in] client_id - (const std::string&)
+     * @param[in] expire - (uint16 optional)
      */
     return_t grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, uint16 expire = 60 * 60);
     /**
-     * @brief   revoke an access_token
-     * @param   const std::string& access_token [in]
+     * @brief   Revoke an access token and its associated token state.
+     * @param[in] access_token - (const std::string&)
      */
     return_t revoke(const std::string& access_token);
     /**
      * @brief   validate
-     * @param   const std::string& access_token [in]
+     * @param[in] access_token - (const std::string&)
      */
     return_t isvalid(const std::string& access_token);
     /**
      * @brief   refresh
-     * @param   std::string& next_access_token [out]
-     * @param   std::string& next_refresh_token [out]
-     * @param   const std::string& refresh_token [in]
-     * @param   uint16 expire [inopt]
+     * @param[out] next_access_token - (std::string&)
+     * @param[out] next_refresh_token - (std::string&)
+     * @param[in] refresh_token - (const std::string&)
+     * @param[in] expire - (uint16 optional)
      */
     return_t refresh(std::string& next_access_token, std::string& next_refresh_token, const std::string& refresh_token, uint16 expire = 60 * 60);
 

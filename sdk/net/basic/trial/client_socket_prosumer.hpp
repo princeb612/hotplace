@@ -2,7 +2,8 @@
 /**
  * @file   client_socket_prosumer.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Event-driven client socket base that adapts native transport events to
+ *         queued application reads and writes.
  *
  * Revision History
  * Date         Name                Description
@@ -36,37 +37,37 @@ class HOTPLACE_NET_API client_socket_prosumer : public client_socket {
     virtual ~client_socket_prosumer();
 
     /**
-     * @brief   open
+     * @brief   Resolve and open a datagram endpoint for the derived client transport.
      */
     virtual return_t open(sockaddr_storage_t* sa, const char* address, uint16 port);
     /**
-     * @brief   connect
+     * @brief   Connect a stream endpoint and start the producer/consumer path.
      */
     virtual return_t connect(const char* address, uint16 port, uint32 timeout);
     /**
-     * @brief   close
+     * @brief   Stop I/O workers, close the transport, and release queued buffers.
      */
     virtual return_t close();
 
     /**
-     * @brief   read
+     * @brief   Read the next queued application-data chunk.
      */
     virtual return_t read(char* ptr_data, size_t size_data, size_t* cbread);
     /**
-     * @brief   more
+     * @brief   Continue consuming queued data after read() reports more_data.
      */
     virtual return_t more(char* ptr_data, size_t size_data, size_t* cbread);
     /**
-     * @brief   send
+     * @brief   Send application bytes through the derived transport hook.
      */
     virtual return_t send(const char* ptr_data, size_t size_data, size_t* cbsent);
 
     /**
-     * @brief   recvfrom
+     * @brief   Receive a queued datagram and its source address.
      */
     virtual return_t recvfrom(char* ptr_data, size_t size_data, size_t* cbread, struct sockaddr* addr, socklen_t* addrlen);
     /**
-     * @brief   sendto
+     * @brief   Send a datagram to the supplied peer address.
      */
     virtual return_t sendto(const char* ptr_data, size_t size_data, size_t* cbsent, const struct sockaddr* addr, socklen_t addrlen);
 

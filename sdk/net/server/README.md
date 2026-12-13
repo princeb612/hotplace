@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -210,6 +210,8 @@ One read is not one message. TCP can split a message across reads or combine sev
 
 With no protocol registered, the stream can transfer queued data directly. With protocols registered, the protocol group selects an interpreter and framing controls how data is placed in the request stream. The consumer callback is the boundary where completed transport data is handed to higher-level behavior.
 
+Protocol registration retains references through `network_protocol_group`. There is an important implementation caveat in the current removal path: `network_protocol_group::remove()` releases the stored protocol reference but does not erase the map entry. `network_server::remove_protocol()` delegates to that method, so it must not be treated as a safe unregister operation in this source state; the registry can retain an entry after its reference is released. `clear_protocols()` does clear the map and releases the entries. This is recorded as a source-review finding, not as intended API behavior.
+
 ### Session lifetime and shutdown
 
 ```text
@@ -226,6 +228,8 @@ The manager is an index, not the owner of protocol semantics. Session references
 ### Datagram and DTLS path
 
 A datagram read preserves its source address in `network_stream_data`. The session manager maintains a listening-socket datagram session path; DTLS cookie handling derives a peer-specific key/session and drives the DTLS handshake. This differs from TCP/TLS's accepted-socket lifecycle. QUIC is not implemented as DTLS: it uses UDP transport but has its own packet/session processing in the trial TLS/QUIC layer.
+
+Do not infer a generic QUIC session-manager path from the current `network_session_manager` header: it declares a QUIC map type and `get_quic_session()`, but the inspected `network_session_manager.cpp` does not define or populate that path, and `shutdown()` clears only the stream and DTLS datagram maps. The generic `network_server` UDP/DTLS session flow described above is therefore not a description of QUIC session lookup.
 
 ### HTTP connection
 

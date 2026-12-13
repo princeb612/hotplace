@@ -25,6 +25,7 @@
 #include <hotplace/sdk/net/tls/sslkeylog_exporter.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
+#include <hotplace/sdk/net/tls/tls_secret_buffer_guard.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
 
 namespace hotplace {
@@ -39,9 +40,14 @@ constexpr char constexpr_quic2_hp[] = "quicv2 hp";
 
 return_t tls_protection::derive_next_application_traffic_material(tls_session* session, tls_direction_t dir, binary_t& traffic_secret, binary_t& key, binary_t& iv) {
     return_t ret = errorcode_t::success;
+    const bool lightweight = (nullptr != session) && (0 != session->get_keyvalue().get(session_conf_lightweight_session));
     binary_t next_traffic_secret;
     binary_t next_key;
     binary_t next_iv;
+    hotplace::detail::tls_secret_buffer_guard secret_buffers(lightweight);
+    secret_buffers.watch(next_traffic_secret);
+    secret_buffers.watch(next_key);
+    secret_buffers.watch(next_iv);
     __try2 {
         if ((nullptr == session) || ((session_type_t::tls != session->get_type()) && (session_type_t::dtls != session->get_type())) || (false == is_kindof_tls1_3()) ||
             ((from_client != dir) && (from_server != dir))) {
@@ -50,7 +56,7 @@ return_t tls_protection::derive_next_application_traffic_material(tls_session* s
         }
 
         const auto secret_type = is_clientinitiated(dir) ? tls_secret_t::c_ap_traffic : tls_secret_t::s_ap_traffic;
-        const binary_t current_traffic_secret = get_secrets().get(secret_type);
+        const binary_t& current_traffic_secret = get_secrets().get(secret_type);
         if (current_traffic_secret.empty()) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
@@ -159,9 +165,14 @@ return_t tls_protection::activate_next_application_traffic_material(tls_session*
         }
 
         critical_section_guard guard(get_record_protection_lock(dir));
+        const bool lightweight = 0 != session->get_keyvalue().get(session_conf_lightweight_session);
         binary_t next_traffic_secret;
         binary_t next_key;
         binary_t next_iv;
+        hotplace::detail::tls_secret_buffer_guard secret_buffers(lightweight);
+        secret_buffers.watch(next_traffic_secret);
+        secret_buffers.watch(next_key);
+        secret_buffers.watch(next_iv);
         ret = derive_next_application_traffic_material(session, dir, next_traffic_secret, next_key, next_iv);
         if (errorcode_t::success != ret) {
             __leave2_trace(ret);
@@ -192,9 +203,13 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             __leave2;
         }
 
+        const bool lightweight = 0 != session->get_keyvalue().get(session_conf_lightweight_session);
+
         auto session_type = session->get_type();
         auto flow = get_flow();
         tls13_resumption_ticket early_data_ticket = session->get_early_data_ticket();
+        hotplace::detail::tls_secret_buffer_guard early_ticket_buffers(lightweight);
+        early_ticket_buffers.watch(early_data_ticket.psk);
         bool use_early_data_ticket_parameters = (tls_handshake_type_t::client_hello == type) && (tls_flow_t::zero_rtt == flow) &&
                                                 (false == early_data_ticket.identity.empty()) && (early_data_ticket.version == static_cast<uint16>(tls1_3)) &&
                                                 (0 != early_data_ticket.cipher_suite) && (0 != early_data_ticket.max_early_data_size);
@@ -209,11 +224,21 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             // exact identity-zero ticket in its ClientHello offer snapshot.
             uint16 psk_cipher_suite = static_cast<uint16>(session->get_keyvalue().get(session_server_psk_cipher_suite));
             if (0 == psk_cipher_suite) {
-                const auto offered_psks = session->get_offered_psks();
-                if ((false == offered_psks.empty()) && (false == offered_psks.front().external)) {
-                    const auto& first_ticket = offered_psks.front().ticket;
-                    if ((first_ticket.version == static_cast<uint16>(tls1_3)) && (0 != first_ticket.cipher_suite)) {
-                        psk_cipher_suite = first_ticket.cipher_suite;
+                auto offered_psks = session->get_offered_psks();
+                hotplace::detail::tls_secret_buffer_guard offered_psk_buffers(lightweight);
+                hotplace::detail::tls_secret_buffer_guard imported_offered_psk_buffers(true);
+                for (auto& offered_psk : offered_psks) {
+                    offered_psk_buffers.watch(offered_psk.ticket.psk);
+                    offered_psk_buffers.watch(offered_psk.external_psk.psk);
+                    offered_psk_buffers.watch(offered_psk.imported_psk.psk);
+                    imported_offered_psk_buffers.watch(offered_psk.imported_psk.psk);
+                }
+                if (false == offered_psks.empty()) {
+                    if ((false == offered_psks.front().external) && (false == offered_psks.front().imported)) {
+                        const auto& first_ticket = offered_psks.front().ticket;
+                        if ((first_ticket.version == static_cast<uint16>(tls1_3)) && (0 != first_ticket.cipher_suite)) {
+                            psk_cipher_suite = first_ticket.cipher_suite;
+                        }
                     }
                 }
             }
@@ -284,25 +309,41 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
         }
         empty_ikm.resize(dlen);
 
-        auto lambda_expand_label = [this, &kdf](tls_secret_t sec, binary_t& okm, const char* hashalg, uint16 dlen, const binary_t& secret, const char* label,
-                                                const binary_t& context) -> return_t {
-            okm.clear();
+        auto lambda_expand_label = [this, &kdf, session](tls_secret_t sec, binary_t& okm, const char* hashalg, uint16 dlen, const binary_t& secret, const char* label,
+                                                         const binary_t& context) -> return_t {
+            if (0 != session->get_keyvalue().get(session_conf_lightweight_session))
+                hotplace::detail::secure_clear_tls_buffer(okm);
+            else
+                okm.clear();
             return_t result = is_kindof_dtls() ? kdf.hkdf_expand_dtls13_label(okm, hashalg, dlen, secret, label, context)
                                                : kdf.hkdf_expand_tls13_label(okm, hashalg, dlen, secret, label, context);
             if (errorcode_t::success != result) {
-                okm.clear();
-                get_secrets().assign(sec, binary_t());
+                if (0 != session->get_keyvalue().get(session_conf_lightweight_session)) {
+                    hotplace::detail::secure_clear_tls_buffer(okm);
+                    get_secrets().erase_secure(sec);
+                } else {
+                    okm.clear();
+                    get_secrets().assign(sec, binary_t());
+                }
                 return result;
             }
             get_secrets().assign(sec, okm);  // copy
             return result;
         };
-        auto lambda_extract = [this, &kdf](tls_secret_t sec, binary_t& prk, const char* hashalg, const binary_t& salt, const binary_t& ikm) -> return_t {
-            prk.clear();
+        auto lambda_extract = [this, &kdf, session](tls_secret_t sec, binary_t& prk, const char* hashalg, const binary_t& salt, const binary_t& ikm) -> return_t {
+            if (0 != session->get_keyvalue().get(session_conf_lightweight_session))
+                hotplace::detail::secure_clear_tls_buffer(prk);
+            else
+                prk.clear();
             return_t result = kdf.hmac_kdf_extract(prk, hashalg, salt, ikm);
             if (errorcode_t::success != result) {
-                prk.clear();
-                get_secrets().assign(sec, binary_t());
+                if (0 != session->get_keyvalue().get(session_conf_lightweight_session)) {
+                    hotplace::detail::secure_clear_tls_buffer(prk);
+                    get_secrets().erase_secure(sec);
+                } else {
+                    prk.clear();
+                    get_secrets().assign(sec, binary_t());
+                }
                 return result;
             }
             get_secrets().assign(sec, prk);  // copy
@@ -363,36 +404,41 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                 if (tls13_key_schedule) {
                     if (tls_flow_t::zero_rtt == flow) {
                         // 0-RTT
+                        binary_t secret_c_e_traffic;
+                        binary_t secret_e_exp_master;
+                        binary_t secret_c_e_traffic_key;
+                        binary_t secret_c_e_traffic_iv;
+                        hotplace::detail::tls_secret_buffer_guard early_data_buffers(lightweight);
+                        early_data_buffers.watch(secret_c_e_traffic);
+                        early_data_buffers.watch(secret_e_exp_master);
+                        early_data_buffers.watch(secret_c_e_traffic_key);
+                        early_data_buffers.watch(secret_c_e_traffic_iv);
                         const binary_t& secret_resumption_early = get_secrets().get(tls_secret_t::resumption_early);  // client finished
                         auto lambda_clear_early_data_secrets = [this]() -> void {
-                            get_secrets().assign(tls_secret_t::c_e_traffic, binary_t());
-                            get_secrets().assign(tls_secret_t::e_exp_master, binary_t());
-                            get_secrets().assign(tls_secret_t::c_e_traffic_key, binary_t());
-                            get_secrets().assign(tls_secret_t::c_e_traffic_iv, binary_t());
+                            get_secrets().erase_secure(tls_secret_t::c_e_traffic);
+                            get_secrets().erase_secure(tls_secret_t::e_exp_master);
+                            get_secrets().erase_secure(tls_secret_t::c_e_traffic_key);
+                            get_secrets().erase_secure(tls_secret_t::c_e_traffic_iv);
                         };
 
                         // {client}  derive secret "tls13 c e traffic"
-                        binary_t secret_c_e_traffic;
                         ret = lambda_expand_label(tls_secret_t::c_e_traffic, secret_c_e_traffic, hashalg, dlen, secret_resumption_early, "c e traffic", context_hash);
                         if (errorcode_t::success != ret) {
                             lambda_clear_early_data_secrets();
                             __leave2_trace(ret);
                         }
                         // {client}  derive secret "tls13 e exp master"
-                        binary_t secret_e_exp_master;
                         ret = lambda_expand_label(tls_secret_t::e_exp_master, secret_e_exp_master, hashalg, dlen, secret_resumption_early, "e exp master", context_hash);
                         if (errorcode_t::success != ret) {
                             lambda_clear_early_data_secrets();
                             __leave2_trace(ret);
                         }
                         // {client}  derive write traffic keys for early application data
-                        binary_t secret_c_e_traffic_key;
                         ret = lambda_expand_label(tls_secret_t::c_e_traffic_key, secret_c_e_traffic_key, hashalg, keysize, secret_c_e_traffic, "key", empty);
                         if (errorcode_t::success != ret) {
                             lambda_clear_early_data_secrets();
                             __leave2_trace(ret);
                         }
-                        binary_t secret_c_e_traffic_iv;
                         ret = lambda_expand_label(tls_secret_t::c_e_traffic_iv, secret_c_e_traffic_iv, hashalg, 12, secret_c_e_traffic, "iv", empty);
                         if (errorcode_t::success != ret) {
                             lambda_clear_early_data_secrets();
@@ -441,6 +487,11 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                     binary_t bin_client_initial_secret;
                     binary_t bin_server_initial_secret;
                     binary_t context;
+                    hotplace::detail::tls_secret_buffer_guard initial_quic_buffers(lightweight);
+                    initial_quic_buffers.watch(bin);
+                    initial_quic_buffers.watch(bin_initial_secret);
+                    initial_quic_buffers.watch(bin_client_initial_secret);
+                    initial_quic_buffers.watch(bin_server_initial_secret);
                     auto alg = hash_algorithm_t::sha2_256;
 
                     /**
@@ -453,31 +504,42 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                      */
 
                     auto lambda_clear_initial_quic = [this]() -> void {
-                        get_secrets().assign(tls_secret_t::initial_quic, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_client, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_client_key, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_client_iv, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_client_hp, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_server, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_server_key, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_server_iv, binary_t());
-                        get_secrets().assign(tls_secret_t::initial_quic_server_hp, binary_t());
+                        get_secrets().erase_secure(tls_secret_t::initial_quic);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_client);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_client_key);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_client_iv);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_client_hp);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_server);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_server_key);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_server_iv);
+                        get_secrets().erase_secure(tls_secret_t::initial_quic_server_hp);
                     };
 
                     ret = kdf.hmac_kdf_extract(bin_initial_secret, alg, bin_initial_salt, salt);
                     if (errorcode_t::success != ret) {
-                        bin_initial_secret.clear();
+                        if (lightweight)
+                            hotplace::detail::secure_clear_tls_buffer(bin_initial_secret);
+                        else
+                            bin_initial_secret.clear();
                         lambda_clear_initial_quic();
                         __leave2_trace(ret);
                     }
 
-                    auto lambda_hkdf_expand_tls13_label = [this, &kdf](tls_secret_t sec, binary_t& okm, hash_algorithm_t alg, uint16 length, const binary_t& secret,
-                                                                       const char* label, const binary_t& context) -> return_t {
-                        okm.clear();
+                    auto lambda_hkdf_expand_tls13_label = [this, &kdf, session](tls_secret_t sec, binary_t& okm, hash_algorithm_t alg, uint16 length,
+                                                                                const binary_t& secret, const char* label, const binary_t& context) -> return_t {
+                        if (0 != session->get_keyvalue().get(session_conf_lightweight_session))
+                            hotplace::detail::secure_clear_tls_buffer(okm);
+                        else
+                            okm.clear();
                         return_t result = kdf.hkdf_expand_tls13_label(okm, alg, length, secret, label, context);
                         if (errorcode_t::success != result) {
-                            okm.clear();
-                            get_secrets().assign(sec, binary_t());
+                            if (0 != session->get_keyvalue().get(session_conf_lightweight_session)) {
+                                hotplace::detail::secure_clear_tls_buffer(okm);
+                                get_secrets().erase_secure(sec);
+                            } else {
+                                okm.clear();
+                                get_secrets().assign(sec, binary_t());
+                            }
                             return result;
                         }
                         get_secrets().assign(sec, okm);  // copy
@@ -550,29 +612,34 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             if (is_kindof_tls1_3()) {
                 binary_t secret_handshake_client;
                 binary_t secret_handshake_server;
+                binary_t okm;
+                hotplace::detail::tls_secret_buffer_guard server_hello_buffers(lightweight);
+                server_hello_buffers.watch(secret_handshake_client);
+                server_hello_buffers.watch(secret_handshake_server);
+                server_hello_buffers.watch(okm);
                 auto lambda_clear_server_hello_outputs = [this](bool preserve_injected_traffic_secrets) -> void {
                     if (false == preserve_injected_traffic_secrets) {
-                        get_secrets().assign(tls_secret_t::early_secret, binary_t());
-                        get_secrets().assign(tls_secret_t::handshake_derived, binary_t());
-                        get_secrets().assign(tls_secret_t::handshake, binary_t());
-                        get_secrets().assign(tls_secret_t::c_hs_traffic, binary_t());
-                        get_secrets().assign(tls_secret_t::s_hs_traffic, binary_t());
-                        get_secrets().assign(tls_secret_t::application_derived, binary_t());
-                        get_secrets().assign(tls_secret_t::application, binary_t());
-                        get_secrets().assign(tls_secret_t::shared_secret, binary_t());
+                        get_secrets().erase_secure(tls_secret_t::early_secret);
+                        get_secrets().erase_secure(tls_secret_t::handshake_derived);
+                        get_secrets().erase_secure(tls_secret_t::handshake);
+                        get_secrets().erase_secure(tls_secret_t::c_hs_traffic);
+                        get_secrets().erase_secure(tls_secret_t::s_hs_traffic);
+                        get_secrets().erase_secure(tls_secret_t::application_derived);
+                        get_secrets().erase_secure(tls_secret_t::application);
+                        get_secrets().erase_secure(tls_secret_t::shared_secret);
                     }
-                    get_secrets().assign(tls_secret_t::handshake_client_key, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_client_iv, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_server_key, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_server_iv, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_client_sn_key, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_server_sn_key, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_quic_client_key, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_quic_client_iv, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_quic_client_hp, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_quic_server_key, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_quic_server_iv, binary_t());
-                    get_secrets().assign(tls_secret_t::handshake_quic_server_hp, binary_t());
+                    get_secrets().erase_secure(tls_secret_t::handshake_client_key);
+                    get_secrets().erase_secure(tls_secret_t::handshake_client_iv);
+                    get_secrets().erase_secure(tls_secret_t::handshake_server_key);
+                    get_secrets().erase_secure(tls_secret_t::handshake_server_iv);
+                    get_secrets().erase_secure(tls_secret_t::handshake_client_sn_key);
+                    get_secrets().erase_secure(tls_secret_t::handshake_server_sn_key);
+                    get_secrets().erase_secure(tls_secret_t::handshake_quic_client_key);
+                    get_secrets().erase_secure(tls_secret_t::handshake_quic_client_iv);
+                    get_secrets().erase_secure(tls_secret_t::handshake_quic_client_hp);
+                    get_secrets().erase_secure(tls_secret_t::handshake_quic_server_key);
+                    get_secrets().erase_secure(tls_secret_t::handshake_quic_server_iv);
+                    get_secrets().erase_secure(tls_secret_t::handshake_quic_server_hp);
                 };
 
                 if (use_pre_master_secret()) {
@@ -580,10 +647,24 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                     secret_handshake_client = get_secrets().get(tls_secret_t::c_hs_traffic);
                     secret_handshake_server = get_secrets().get(tls_secret_t::s_hs_traffic);
                 } else {
+                    binary_t shared_secret;
+                    binary_t early_secret;
+                    binary_t secret_handshake_derived;
+                    binary_t secret_handshake;
+                    binary_t secret_application_derived;
+                    binary_t secret_application;
+                    hotplace::detail::tls_secret_buffer_guard key_schedule_buffers(lightweight);
+                    key_schedule_buffers.watch(shared_secret);
+                    key_schedule_buffers.watch(early_secret);
+                    key_schedule_buffers.watch(secret_handshake_derived);
+                    key_schedule_buffers.watch(secret_handshake);
+                    key_schedule_buffers.watch(secret_application_derived);
+                    key_schedule_buffers.watch(secret_application);
                     // RFC 8446 4.2.9.  Pre-Shared Key Exchange Modes
                     //  psk_ke      ... pre_shared_key
                     //  psk_dhe_ke  ... key_share
-                    binary_t shared_secret;
+                    const binary_t* shared_secret_input = &shared_secret;
+                    bool shared_secret_from_keyshare = false;
 
                     uint16 selected_identity = t_narrow_cast(session->get_keyvalue().get(session_server_psk_selected_identity));
                     uint16 selected_psk_mode = t_narrow_cast(session->get_keyvalue().get(session_server_psk_key_exchange_mode));
@@ -601,7 +682,8 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                         if (hint_group) {
                             if (tls_flag_pqc & hint_group->flags) {
                                 // tls_extension_key_share
-                                shared_secret = get_secrets().get(tls_secret_t::shared_secret);
+                                shared_secret_input = &get_secrets().get(tls_secret_t::shared_secret);
+                                shared_secret_from_keyshare = true;
                                 uint16 group = t_narrow_cast(session->get_session_info(from_server).get_keyvalue().get(session_hrr));
                                 if (group) {
                                     session->get_session_info(from_server).get_keyvalue().remove(session_hrr);
@@ -657,7 +739,6 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                     // selected PSK, independently of whether 0-RTT was offered
                     // or accepted. Flow describes the record/transcript path;
                     // it must not decide whether the handshake uses the PSK.
-                    binary_t early_secret;
                     if (0xffff != selected_identity) {
                         early_secret = get_secrets().get(tls_secret_t::resumption_early);
                         if (early_secret.empty()) {
@@ -677,18 +758,16 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                         // The final ServerHello selected no PSK. The cached
                         // resumption secret is no longer needed by this
                         // handshake and must not remain as stale session state.
-                        get_secrets().assign(tls_secret_t::resumption_early, binary_t());
+                        get_secrets().erase_secure(tls_secret_t::resumption_early);
                     }
 
-                    binary_t secret_handshake_derived;
                     ret = lambda_expand_label(tls_secret_t::handshake_derived, secret_handshake_derived, hashalg, dlen, early_secret, "derived", empty_hash);
                     if (errorcode_t::success != ret) {
                         lambda_clear_server_hello_outputs(use_pre_master_secret());
                         __leave2_trace(ret);
                     }
 
-                    binary_t secret_handshake;
-                    ret = lambda_extract(tls_secret_t::handshake, secret_handshake, hashalg, secret_handshake_derived, shared_secret);
+                    ret = lambda_extract(tls_secret_t::handshake, secret_handshake, hashalg, secret_handshake_derived, *shared_secret_input);
                     if (errorcode_t::success != ret) {
                         lambda_clear_server_hello_outputs(use_pre_master_secret());
                         __leave2_trace(ret);
@@ -725,7 +804,7 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                             }
                             dbs.println(" > transcript hash %s", base16_encode(context_hash).c_str());
                             dbs.println(" > resumption_early %s", base16_encode(get_secrets().get(tls_secret_t::resumption_early)).c_str());
-                            dbs.println(" > shared secret %s", base16_encode(shared_secret).c_str());
+                            dbs.println(" > shared secret %s", base16_encode(*shared_secret_input).c_str());
                             dbs.println(" > handshake derived %s", base16_encode(secret_handshake_derived).c_str());
                             dbs.println(" > handshake secret %s", base16_encode(secret_handshake).c_str());
                             dbs.println(" > c hs traffic %s", base16_encode(secret_handshake_client).c_str());
@@ -734,13 +813,11 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                     }
 #endif
 
-                    binary_t secret_application_derived;
                     ret = lambda_expand_label(tls_secret_t::application_derived, secret_application_derived, hashalg, dlen, secret_handshake, "derived", empty_hash);
                     if (errorcode_t::success != ret) {
                         lambda_clear_server_hello_outputs(use_pre_master_secret());
                         __leave2_trace(ret);
                     }
-                    binary_t secret_application;
                     ret = lambda_extract(tls_secret_t::application, secret_application, hashalg, secret_application_derived, empty_ikm);
                     if (errorcode_t::success != ret) {
                         lambda_clear_server_hello_outputs(use_pre_master_secret());
@@ -751,12 +828,15 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                     sslkeylog->log(session, tls_secret_t::c_hs_traffic);
                     sslkeylog->log(session, tls_secret_t::s_hs_traffic);
 
-                    // move
-                    get_secrets().assign(tls_secret_t::shared_secret, std::move(shared_secret));
+                    // Classical key exchange and psk_ke produce the secret locally.
+                    // PQC key_share already owns the decapsulated secret in the secret store;
+                    // do not replace that buffer with a copy before secure retirement.
+                    if (false == shared_secret_from_keyshare) {
+                        get_secrets().assign(tls_secret_t::shared_secret, std::move(shared_secret));
+                    }
                 }
 
                 // calc
-                binary_t okm;
                 {
                     ret = lambda_expand_label(tls_secret_t::handshake_client_key, okm, hashalg, keysize, secret_handshake_client, "key", empty);
                     if (errorcode_t::success != ret) {
@@ -826,13 +906,15 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             }
         } else if (tls_handshake_type_t::end_of_early_data == type) {
             auto lambda_clear_end_of_early_data_outputs = [&]() -> void {
-                get_secrets().assign(tls_secret_t::handshake_client_key, binary_t());
-                get_secrets().assign(tls_secret_t::handshake_client_iv, binary_t());
-                get_secrets().assign(tls_secret_t::handshake_server_key, binary_t());
-                get_secrets().assign(tls_secret_t::handshake_server_iv, binary_t());
+                get_secrets().erase_secure(tls_secret_t::handshake_client_key);
+                get_secrets().erase_secure(tls_secret_t::handshake_client_iv);
+                get_secrets().erase_secure(tls_secret_t::handshake_server_key);
+                get_secrets().erase_secure(tls_secret_t::handshake_server_iv);
             };
 
             binary_t okm;
+            hotplace::detail::tls_secret_buffer_guard end_early_data_buffers(lightweight);
+            end_early_data_buffers.watch(okm);
             const binary_t& secret_c_hs_traffic = get_secrets().get(tls_secret_t::c_hs_traffic);
             ret = lambda_expand_label(tls_secret_t::handshake_client_key, okm, hashalg, keysize, secret_c_hs_traffic, "key", empty);
             if (errorcode_t::success != ret) {
@@ -856,6 +938,15 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                 __leave2_trace(ret);
             }
         } else if ((tls_handshake_type_t::finished == type) && is_serverinitiated(dir)) {
+            binary_t secret_application_client;
+            binary_t secret_application_server;
+            binary_t secret_exporter_master;
+            binary_t okm;
+            hotplace::detail::tls_secret_buffer_guard server_finished_buffers(lightweight);
+            server_finished_buffers.watch(secret_application_client);
+            server_finished_buffers.watch(secret_application_server);
+            server_finished_buffers.watch(secret_exporter_master);
+            server_finished_buffers.watch(okm);
             /**
              *   0 -> HKDF-Extract = Master Secret
              *             |
@@ -874,30 +965,27 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
 
             auto lambda_clear_server_finished_outputs = [&](bool preserve_injected_traffic_secrets) -> void {
                 if (!preserve_injected_traffic_secrets) {
-                    get_secrets().assign(tls_secret_t::c_ap_traffic, binary_t());
-                    get_secrets().assign(tls_secret_t::s_ap_traffic, binary_t());
-                    get_secrets().assign(tls_secret_t::exp_master, binary_t());
+                    get_secrets().erase_secure(tls_secret_t::c_ap_traffic);
+                    get_secrets().erase_secure(tls_secret_t::s_ap_traffic);
+                    get_secrets().erase_secure(tls_secret_t::exp_master);
                 }
-                get_secrets().assign(tls_secret_t::application_client_key, binary_t());
-                get_secrets().assign(tls_secret_t::application_client_iv, binary_t());
-                get_secrets().assign(tls_secret_t::application_server_key, binary_t());
-                get_secrets().assign(tls_secret_t::application_server_iv, binary_t());
-                get_secrets().assign(tls_secret_t::application_server_sn_key, binary_t());
-                get_secrets().assign(tls_secret_t::application_quic_client_key, binary_t());
-                get_secrets().assign(tls_secret_t::application_quic_client_iv, binary_t());
-                get_secrets().assign(tls_secret_t::application_quic_client_hp, binary_t());
-                get_secrets().assign(tls_secret_t::application_quic_server_key, binary_t());
-                get_secrets().assign(tls_secret_t::application_quic_server_iv, binary_t());
-                get_secrets().assign(tls_secret_t::application_quic_server_hp, binary_t());
-                get_secrets().assign(tls_secret_t::server_finished, binary_t());
+                get_secrets().erase_secure(tls_secret_t::application_client_key);
+                get_secrets().erase_secure(tls_secret_t::application_client_iv);
+                get_secrets().erase_secure(tls_secret_t::application_server_key);
+                get_secrets().erase_secure(tls_secret_t::application_server_iv);
+                get_secrets().erase_secure(tls_secret_t::application_server_sn_key);
+                get_secrets().erase_secure(tls_secret_t::application_quic_client_key);
+                get_secrets().erase_secure(tls_secret_t::application_quic_client_iv);
+                get_secrets().erase_secure(tls_secret_t::application_quic_client_hp);
+                get_secrets().erase_secure(tls_secret_t::application_quic_server_key);
+                get_secrets().erase_secure(tls_secret_t::application_quic_server_iv);
+                get_secrets().erase_secure(tls_secret_t::application_quic_server_hp);
+                get_secrets().erase_secure(tls_secret_t::server_finished);
             };
 
             // tls_secret_t::client_application_traffic_secret_0
-            binary_t secret_application_client;
             // tls_secret_t::server_application_traffic_secret_0
-            binary_t secret_application_server;
             // secret_exporter_master
-            binary_t secret_exporter_master;
 
             if (use_pre_master_secret()) {
                 // from SSLKEYLOGFILE
@@ -931,7 +1019,6 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             }
 
             // calc
-            binary_t okm;
             {
                 ret = lambda_expand_label(tls_secret_t::application_client_key, okm, hashalg, keysize, secret_application_client, "key", empty);
                 if (errorcode_t::success != ret) {
@@ -1000,6 +1087,17 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             }
             get_secrets().assign(tls_secret_t::server_finished, context_hash);  // copy
         } else if ((tls_handshake_type_t::finished == type) && is_clientinitiated(dir)) {
+            binary_t secret_resumption_master;
+            binary_t secret_resumption;
+            binary_t reshash;
+            binary_t resumption_early_secret;
+            binary_t okm;
+            hotplace::detail::tls_secret_buffer_guard client_finished_buffers(lightweight);
+            client_finished_buffers.watch(secret_resumption_master);
+            client_finished_buffers.watch(secret_resumption);
+            client_finished_buffers.watch(reshash);
+            client_finished_buffers.watch(resumption_early_secret);
+            client_finished_buffers.watch(okm);
             /**
              *   0 -> HKDF-Extract = Master Secret
              *             |
@@ -1009,13 +1107,12 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
              */
 
             auto lambda_clear_client_finished_outputs = [&]() -> void {
-                get_secrets().assign(tls_secret_t::res_master, binary_t());
-                get_secrets().assign(tls_secret_t::resumption, binary_t());
-                get_secrets().assign(tls_secret_t::resumption_early, binary_t());
-                get_secrets().assign(tls_secret_t::application_client_sn_key, binary_t());
+                get_secrets().erase_secure(tls_secret_t::res_master);
+                get_secrets().erase_secure(tls_secret_t::resumption);
+                get_secrets().erase_secure(tls_secret_t::resumption_early);
+                get_secrets().erase_secure(tls_secret_t::application_client_sn_key);
             };
 
-            binary_t secret_resumption_master;
             const binary_t& secret_application = get_secrets().get(tls_secret_t::application);
             ret = lambda_expand_label(tls_secret_t::res_master, secret_resumption_master, hashalg, dlen, secret_application, "res master", context_hash);
             if (errorcode_t::success != ret) {
@@ -1023,8 +1120,6 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                 __leave2_trace(ret);
             }
 
-            binary_t secret_resumption;
-            binary_t reshash;
             reshash.resize(2);
             ret = lambda_expand_label(tls_secret_t::resumption, secret_resumption, hashalg, dlen, secret_resumption_master, "resumption", reshash);
             if (errorcode_t::success != ret) {
@@ -1033,14 +1128,12 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             }
 
             // RFC 8448 4.  Resumed 0-RTT Handshake
-            binary_t resumption_early_secret;
             ret = lambda_extract(tls_secret_t::resumption_early, resumption_early_secret, hashalg, empty_ikm, secret_resumption);
             if (errorcode_t::success != ret) {
                 lambda_clear_client_finished_outputs();
                 __leave2_trace(ret);
             }
 
-            binary_t okm;
             if (is_kindof_dtls()) {
                 const auto& secret_application_client = get_secrets().get(tls_secret_t::c_ap_traffic);
                 ret = lambda_expand_label(tls_secret_t::application_client_sn_key, okm, hashalg, keysize, secret_application_client, "sn", empty);
@@ -1051,8 +1144,11 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             }
 
         } else if (tls_handshake_type_t::client_key_exchange == type) {
+            const bool lightweight_tls12 = 0 != session->get_keyvalue().get(session_conf_lightweight_session);
             crypto_hmac_builder builder;
             binary_t master_secret;
+            hotplace::detail::tls_secret_buffer_guard tls12_buffers(lightweight_tls12);
+            tls12_buffers.watch(master_secret);
             hash_algorithm_t hmac_alg = algof_mac(hint_tls_alg);
             const binary_t& client_hello_random = get_secrets().get(tls_secret_t::client_hello_random);
             const binary_t& server_hello_random = get_secrets().get(tls_secret_t::server_hello_random);
@@ -1069,6 +1165,8 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                  */
 
                 binary_t pre_master_secret;
+                hotplace::detail::tls_secret_buffer_guard tls12_pre_master_buffers(lightweight_tls12);
+                tls12_pre_master_buffers.watch(pre_master_secret);
                 {
                     // auto group = get_protection_context().get0_supported_group();
 
@@ -1135,6 +1233,8 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                      *                       [0..47];
                      */
                     binary_t seed;
+                    hotplace::detail::tls_secret_buffer_guard tls12_seed_buffer(lightweight_tls12);
+                    tls12_seed_buffer.watch(seed);
                     size_t size_master_secret = 48;
 
                     auto use_ems = session->get_keyvalue().get(session_extended_master_secret);
@@ -1150,6 +1250,10 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                     binary_t temp = seed;
                     binary_t atemp;
                     binary_t ptemp;
+                    hotplace::detail::tls_secret_buffer_guard tls12_prf_buffers(lightweight_tls12);
+                    tls12_prf_buffers.watch(temp);
+                    tls12_prf_buffers.watch(atemp);
+                    tls12_prf_buffers.watch(ptemp);
                     while (master_secret.size() < size_master_secret) {
                         hmac_master->mac(temp, atemp);
                         hmac_master->update(atemp).update(seed).finalize(ptemp);
@@ -1157,6 +1261,10 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                         temp = atemp;
                     }
 
+                    if (lightweight_tls12 && (master_secret.size() > 48)) {
+                        volatile byte_t* data = master_secret.data();
+                        for (size_t i = 48; i < master_secret.size(); ++i) data[i] = 0;
+                    }
                     master_secret.resize(48);  // 48 bytes
 
                     hmac_master->release();
@@ -1202,7 +1310,33 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
             get_secrets().assign(tls_secret_t::transcript_hash, std::move(context_hash));
         }
     }
-    __finally2 {}
+    __finally2 {
+        if ((errorcode_t::success == ret) && (nullptr != session) && session->get_keyvalue().get(session_conf_lightweight_session) && is_kindof_tls1_3()) {
+            auto& secrets = get_secrets();
+            if ((tls_handshake_type_t::server_hello == type) && (false == use_pre_master_secret())) {
+                // The ServerHello key schedule has consumed these inputs and
+                // completed all derivations, assertions, and diagnostics.
+                secrets.erase_secure_if([](tls_secret_t secret) -> bool {
+                    switch (secret) {
+                        case tls_secret_t::early_secret:
+                        case tls_secret_t::handshake_derived:
+                        case tls_secret_t::handshake:
+                        case tls_secret_t::application_derived:
+                        case tls_secret_t::shared_secret:
+                        case tls_secret_t::resumption_early:
+                            return true;
+                        default:
+                            return false;
+                    }
+                });
+            } else if ((tls_handshake_type_t::finished == type) && is_clientinitiated(dir)) {
+                // The client Finished key schedule is the final consumer of
+                // the application intermediate; traffic/exporter/resumption
+                // outputs have already been derived.
+                secrets.erase_secure_if([](tls_secret_t secret) -> bool { return tls_secret_t::application == secret; });
+            }
+        }
+    }
     return ret;
 }
 

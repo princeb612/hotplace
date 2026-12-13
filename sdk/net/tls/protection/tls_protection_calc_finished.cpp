@@ -23,6 +23,7 @@
 #include <hotplace/sdk/crypto/basic/transcript_hash.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
+#include <hotplace/sdk/net/tls/tls_secret_buffer_guard.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
 
 namespace hotplace {
@@ -54,6 +55,9 @@ return_t tls_protection::calc_finished(tls_direction_t dir, hash_algorithm_t alg
         // finished == maced
 
         binary_t fin_key;
+        const bool lightweight = (nullptr != _session) && (0 != _session->get_keyvalue().get(session_conf_lightweight_session));
+        hotplace::detail::tls_secret_buffer_guard finished_buffers(lightweight);
+        finished_buffers.watch(fin_key);
         if (is_kindof_tls1_3()) {
             if (tls_secret_t::unknown != secret_override) {
                 typeof_secret = secret_override;
@@ -117,6 +121,10 @@ return_t tls_protection::calc_finished(tls_direction_t dir, hash_algorithm_t alg
             binary_t temp = seed;
             binary_t atemp;
             binary_t ptemp;
+            hotplace::detail::tls_secret_buffer_guard prf_buffers(lightweight);
+            prf_buffers.watch(temp);
+            prf_buffers.watch(atemp);
+            prf_buffers.watch(ptemp);
             while (maced.size() < size_maced) {
                 ret = hmac->mac(temp, atemp);
                 if (errorcode_t::success != ret) {
@@ -128,6 +136,10 @@ return_t tls_protection::calc_finished(tls_direction_t dir, hash_algorithm_t alg
                 temp = atemp;
             }
             hmac->release();
+            if (lightweight && (maced.size() > size_maced)) {
+                volatile byte_t* data = maced.data();
+                for (size_t i = size_maced; i < maced.size(); ++i) data[i] = 0;
+            }
             maced.resize(size_maced);
 #if defined DEBUG
             if (istraceable(trace_category_t::trace_category_net)) {

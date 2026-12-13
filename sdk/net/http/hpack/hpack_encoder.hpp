@@ -2,7 +2,7 @@
 /**
  * @file   hpack_encoder.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   RFC 7541 HPACK field-block encoder and decoder for HTTP/2 header fields.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +17,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   RFC 7541 HPACK: Header Compression for HTTP/2
+ * @brief   HPACK encoder and decoder for HTTP/2.
+ * @details Uses the connection's hpack_dynamic_table to resolve and update indexed
+ *          fields. The decoder must commit pending dynamic-table updates after the
+ *          current header block has been processed.
  */
 class HOTPLACE_NET_API hpack_encoder : public http_header_compression {
    public:
@@ -25,23 +28,23 @@ class HOTPLACE_NET_API hpack_encoder : public http_header_compression {
     virtual ~hpack_encoder();
 
     /**
-     * @brief   encode (header compression)
-     * @param   http_dynamic_table* dyntable [in] dynamic table
-     * @param   binary_t& target [out]
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
-     * @param   uint32 flags [inopt] see http_header_compression_flag_t
+     * @brief   Encode one header field into an HPACK block.
+     * @param[in] dyntable - (http_dynamic_table*) dynamic table
+     * @param[out] target - (binary_t&)
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
+     * @param[in] flags - (uint32 optional) see http_header_compression_flag_t
      * @return  error code (see error.hpp)
      */
     virtual return_t encode(http_dynamic_table* dyntable, binary_t& target, const std::string& name, const std::string& value, uint32 flags = 0);
     /**
-     * @brief   decode (header compression)
-     * @param   http_dynamic_table* dyntable [in] dynamic table
-     * @param   const byte_t* source [in]
-     * @param   size_t size [in]
-     * @param   size_t& pos [in]
-     * @param   std::string& name [in]
-     * @param   std::string& value [in]
+     * @brief   Decode one header field from an HPACK block and advance the cursor.
+     * @param[in] dyntable - (http_dynamic_table*) dynamic table
+     * @param[in] source - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] pos - (size_t&)
+     * @param[in] name - (std::string&)
+     * @param[in] value - (std::string&)
      * @return  error code (see error.hpp)
      * @sample
      *          pos = 0;
@@ -56,28 +59,28 @@ class HOTPLACE_NET_API hpack_encoder : public http_header_compression {
 
     /**
      * @brief   encode (header compression)
-     * @param   http_dynamic_table* dyntable [in] dynamic table
-     * @param   binary_t& target [out]
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
-     * @param   uint32 flags [inopt] see http_header_compression_flag_t
+     * @param[in] dyntable - (http_dynamic_table*) dynamic table
+     * @param[out] target - (binary_t&)
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
+     * @param[in] flags - (uint32 optional) see http_header_compression_flag_t
      */
     hpack_encoder& encode_header(http_dynamic_table* dyntable, binary_t& target, const std::string& name, const std::string& value, uint32 flags = 0);
     /**
      * @brief   decode (header compression)
-     * @param   http_dynamic_table* dyntable [in] dynamic table
-     * @param   const byte_t* source [in]
-     * @param   size_t size [in]
-     * @param   size_t& pos [in]
-     * @param   std::string& name [in]
-     * @param   std::string& value [in]
+     * @param[in] dyntable - (http_dynamic_table*) dynamic table
+     * @param[in] source - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] pos - (size_t&)
+     * @param[in] name - (std::string&)
+     * @param[in] value - (std::string&)
      */
     hpack_encoder& decode_header(http_dynamic_table* dyntable, const byte_t* source, size_t size, size_t& pos, std::string& name, std::string& value);
     /**
-     * @brief   dynamic table size
-     * @param   http_dynamic_table* dyntable [in]
-     * @param   binary_t& target [out]
-     * @param   uint64 maxsize [in]
+     * @brief   Emit an HPACK dynamic-table size update.
+     * @param[in] dyntable - (http_dynamic_table*)
+     * @param[out] target - (binary_t&)
+     * @param[in] maxsize - (uint64)
      * @return  error code (see error.hpp)
      * @remarks
      *          RFC 7541 6.3.  Dynamic Table Size Update
@@ -88,59 +91,59 @@ class HOTPLACE_NET_API hpack_encoder : public http_header_compression {
    protected:
     /**
      * @brief   index
-     * @param   binary_t& target [out]
-     * @param   size_t index [in]
+     * @param[out] target - (binary_t&)
+     * @param[in] index - (size_t)
      */
     hpack_encoder& encode_index(binary_t& target, size_t index);
     /**
-     * @bried   indexed name
-     * @param   binary_t& target [out]
-     * @param   uint32 flags [in]
-     * @param   size_t index [in]
-     * @param   const char* value [in]
+     * @brief   indexed name
+     * @param[out] target - (binary_t&)
+     * @param[in] flags - (uint32)
+     * @param[in] index - (size_t)
+     * @param[in] value - (const char*)
      */
     hpack_encoder& encode_indexed_name(binary_t& target, uint32 flags, size_t index, const char* value);
     /**
      * @bried   indexed name
-     * @param   binary_t& target [out]
-     * @param   uint32 flags [in]
-     * @param   size_t index [in]
-     * @param   const char* value [in]
-     * @param   size_t size [in]
+     * @param[out] target - (binary_t&)
+     * @param[in] flags - (uint32)
+     * @param[in] index - (size_t)
+     * @param[in] value - (const char*)
+     * @param[in] size - (size_t)
      */
     hpack_encoder& encode_indexed_name(binary_t& target, uint32 flags, size_t index, const char* value, size_t size);
     /**
      * @bried   indexed name
-     * @param   binary_t& target [out]
-     * @param   uint32 flags [in]
-     * @param   size_t index [in]
-     * @param   const std::string& value [in]
+     * @param[out] target - (binary_t&)
+     * @param[in] flags - (uint32)
+     * @param[in] index - (size_t)
+     * @param[in] value - (const std::string&)
      */
     hpack_encoder& encode_indexed_name(binary_t& target, uint32 flags, size_t index, const std::string& value);
     /**
      * @brief   name value
-     * @param   binary_t& target [out]
-     * @param   uint32 flags [in]
-     * @param   const char* name [in]
-     * @param   const char* value [in]
+     * @param[out] target - (binary_t&)
+     * @param[in] flags - (uint32)
+     * @param[in] name - (const char*)
+     * @param[in] value - (const char*)
      */
     hpack_encoder& encode_name_value(binary_t& target, uint32 flags, const char* name, const char* value);
     /**
      * @brief   name value
-     * @param   binary_t& target [out]
-     * @param   uint32 flags [in]
-     * @param   const char* name [in]
-     * @param   size_t namelen [in]
-     * @param   const char* value [in]
-     * @param   size_t valuelen [in]
+     * @param[out] target - (binary_t&)
+     * @param[in] flags - (uint32)
+     * @param[in] name - (const char*)
+     * @param[in] namelen - (size_t)
+     * @param[in] value - (const char*)
+     * @param[in] valuelen - (size_t)
      */
     hpack_encoder& encode_name_value(binary_t& target, uint32 flags, const char* name, size_t namelen, const char* value, size_t valuelen);
     /**
      * @brief   name value
-     * @param   binary_t& target [out]
-     * @param   uint32 flags [in]
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
+     * @param[out] target - (binary_t&)
+     * @param[in] flags - (uint32)
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
      */
     hpack_encoder& encode_name_value(binary_t& target, uint32 flags, const std::string& name, const std::string& value);
 };

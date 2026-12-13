@@ -18,8 +18,8 @@ namespace crypto {
 
 /**
  * @brief curve
- * @param const EVP_PKEY* key [in]
- * @param uint32& nid [out]
+ * @param[in] key - (const EVP_PKEY*)
+ * @param[out] nid - (uint32&)
  *    415 : NID_X9_62_prime256v1 (prime256v1)
  *    715 : NID_secp384r1 (secp384r1)
  *    716 : NID_secp521r1 (secp521r1)
@@ -55,13 +55,13 @@ namespace crypto {
 HOTPLACE_CRYPTO_API return_t nidof_evp_pkey(const EVP_PKEY* key, uint32& nid);
 /**
  * @brief kindof
- * @param const EVP_PKEY* pkey [in]
+ * @param[in] pkey - (const EVP_PKEY*)
  */
 HOTPLACE_CRYPTO_API bool kindof_ecc(const EVP_PKEY* pkey);
 
 /**
  * @brfief key type
- * @param const EVP_PKEY* key [in]
+ * @param[in] key - (const EVP_PKEY*)
  * @return crypto_kty_t
  */
 HOTPLACE_CRYPTO_API crypto_kty_t ktyof_evp_pkey(const EVP_PKEY* key);
@@ -69,42 +69,42 @@ HOTPLACE_CRYPTO_API crypto_kty_t ktyof_nid(uint32 nid);
 
 /**
  * @brief is private key
- * @param const EVP_PKEY* pkey [in]
- * @param bool& result [out]
+ * @param[in] pkey - (const EVP_PKEY*)
+ * @param[out] result - (bool&)
  * @return error code (see error.hpp)
  */
 HOTPLACE_CRYPTO_API return_t is_private_key(const EVP_PKEY* pkey, bool& result);
 
 /**
  * @brief kindof
- * @param crypto_kty_t type [in]
+ * @param[in] type - (crypto_kty_t)
  * @return bool
  * @remarks kty_ec, kty_okp
  */
 HOTPLACE_CRYPTO_API bool kindof_ecc(crypto_kty_t type);
 /**
  * @brief kty from key
- * @param crypto_kty_t type
+ * @param[in] type - (crypto_kty_t) Key type to convert to its OpenSSL name.
  * @return oct, RSA, EC, OKP
  */
 HOTPLACE_CRYPTO_API const char* nameof_key_type(crypto_kty_t type);
 /**
  * @brief compare
- * @param const EVP_PKEY* pkey [in]
- * @param crypto_kty_t type [in]
+ * @param[in] pkey - (const EVP_PKEY*)
+ * @param[in] type - (crypto_kty_t)
  */
 HOTPLACE_CRYPTO_API bool is_kindof(const EVP_PKEY* pkey, crypto_kty_t type);
 
 /**
  * @brief bn2bin
- * @param const BIGNUM* bn [in]
- * @param binary_t& bin [out]
+ * @param[in] bn - (const BIGNUM*)
+ * @param[out] bin - (binary_t&)
  */
 HOTPLACE_CRYPTO_API return_t bn2bin(const BIGNUM* bn, binary_t& bin);
 /**
  * @brief bin2bn
- * @param const binary_t& bin [in]
- * @param BIGNUM** bn [out]
+ * @param[in] bin - (const binary_t&)
+ * @param[out] bn - (BIGNUM**)
  */
 HOTPLACE_CRYPTO_API return_t bin2bn(const binary_t& bin, BIGNUM** bn);
 

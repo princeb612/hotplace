@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -16,7 +16,7 @@
 
 `binary_stream` is a small builder around `binary_t` for assembling primitive binary values in a defined byte order. It is separate from `basic_stream`, whose primary purpose is formatted text output, and from protocol-specific encoders that apply a wire format's own field rules.
 
-The current API provides endian-aware integer insertion, append, and read operations, fixed-width 24-bit and 48-bit helpers, byte-sequence insertion/append/read operations, and repeated-byte operations. It remains a primitive buffer utility rather than a protocol decoder.
+The current API provides endian-aware integer insertion, append, and read operations, fixed-width 24-bit and 48-bit helpers, byte-sequence insertion/append/read operations, repeated-byte operations, and chainable range erasure. It remains a primitive buffer utility rather than a protocol decoder.
 
 ## 2. Data Model
 
@@ -31,6 +31,7 @@ The endian setting affects integer `insert()` and `append()` operations, includi
 - `append(const byte_t*, size)`, `append(std::string)`, and `append(binary_t)` append byte sequences.
 - `insert(pos, binary_t)` inserts a byte sequence at a valid position, including the end; self-insertion is supported.
 - `insert_n(pos, n, value)` inserts repeated bytes at a valid position; `append_n(n, value)` appends repeated bytes.
+- `erase(pos, len)` removes a byte range at a valid position; it is chainable and leaves the buffer unchanged when the range is invalid.
 - `get()` exposes the underlying buffer by reference; `size()`, `empty()`, and `clear()` provide basic state operations.
 - Construction and assignment from `binary_t` are supported.
 - `read(pos, value)` reads supported integral types (excluding `bool` and enums, up to 64 bits); `read24()` and `read48()` read 3-byte and 6-byte unsigned fields.
@@ -48,6 +49,7 @@ binary_stream
    ├── insert24/insert48 ► insert fixed-width integers
    ├── append24/append48 ► append fixed-width integers
    ├── append(bytes) ───► append raw byte sequences
+   ├── erase(pos, len) ─► remove a byte range
    └── get() ───────────► binary_t
 ```
 
@@ -67,6 +69,8 @@ The insertion implementations accept `pos <= size()`:
 - `pos > size()` leaves the buffer unchanged.
 
 This position condition applies to integer insertion, the 24-bit and 48-bit helpers, `binary_t` insertion, and repeated-byte insertion. Inserting the stream's own `binary_t` buffer is handled through a temporary copy so that source iterators are not invalidated during the insertion. These operations return the stream by reference, allowing chained calls.
+
+`erase(pos, len)` accepts a range when `pos <= size()` and `len <= size() - pos`. A zero-length erase at the end is a no-op; a position or length outside the buffer leaves it unchanged. It returns the stream by reference, so fixture rewrites can keep insertion and removal in one builder chain instead of reaching through `get()` to mutate the underlying `binary_t` directly.
 
 ### Read operations and cursor behavior
 

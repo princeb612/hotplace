@@ -27,8 +27,9 @@ static void test_tls13_client_key_share_writer_propagates_missing_key() {
     testable_client_key_share keyshare(&hello);
     client.get_tls_protection().get_protection_context().add_keyshare_group(tls_group_t::x25519);
 
-    binary_t wire;
-    wire.push_back(0xAA);
+    binary_stream output_sentinel;
+    output_sentinel.set_endian(true).append(static_cast<byte_t>(0xAA));
+    binary_t wire = output_sentinel.get();
     return_t ret = keyshare.do_write_body(from_client, wire);
     _test_case.assert(errorcode_t::success != ret, __FUNCTION__, "reject serialization when the selected group's private key is missing");
     _test_case.assert((1 == wire.size()) && (0xAA == wire[0]), __FUNCTION__, "preserve the output buffer when key-share generation fails");
@@ -50,10 +51,52 @@ static void test_tls13_ec_peer_key_import_rejects_invalid_point() {
 
     crypto_key storage;
     crypto_keychain keychain;
-    binary_t invalid_point(1 + 2 * 32, 0);
-    invalid_point[0] = 0x04;
+    binary_stream invalid_point_builder;
+    invalid_point_builder.set_endian(true).append(static_cast<byte_t>(0x04)).append_n(2 * 32, 0x00);
+    const binary_t invalid_point = invalid_point_builder.get();
     ret = keychain.add_ec_uncompressed(&storage, nid, invalid_point, binary_t(), keydesc("invalid-peer"));
     _test_case.assert(errorcode_t::success != ret, __FUNCTION__, "reject an uncompressed point that is not on secp256r1");
+}
+
+static void test_tls13_ffdhe_clienthello_rejects_out_of_range_peer_value() {
+    // Scenario under test: a ClientHello carries an FFDHE public value outside RFC 7919 Section 5.1's range.
+    // Action: parse a correctly framed ffdhe2048 KeyShareEntry with Y = 1.
+    // Expected: reject the peer value and queue exactly one fatal illegal_parameter alert.
+    _test_case.begin("TLS 1.3 ClientHello rejects an out-of-range FFDHE peer value");
+
+    const auto group = tls_group_t::ffdhe2048;
+    auto advisor = crypto_advisor::get_instance();
+    const hint_group_t* hint = advisor->hintof_tls_group(group);
+    _test_case.assert(nullptr != hint, __FUNCTION__, "resolve the ffdhe2048 group parameters");
+    if (nullptr == hint) {
+        return;
+    }
+
+    binary_t invalid_share(hint->first.keysize, 0);
+    invalid_share.back() = 1;
+
+    binary_stream wire_builder;
+    wire_builder.set_endian(true)
+        .append(static_cast<uint16>(tls_extension_type_t::key_share))
+        .append(static_cast<uint16>(2 + 4 + invalid_share.size()))
+        .append(static_cast<uint16>(4 + invalid_share.size()))
+        .append(static_cast<uint16>(group))
+        .append(static_cast<uint16>(invalid_share.size()))
+        .append(invalid_share);
+    binary_t wire = wire_builder.get();
+
+    tls_session session;
+    session.set_type(session_type_t::tls);
+    session.get_tls_protection().set_tls_version(tls1_3);
+    session.get_tls_protection().get_protection_context().add_supported_group(group);
+    tls_handshake_client_hello hello(&session);
+    tls_extension_client_key_share extension(&hello);
+
+    size_t pos = 0;
+    return_t ret = extension.read(from_client, wire.data(), wire.size(), pos);
+    _test_case.assert(errorcode_t::bad_data == ret, __FUNCTION__, "reject Y = 1 while parsing the ClientHello key_share extension");
+    _test_case.assert(1 == test_count_fatal_alert(session, from_client, tls_alertdesc_t::illegal_parameter), __FUNCTION__,
+                      "queue exactly one fatal illegal_parameter for the invalid FFDHE peer value");
 }
 
 static void test_tls13_xdh_rejects_all_zero_shared_secret() {
@@ -201,8 +244,9 @@ static void test_tls13_passive_hybrid_serverhello_validates_classical_component(
         return;
     }
 
-    binary_t valid_share = ec_share;
-    valid_share.resize(hint->first.keysize + hint->second.capsulesize, 0);
+    binary_stream valid_share_builder;
+    valid_share_builder.set_endian(true).append(ec_share).append_n(hint->second.capsulesize, 0x00);
+    binary_t valid_share = valid_share_builder.get();
     auto make_serverhello_wire = [&](tls_group_t wire_group, const binary_t& share) {
         binary_stream wire_builder;
         wire_builder.set_endian(true)
@@ -286,6 +330,7 @@ void testcase_gpt_negotiation_key_share() {
     // Begin with local key-generation/import failures, then validate peer key material.
     test_tls13_client_key_share_writer_propagates_missing_key();
     test_tls13_ec_peer_key_import_rejects_invalid_point();
+    test_tls13_ffdhe_clienthello_rejects_out_of_range_peer_value();
     test_tls13_xdh_rejects_all_zero_shared_secret();
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L
     // Finish with active-handshake and passive-capture PQC ServerHello parsing.

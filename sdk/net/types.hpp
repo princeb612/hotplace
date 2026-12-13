@@ -2,7 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Platform socket definitions and shared base, crypto, I/O, and error types
+ *         used by the Net subsystem.
  *
  * Revision History
  * Date         Name                Description
@@ -47,7 +48,7 @@ using namespace crypto;
 using namespace io;
 namespace net {
 
-//
+// This header is the common platform/type include boundary for sdk/net APIs.
 
 }  // namespace net
 }  // namespace hotplace

@@ -42,7 +42,7 @@ class HOTPLACE_BASE_API thread : public thread_t {
     /**
      * @brief wait
      *
-     * @param unsigned msec [in]
+     * @param[in] msec - (unsigned)
      */
     virtual return_t wait(unsigned msec);
 

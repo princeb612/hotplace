@@ -174,14 +174,14 @@ class t_cmdline_t final {
 
     /*
      * @brief add handler
-     * @param t_cmdarg_t<T> cmd [in]
+     * @param[in] cmd - (t_cmdarg_t<T>)
      */
     t_cmdline_t& operator<<(const t_cmdarg_t<T>& cmd) = delete;
     t_cmdline_t& operator<<(t_cmdarg_t<T>&& cmd);
     /*
      * @brief parse
-     * @param int argc [in]
-     * @param char** argv [in]
+     * @param[in] argc - (int)
+     * @param[in] argv - (char**)
      */
     return_t parse(int argc, char** argv);
     /*

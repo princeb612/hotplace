@@ -2,7 +2,8 @@
 /**
  * @file   quic_encoded.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   payload_encoded specialization for QUIC variable-length integers and
+ *         length-prefixed byte strings.
  *
  * Revision History
  * Date         Name                Description
@@ -14,10 +15,6 @@
  *
  * RFC 9000 QUIC: A UDP-Based Multiplexed and Secure Transport
  * RFC 9001 Using TLS to Secure QUIC
- *
- * OpenSSL 3.2 and later features support for the QUIC transport protocol.
- * Currently, only client connectivity is supported.
- * This man page describes the usage of QUIC client functionality for both existing and new applications.
  *
  */
 
@@ -32,7 +29,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   QUIC variable length integer encoding
+ * @brief QUIC variable-length integer and byte-string payload encoding.
+ * @details Numeric values use the QUIC 1-, 2-, 4-, or 8-byte encoding. String and
+ *          binary values use a variable-length prefix followed by the raw data. The
+ *          object integrates with payload_member for structured payload composition.
  * @sa      payload_member
  * @remarks
  *          sketch
@@ -54,7 +54,7 @@ namespace net {
  *          pl2.write(bin2);
  *
  *          // simple
- *          payload p3;
+ *          payload pl3;
  *          binary_t bin3;
  *          pl3 << new payload_member(new quic_encoded("token"));
  *          pl3.write(bin3);
@@ -71,12 +71,13 @@ class HOTPLACE_NET_API quic_encoded : public payload_encoded {
     quic_encoded(const quic_encoded& other);
     quic_encoded(quic_encoded&& other);
     /**
-     * @brief   integers in the range 0 to 2^62-1
+     * @brief Construct a QUIC variable-length integer from a numeric value.
+     * @details The representable range is 0 through 2^62-1.
      */
     quic_encoded(uint64 data);
     quic_encoded(uint64 data, uint8 prefix);
     /**
-     * @brief   integer + data
+     * @brief Construct a length-prefixed string or binary value.
      */
     quic_encoded(const char* data);
     quic_encoded(const std::string& data);
@@ -84,8 +85,11 @@ class HOTPLACE_NET_API quic_encoded : public payload_encoded {
 
     virtual ~quic_encoded();
 
+    /** @brief Replace the encoded value with a length-prefixed C string. */
     quic_encoded& set(const char* data);
+    /** @brief Replace the encoded value with a length-prefixed string. */
     quic_encoded& set(const std::string& data);
+    /** @brief Replace the encoded value with a length-prefixed byte vector. */
     quic_encoded& set(const binary_t& data);
 
     virtual size_t lsize() const;  // length size

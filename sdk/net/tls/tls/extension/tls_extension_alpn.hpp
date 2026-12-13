@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_alpn.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS Application-Layer Protocol Negotiation extension codec for the
+ *         ProtocolNameList exchanged during the handshake.
  *
  * Revision History
  * Date         Name                Description
@@ -23,13 +24,18 @@ namespace net {
  * Stores the encoded ProtocolNameList as a length-prefixed byte vector.
  * Parsing delegates selection to the TLS advisor; a server-side negotiated
  * value is also retained in the session's ALPN secret.
+ * @example
+ *          tls_extension_alpn alpn(handshake);
+ *          alpn.set_protocols(encoded_protocol_name_list);
  */
 class HOTPLACE_NET_API tls_extension_alpn : public tls_extension {
    public:
     tls_extension_alpn(tls_handshake* handshake);
     virtual ~tls_extension_alpn();
 
+    /** @brief Return the encoded ProtocolNameList bytes. */
     const binary_t& get_protocols() const;
+    /** @brief Set the encoded ProtocolNameList offered or selected by the endpoint. */
     void set_protocols(const binary_t& protocols);
 
    protected:

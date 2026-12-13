@@ -54,11 +54,11 @@ class HOTPLACE_CRYPTO_API pqc_oqs {
     return_t keygen(oqs_context* context, EVP_PKEY** pkey, const std::string& alg);
     /**
      * @brief   encode key
-     * @param   oqs_context* context [in]
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   binary_t& keydata [out]
-     * @param   key_encoding_t encoding [in]
-     * @param   const char* password [inopt]
+     * @param[in] context - (oqs_context*)
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] keydata - (binary_t&)
+     * @param[in] encoding - (key_encoding_t)
+     * @param[in] password - (const char* optional)
      * @remarks
      *          password must not be nullptr in following cases
      *              key_encoding_encrypted_priv_pem
@@ -66,11 +66,11 @@ class HOTPLACE_CRYPTO_API pqc_oqs {
      */
     return_t encode(oqs_context* context, const EVP_PKEY* pkey, binary_t& keydata, key_encoding_t encoding, const char* password = nullptr);
     /**
-     * @param   oqs_context* context [in]
-     * @param   EVP_PKEY** pkey [out]
-     * @param   const binary_t& keydata [in]
-     * @param   key_encoding_t encoding [in]
-     * @param   const char* password [inopt]
+     * @param[in] context - (oqs_context*)
+     * @param[out] pkey - (EVP_PKEY**)
+     * @param[in] keydata - (const binary_t&)
+     * @param[in] encoding - (key_encoding_t)
+     * @param[in] password - (const char* optional)
      * @remarks
      *          password must not be nullptr in following cases
      *              key_encoding_encrypted_priv_pem
@@ -80,37 +80,37 @@ class HOTPLACE_CRYPTO_API pqc_oqs {
 
     /**
      * @brfief encaps
-     * @param oqs_context* context [in]
-     * @param const EVP_PKEY* pkey [in] public key
-     * @param binary_t& keycapsule [out]
-     * @param binary_t& sharedsecret [out]
+     * @param[in] context - (oqs_context*)
+     * @param[in] pkey - (const EVP_PKEY*) public key
+     * @param[out] keycapsule - (binary_t&)
+     * @param[out] sharedsecret - (binary_t&)
      */
     return_t encapsule(oqs_context* context, const EVP_PKEY* pkey, binary_t& keycapsule, binary_t& sharedsecret);
     /**
      * @brief decaps
-     * @param oqs_context* context [in]
-     * @param const EVP_PKEY* pkey [in] private key
-     * @param const binary_t& keycapsule [in]
-     * @param binary_t& sharedsecret [out]
+     * @param[in] context - (oqs_context*)
+     * @param[in] pkey - (const EVP_PKEY*) private key
+     * @param[in] keycapsule - (const binary_t&)
+     * @param[out] sharedsecret - (binary_t&)
      */
     return_t decapsule(oqs_context* context, const EVP_PKEY* pkey, const binary_t& keycapsule, binary_t& sharedsecret);
 
     /**
      * @brief sign
-     * @param oqs_context* context [in]
-     * @param EVP_PKEY* pkey [in]
-     * @param const byte_t* stream [in]
-     * @param size_t size [in]
-     * @param binary_t& signature [out]
+     * @param[in] context - (oqs_context*)
+     * @param[in] pkey - (EVP_PKEY*)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[out] signature - (binary_t&)
      */
     return_t sign(oqs_context* context, EVP_PKEY* pkey, const byte_t* stream, size_t size, binary_t& signature);
     /**
      * @brief verify
-     * @param oqs_context* context [in]
-     * @param EVP_PKEY* pkey [in]
-     * @param const byte_t* stream [in]
-     * @param size_t size [in]
-     * @param const binary_t& signature [in]
+     * @param[in] context - (oqs_context*)
+     * @param[in] pkey - (EVP_PKEY*)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] signature - (const binary_t&)
      */
     return_t verify(oqs_context* context, EVP_PKEY* pkey, const byte_t* stream, size_t size, const binary_t& signature);
 

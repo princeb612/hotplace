@@ -312,6 +312,215 @@ void testcase_dtls_record_arrange() {
     ret = arrange.consume((sockaddr*)&addr_test, addrlen, epoch, seq, packet);
     _test_case.assert(errorcode_t::empty == ret, __FUNCTION__, "queue empty after ordered delivery");
 
+    // A duplicate record number must not replace the first datagram already queued.
+    {
+        tls_session duplicate_session(session_type_t::dtls);
+        auto& duplicate_arrange = duplicate_session.get_dtls_record_arrange();
+        struct sockaddr_in duplicate_addr;
+        memset(&duplicate_addr, 0, sizeof(duplicate_addr));
+        duplicate_addr.sin_family = AF_INET;
+        duplicate_addr.sin_port = htons(82);
+        inet_pton(AF_INET, "127.0.0.1", &duplicate_addr.sin_addr);
+
+        binary_t first = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 00 00 01 a1");
+        binary_t duplicate = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 00 00 01 b2");
+        ret = duplicate_arrange.produce((sockaddr*)&duplicate_addr, addrlen, first.data(), first.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "queue the first DTLS record for an epoch and sequence");
+        ret = duplicate_arrange.produce((sockaddr*)&duplicate_addr, addrlen, duplicate.data(), duplicate.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept a duplicate datagram without failing the input operation");
+        ret = duplicate_arrange.consume((sockaddr*)&duplicate_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 0 == seq, __FUNCTION__, "deliver the queued DTLS record once");
+        _test_case.assert(first == packet, __FUNCTION__, "do not replace the first queued record with a duplicate sequence");
+        ret = duplicate_arrange.consume((sockaddr*)&duplicate_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::empty == ret, __FUNCTION__, "discard the duplicate instead of delivering it twice");
+    }
+
+    // A duplicate inside a coalesced datagram must not prevent later records from being queued.
+    {
+        tls_session coalesced_session(session_type_t::dtls);
+        auto& coalesced_arrange = coalesced_session.get_dtls_record_arrange();
+        struct sockaddr_in coalesced_addr;
+        memset(&coalesced_addr, 0, sizeof(coalesced_addr));
+        coalesced_addr.sin_family = AF_INET;
+        coalesced_addr.sin_port = htons(87);
+        inet_pton(AF_INET, "127.0.0.1", &coalesced_addr.sin_addr);
+
+        binary_t first = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 00 00 01 a1");
+        binary_t duplicate = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 00 00 01 b2");
+        binary_t next = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 01 00 01 c3");
+        binary_t datagram;
+        datagram.insert(datagram.end(), first.begin(), first.end());
+        datagram.insert(datagram.end(), duplicate.begin(), duplicate.end());
+        datagram.insert(datagram.end(), next.begin(), next.end());
+
+        ret = coalesced_arrange.produce((sockaddr*)&coalesced_addr, addrlen, datagram.data(), datagram.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "parse a coalesced datagram containing a duplicate record number");
+        ret = coalesced_arrange.consume((sockaddr*)&coalesced_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 0 == seq && first == packet, __FUNCTION__,
+                          "preserve the first record while parsing the rest of the datagram");
+        ret = coalesced_arrange.consume((sockaddr*)&coalesced_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 1 == seq && next == packet, __FUNCTION__,
+                          "continue parsing and deliver the next distinct record after a duplicate");
+        ret = coalesced_arrange.consume((sockaddr*)&coalesced_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::empty == ret, __FUNCTION__, "do not enqueue the duplicate record a second time");
+    }
+
+    // Reordering state is isolated by peer address.
+    {
+        tls_session peer_session(session_type_t::dtls);
+        auto& peer_arrange = peer_session.get_dtls_record_arrange();
+        struct sockaddr_in peer_a;
+        struct sockaddr_in peer_b;
+        memset(&peer_a, 0, sizeof(peer_a));
+        memset(&peer_b, 0, sizeof(peer_b));
+        peer_a.sin_family = AF_INET;
+        peer_b.sin_family = AF_INET;
+        peer_a.sin_port = htons(84);
+        peer_b.sin_port = htons(85);
+        inet_pton(AF_INET, "127.0.0.1", &peer_a.sin_addr);
+        inet_pton(AF_INET, "127.0.0.1", &peer_b.sin_addr);
+
+        ret = peer_arrange.produce((sockaddr*)&peer_a, addrlen, seq1.data(), seq1.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "buffer a future record for peer A");
+        ret = peer_arrange.produce((sockaddr*)&peer_b, addrlen, seq0.data(), seq0.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept peer B's independent initial record");
+
+        ret = peer_arrange.consume((sockaddr*)&peer_b, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 0 == seq && seq0 == packet, __FUNCTION__,
+                          "consume peer B without being blocked by peer A's missing sequence");
+
+        ret = peer_arrange.consume((sockaddr*)&peer_a, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::not_ready == ret, __FUNCTION__, "keep peer A's sequence gap isolated");
+        ret = peer_arrange.produce((sockaddr*)&peer_a, addrlen, seq0.data(), seq0.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "fill peer A's independent sequence gap");
+        ret = peer_arrange.consume((sockaddr*)&peer_a, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 0 == seq, __FUNCTION__, "deliver peer A's missing initial record");
+        ret = peer_arrange.consume((sockaddr*)&peer_a, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 1 == seq, __FUNCTION__, "deliver peer A's buffered future record");
+    }
+
+    // A full out-of-order queue must still admit the next expected record.
+    {
+        tls_session window_session(session_type_t::dtls);
+        auto& window_arrange = window_session.get_dtls_record_arrange();
+        struct sockaddr_in window_addr;
+        memset(&window_addr, 0, sizeof(window_addr));
+        window_addr.sin_family = AF_INET;
+        window_addr.sin_port = htons(83);
+        inet_pton(AF_INET, "127.0.0.1", &window_addr.sin_addr);
+
+        binary_stream future_builder;
+        future_builder.set_endian(true);
+        for (uint64 future_seq = 1; future_seq <= 101; ++future_seq) {
+            future_builder.append(static_cast<uint8>(tls_content_type_t::handshake)).append(uint16(0xfefd)).append(uint16(0));
+            for (int shift = 40; shift >= 0; shift -= 8) {
+                future_builder.append(static_cast<uint8>((future_seq >> shift) & 0xff));
+            }
+            future_builder.append(uint16(0));
+        }
+        binary_t future_datagram = future_builder.get();
+        ret = window_arrange.produce((sockaddr*)&window_addr, addrlen, future_datagram.data(), future_datagram.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "buffer a full window of future DTLS records");
+
+        binary_t expected = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 00 00 00");
+        ret = window_arrange.produce((sockaddr*)&window_addr, addrlen, expected.data(), expected.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept the next expected record when the future-record queue is full");
+
+        ret = window_arrange.consume((sockaddr*)&window_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 0 == seq, __FUNCTION__,
+                          "deliver the missing expected record instead of remaining blocked by a full queue");
+        for (uint64 expected_seq = 1; expected_seq <= 100; ++expected_seq) {
+            ret = window_arrange.consume((sockaddr*)&window_addr, addrlen, epoch, seq, packet);
+            _test_case.assert(errorcode_t::success == ret && 0 == epoch && expected_seq == seq, __FUNCTION__,
+                              "resume ordered delivery within the bounded future-record window");
+        }
+        ret = window_arrange.consume((sockaddr*)&window_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::empty == ret, __FUNCTION__, "drop records beyond the 100-record reorder window");
+    }
+
+    // Buffer the next epoch until the current epoch's CCS is consumed,
+    // then reject delayed records from the previous epoch.
+    {
+        tls_session epoch_session(session_type_t::dtls);
+        auto& epoch_arrange = epoch_session.get_dtls_record_arrange();
+        struct sockaddr_in epoch_addr;
+        memset(&epoch_addr, 0, sizeof(epoch_addr));
+        epoch_addr.sin_family = AF_INET;
+        epoch_addr.sin_port = htons(86);
+        inet_pton(AF_INET, "127.0.0.1", &epoch_addr.sin_addr);
+
+        binary_t epoch0_seq0 = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 00 00 00");
+        binary_t epoch0_ccs = base16_decode_rfc("14 fe fd 00 00 00 00 00 00 00 01 00 01 01");
+        binary_t epoch1_seq0 = base16_decode_rfc("16 fe fd 00 01 00 00 00 00 00 00 00 00");
+        binary_t epoch1_seq1 = base16_decode_rfc("16 fe fd 00 01 00 00 00 00 00 01 00 00");
+
+        ret = epoch_arrange.produce((sockaddr*)&epoch_addr, addrlen, epoch1_seq1.data(), epoch1_seq1.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "buffer an out-of-order record from the next epoch");
+        ret = epoch_arrange.produce((sockaddr*)&epoch_addr, addrlen, epoch0_seq0.data(), epoch0_seq0.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "queue the current epoch's initial record");
+        ret = epoch_arrange.produce((sockaddr*)&epoch_addr, addrlen, epoch1_seq0.data(), epoch1_seq0.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "queue the next epoch's initial record");
+        ret = epoch_arrange.produce((sockaddr*)&epoch_addr, addrlen, epoch0_ccs.data(), epoch0_ccs.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "queue the current epoch's ChangeCipherSpec");
+
+        ret = epoch_arrange.consume((sockaddr*)&epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 0 == seq, __FUNCTION__, "deliver the current epoch record before changing epochs");
+        ret = epoch_arrange.consume((sockaddr*)&epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 1 == seq, __FUNCTION__, "deliver ChangeCipherSpec as the final record of the current epoch");
+        ret = epoch_arrange.consume((sockaddr*)&epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 1 == epoch && 0 == seq, __FUNCTION__, "advance to the buffered next epoch after ChangeCipherSpec");
+        ret = epoch_arrange.consume((sockaddr*)&epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 1 == epoch && 1 == seq, __FUNCTION__, "resume ordered delivery within the new epoch");
+
+        binary_t stale_epoch_record = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 02 00 00");
+        binary_t current_epoch_record = base16_decode_rfc("16 fe fd 00 01 00 00 00 00 00 02 00 00");
+        ret = epoch_arrange.produce((sockaddr*)&epoch_addr, addrlen, stale_epoch_record.data(), stale_epoch_record.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "ignore a delayed record from the previous epoch");
+        ret = epoch_arrange.produce((sockaddr*)&epoch_addr, addrlen, current_epoch_record.data(), current_epoch_record.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept the next expected record in the current epoch");
+        ret = epoch_arrange.consume((sockaddr*)&epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 1 == epoch && 2 == seq, __FUNCTION__, "deliver the current epoch record without being blocked by stale traffic");
+        ret = epoch_arrange.consume((sockaddr*)&epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::empty == ret, __FUNCTION__, "leave no stale previous-epoch record queued");
+    }
+
+    // A coalesced datagram may span the current epoch's CCS transition.
+    {
+        tls_session coalesced_epoch_session(session_type_t::dtls);
+        auto& coalesced_epoch_arrange = coalesced_epoch_session.get_dtls_record_arrange();
+        struct sockaddr_in coalesced_epoch_addr;
+        memset(&coalesced_epoch_addr, 0, sizeof(coalesced_epoch_addr));
+        coalesced_epoch_addr.sin_family = AF_INET;
+        coalesced_epoch_addr.sin_port = htons(88);
+        inet_pton(AF_INET, "127.0.0.1", &coalesced_epoch_addr.sin_addr);
+
+        binary_t next_epoch_seq1 = base16_decode_rfc("16 fe fd 00 01 00 00 00 00 00 01 00 01 11");
+        binary_t current_epoch_seq0 = base16_decode_rfc("16 fe fd 00 00 00 00 00 00 00 00 00 01 00");
+        binary_t next_epoch_seq0 = base16_decode_rfc("16 fe fd 00 01 00 00 00 00 00 00 00 01 10");
+        binary_t current_epoch_ccs = base16_decode_rfc("14 fe fd 00 00 00 00 00 00 00 01 00 01 01");
+        binary_t datagram;
+        datagram.insert(datagram.end(), next_epoch_seq1.begin(), next_epoch_seq1.end());
+        datagram.insert(datagram.end(), current_epoch_seq0.begin(), current_epoch_seq0.end());
+        datagram.insert(datagram.end(), next_epoch_seq0.begin(), next_epoch_seq0.end());
+        datagram.insert(datagram.end(), current_epoch_ccs.begin(), current_epoch_ccs.end());
+
+        ret = coalesced_epoch_arrange.produce((sockaddr*)&coalesced_epoch_addr, addrlen, datagram.data(), datagram.size());
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "parse a coalesced datagram spanning a DTLS epoch transition");
+        ret = coalesced_epoch_arrange.consume((sockaddr*)&coalesced_epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 0 == seq && current_epoch_seq0 == packet, __FUNCTION__, "deliver the current epoch record first");
+        ret = coalesced_epoch_arrange.consume((sockaddr*)&coalesced_epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 0 == epoch && 1 == seq && current_epoch_ccs == packet, __FUNCTION__,
+                          "consume the current epoch CCS before advancing");
+        ret = coalesced_epoch_arrange.consume((sockaddr*)&coalesced_epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 1 == epoch && 0 == seq && next_epoch_seq0 == packet, __FUNCTION__,
+                          "deliver the first record from the next epoch after CCS");
+        ret = coalesced_epoch_arrange.consume((sockaddr*)&coalesced_epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::success == ret && 1 == epoch && 1 == seq && next_epoch_seq1 == packet, __FUNCTION__,
+                          "preserve sequence ordering for remaining next-epoch records");
+        ret = coalesced_epoch_arrange.consume((sockaddr*)&coalesced_epoch_addr, addrlen, epoch, seq, packet);
+        _test_case.assert(errorcode_t::empty == ret, __FUNCTION__, "empty after coalesced epoch transition delivery");
+    }
+
     // Verify tls_records::read propagates a malformed DTLS record instead of
     // silently accepting the datagram.
     {

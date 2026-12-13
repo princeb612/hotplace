@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_push_promise.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 PUSH_PROMISE frame declaration for associating a push identifier
+ *         with a promised request field section.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 7.2.5.  PUSH_PROMISE
+ * @brief HTTP/3 PUSH_PROMISE frame.
+ * @details Represents a server-push promise on a request stream. The current header
+ *          exposes the frame type and inherited wire read/write operations.
+ * @see RFC 9114 §7.2.5 PUSH_PROMISE
  */
 class HOTPLACE_NET_API http3_frame_push_promise : public http3_frame {
    public:

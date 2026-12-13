@@ -62,10 +62,10 @@ class HOTPLACE_BASE_API ansi_string : public stream_t {
 
     /**
      * @brief replace
-     * @param const char* from [in]
-     * @param const char* to [in]
-     * @param size_t begin [inopt]
-     * @param int flag [inopt] bufferio_flag_t::run_once
+     * @param[in] from - (const char*)
+     * @param[in] to - (const char*)
+     * @param[in] begin - (size_t optional)
+     * @param[in] flag - (int optional) bufferio_flag_t::run_once
      */
     return_t replace(const char* from, const char* to, size_t begin = 0, int flag = 0);
     ansi_string substr(size_t begin, size_t len);
@@ -81,9 +81,9 @@ class HOTPLACE_BASE_API ansi_string : public stream_t {
     size_t find_not_last_of(const char* find) const;
     /**
      * @brief
-     * @param size_t pos [in] current position
-     * @param size_t* brk [out] next line position
-     * @param ansi_string& line [out] temporary
+     * @param[in] pos - (size_t) current position
+     * @param[out] brk - (size_t*) next line position
+     * @param[out] line - (ansi_string&) temporary
      * @example
      *        size_t pos = 0;
      *        size_t brk = 0;

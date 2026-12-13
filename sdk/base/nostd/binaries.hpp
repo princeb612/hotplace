@@ -15,6 +15,7 @@
 
 #include <functional>
 #include <hotplace/sdk/base/basic/types.hpp>
+#include <hotplace/sdk/base/nostd/binary.hpp>
 #include <hotplace/sdk/base/nostd/range_set.hpp>
 
 namespace hotplace {
@@ -48,10 +49,10 @@ class t_binaries {
 
     /**
      * @brief   assign
-     * @param   T id [in]
-     * @param   const byte_t* stream [in]
-     * @param   size_t size [in]
-     * @param   uint32 flags [inopt] bin_set_fin
+     * @param[in] id - (T)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] flags - (uint32 optional) bin_set_fin
      */
     void assign(T id, const byte_t* stream, size_t size, uint32 flags = 0) {
         if (stream && size) {
@@ -67,9 +68,9 @@ class t_binaries {
         }
     }
     /**
-     * @param   T id [in]
-     * @param   const binary_t& bin [in]
-     * @param   uint32 flags [inopt]
+     * @param[in] id - (T)
+     * @param[in] bin - (const binary_t&)
+     * @param[in] flags - (uint32 optional)
      */
     void assign(T id, const binary_t& bin, uint32 flags = 0) { assign(id, bin.data(), bin.size(), flags); }
     void assign(T id, binary_t&& bin, uint32 flags = 0) {
@@ -87,10 +88,10 @@ class t_binaries {
 
     /**
      * @brief   append
-     * @param   T id [in]
-     * @param   const byte_t* stream [in]
-     * @param   size_t size [in]
-     * @param   uint32 flags [inopt] bin_set_fin
+     * @param[in] id - (T)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] flags - (uint32 optional) bin_set_fin
      */
     void append(T id, const byte_t* stream, size_t size, uint32 flags = 0) {
         if (stream && size) {
@@ -106,18 +107,18 @@ class t_binaries {
         }
     }
     /**
-     * @param   T id [in]
-     * @param   const binary_t& bin [in]
+     * @param[in] id - (T)
+     * @param[in] bin - (const binary_t&)
      */
     void append(T id, const binary_t& bin) { append(id, bin.data(), bin.size()); }
 
     /**
      * @brief   write
-     * @param   T id [in]
-     * @param   size_t offset [in]
-     * @param   const byte_t* stream [in]
-     * @param   size_t size [in]
-     * @param   uint32 flags [inopt] bin_set_fin
+     * @param[in] id - (T)
+     * @param[in] offset - (size_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] flags - (uint32 optional) bin_set_fin
      */
     return_t write(T id, size_t offset, const byte_t* stream, size_t size, uint32 flags = 0) {
         return_t ret = errorcode_t::success;
@@ -140,22 +141,22 @@ class t_binaries {
         return ret;
     }
     /**
-     * @param   T id [in]
-     * @param   size_t offset [in]
-     * @param   const binary_t& bin [in]
-     * @param   uint32 flags [inopt]
+     * @param[in] id - (T)
+     * @param[in] offset - (size_t)
+     * @param[in] bin - (const binary_t&)
+     * @param[in] flags - (uint32 optional)
      */
     return_t write(T id, size_t offset, const binary_t& bin, uint32 flags = 0) { return write(id, offset, bin.data(), bin.size(), flags); }
 
     /**
      * @brief   get
-     * @param   T id [in]
+     * @param[in] id - (T)
      */
     const binary_t& get(T id) { return _map[id].bin; }
 
     /**
      * @brief   get (const)
-     * @param   T id [in]
+     * @param[in] id - (T)
      * @return  const binary_t&; an empty binary when the id is not present
      */
     const binary_t& get(T id) const {
@@ -166,7 +167,7 @@ class t_binaries {
 
     /**
      * @brief   erase
-     * @param   T id [in]
+     * @param[in] id - (T)
      */
     void erase(T id) {
         critical_section_guard guard(_lock);
@@ -182,6 +183,31 @@ class t_binaries {
     }
 
     /**
+     * @brief Erase entries selected by a predicate after overwriting their active bytes.
+     * @details The predicate receives each entry ID while the container lock is held.
+     *          It must not call back into this container. Entries marked bin_keep_entry
+     *          are securely cleared but remain present.
+     */
+    template <typename F>
+    void erase_secure_if(F predicate) {
+        critical_section_guard guard(_lock);
+        for (auto iter = _map.begin(); iter != _map.end();) {
+            if (predicate(iter->first)) {
+                auto& entry = iter->second;
+                detail::erase_secure(entry.bin);
+                if (bin_keep_entry & entry.flags) {
+                    entry.clear();
+                    ++iter;
+                } else {
+                    iter = _map.erase(iter);
+                }
+            } else {
+                ++iter;
+            }
+        }
+    }
+
+    /**
      * @brief Erase an entry after overwriting its active bytes.
      * @details Use for key material that must not remain in the released vector storage.
      */
@@ -190,10 +216,7 @@ class t_binaries {
         auto iter = _map.find(id);
         if (_map.end() != iter) {
             auto& entry = iter->second;
-            volatile byte_t* data = entry.bin.data();
-            for (size_t i = 0; i < entry.bin.size(); ++i) {
-                data[i] = 0;
-            }
+            detail::erase_secure(entry.bin);
             if (bin_keep_entry & entry.flags) {
                 entry.clear();
             } else {
@@ -204,8 +227,8 @@ class t_binaries {
 
     /**
      * @brief   move an entry from one id to another
-     * @param   T from [in]
-     * @param   T to [in]
+     * @param[in] from - (T)
+     * @param[in] to - (T)
      * @remarks The complete entry, including tag and flags, is transferred.
      *          An existing destination entry is replaced. The source id is
      *          removed even when bin_keep_entry is set; that flag moves with
@@ -244,7 +267,7 @@ class t_binaries {
 
     /**
      * @brief   is fragmented
-     * @param   T id [in]
+     * @param[in] id - (T)
      */
     bool is_fragmented(T id) {
         bool ret = false;
@@ -269,10 +292,10 @@ class t_binaries {
 
     /**
      * @brief   produce
-     * @param   T id [in]
-     * @param   const byte_t* stream [in]
-     * @param   size_t size [in]
-     * @param   uint32 flags [inopt] bin_trunc, bin_set_fin
+     * @param[in] id - (T)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] flags - (uint32 optional) bin_trunc, bin_set_fin
      */
     return_t produce(T id, const byte_t* stream, size_t size, uint32 flags = 0) {
         return_t ret = errorcode_t::success;
@@ -285,9 +308,9 @@ class t_binaries {
     }
     /**
      * @brief   produce
-     * @param   T id [in]
-     * @param   const binary_t& bin [in]
-     * @param   uint32 flags [inopt] bin_trunc, bin_set_fin
+     * @param[in] id - (T)
+     * @param[in] bin - (const binary_t&)
+     * @param[in] flags - (uint32 optional) bin_trunc, bin_set_fin
      */
     return_t produce(T id, const binary_t& bin, uint32 flags = 0) {
         return_t ret = errorcode_t::success;
@@ -300,25 +323,25 @@ class t_binaries {
     }
     /**
      * @brief   produce
-     * @param   T id [in]
-     * @param   size_t offset [in]
-     * @param   const byte_t* stream [in]
-     * @param   size_t size [in]
-     * @param   uint32 flags [inopt] bin_trunc, bin_set_fin
+     * @param[in] id - (T)
+     * @param[in] offset - (size_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] flags - (uint32 optional) bin_trunc, bin_set_fin
      */
     return_t produce(T id, size_t offset, const byte_t* stream, size_t size, uint32 flags = 0) { return write(id, offset, stream, size, flags); }
     /**
      * @brief   produce
-     * @param   T id [in]
-     * @param   size_t offset [in]
-     * @param   const binary_t& bin [in]
-     * @param   uint32 flags [inopt] bin_trunc, bin_set_fin
+     * @param[in] id - (T)
+     * @param[in] offset - (size_t)
+     * @param[in] bin - (const binary_t&)
+     * @param[in] flags - (uint32 optional) bin_trunc, bin_set_fin
      */
     return_t produce(T id, size_t offset, const binary_t& bin, uint32 flags = 0) { return write(id, offset, bin.data(), bin.size(), flags); }
     /**
      * @brief   peek
-     * @param   T id [in]
-     * @param   binary_t& bin [out]
+     * @param[in] id - (T)
+     * @param[out] bin - (binary_t&)
      */
     return_t peek(T id, binary_t& bin) {
         return_t ret = errorcode_t::success;
@@ -338,8 +361,8 @@ class t_binaries {
 
     /**
      * @brief   consume
-     * @param   T id [in]
-     * @param   binary_t& bin [out]
+     * @param[in] id - (T)
+     * @param[out] bin - (binary_t&)
      */
     return_t consume(T id, binary_t& bin) {
         return_t ret = errorcode_t::success;
@@ -364,8 +387,8 @@ class t_binaries {
     }
     /**
      * @brief   consume
-     * @param   T id [in]
-     * @param   size_t size [in]
+     * @param[in] id - (T)
+     * @param[in] size - (size_t)
      */
     return_t consume(T id, size_t size) {
         return_t ret = errorcode_t::success;
@@ -390,9 +413,9 @@ class t_binaries {
     }
     /**
      * @brief   consume
-     * @param   T id [in]
-     * @param   return_t(const binary_t&, size_t&) [in]
-     * @param   uint32 flags [inopt]
+     * @param[in] id - (T)
+     * @param[in] func - (F) Callback receiving the queued binary and the number of bytes to consume.
+     * @param[in] flags - (uint32 optional)
      */
     template <typename F>
     return_t consume(T id, F func, uint32 flags = 0) {
@@ -431,9 +454,9 @@ class t_binaries {
 
     /**
      * @brief   reserve
-     * @param   T id [in]
-     * @param   const TAG& tag [in]
-     * @param   uint32 flags [inopt] bin_wait_fin
+     * @param[in] id - (T)
+     * @param[in] tag - (const TAG&)
+     * @param[in] flags - (uint32 optional) bin_wait_fin
      */
     bool reserve(T id, const TAG& tag, uint32 flags = 0) {
         bool ret = false;
@@ -450,7 +473,7 @@ class t_binaries {
 
     /**
      * @brief   exist
-     * @param   T id [in]
+     * @param[in] id - (T)
      */
     bool exist(T id) const {
         bool ret = false;
@@ -464,8 +487,8 @@ class t_binaries {
 
     /**
      * @brief   tag
-     * @param   T id [in]
-     * @param   const TAG& tag [in]
+     * @param[in] id - (T)
+     * @param[in] tag - (const TAG&)
      */
     return_t set_tag(uint64 id, const TAG& tag) {
         return_t ret = errorcode_t::success;
@@ -481,8 +504,8 @@ class t_binaries {
 
     /**
      * @brief   tag
-     * @param   T id [in]
-     * @param   TAG& tag [out]
+     * @param[in] id - (T)
+     * @param[out] tag - (TAG&)
      */
     return_t get_tag(uint64 id, TAG& tag) const {
         return_t ret = errorcode_t::success;
@@ -496,7 +519,7 @@ class t_binaries {
         return ret;
     }
     /**
-     * @param   void(const T&, const binary_t&) [in]
+     * @param[in] func - (F) Callback invoked for each stored ID and binary value.
      */
     template <typename F>
     void for_each(F func) {

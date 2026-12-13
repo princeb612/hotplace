@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_pre_shared_key.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Role-specific TLS pre_shared_key extension codecs for ClientHello PSK
+ *         identities/binders and ServerHello selected_identity.
  *
  * Revision History
  * Date         Name                Description
@@ -36,20 +37,27 @@ class HOTPLACE_NET_API tls_extension_psk : public tls_extension {
  * calculation, plus the offered identities and associated PSK material.
  * It also tracks expired ticket identities and can suppress the PSK extension
  * after a retry path has made the configured offer ineligible.
+ * @example
+ *          size_t binder_offset = client_psk.get_binder_list_offset();
+ *          // The binder calculation uses the ClientHello transcript truncated at this offset.
  */
 class HOTPLACE_NET_API tls_extension_client_psk : public tls_extension_psk {
    public:
     tls_extension_client_psk(tls_handshake* handshake);
     virtual ~tls_extension_client_psk();
 
+    /** @brief Return the byte offset at which the binder list begins in ClientHello. */
     size_t get_binder_list_offset() const;
+    /** @brief Suppress serialization of this PSK offer when the offer is no longer eligible. */
     void set_suppressed(bool suppressed);
+    /** @brief Return whether the PSK extension is currently suppressed. */
     bool is_suppressed() const;
     uint16 get_identity_count() const;
     const std::vector<binary_t>& get_binder_psks() const;
     const std::vector<uint16>& get_binder_cipher_suites() const;
     const std::vector<uint8>& get_binder_legacy_singleton_flags() const;
     const std::vector<uint8>& get_binder_external_psk_flags() const;
+    const std::vector<uint8>& get_binder_imported_psk_flags() const;
     const std::vector<binary_t>& get_identities() const;
     void retire_expired_tickets();
 
@@ -70,6 +78,7 @@ class HOTPLACE_NET_API tls_extension_client_psk : public tls_extension_psk {
     std::vector<uint16> _binder_cipher_suites;
     std::vector<uint8> _binder_legacy_singleton_flags;
     std::vector<uint8> _binder_external_psk_flags;
+    std::vector<uint8> _binder_imported_psk_flags;
     std::vector<binary_t> _expired_ticket_identities;
     binary_t _expired_legacy_ticket_identity;
     bool _suppressed;
@@ -87,7 +96,9 @@ class HOTPLACE_NET_API tls_extension_server_psk : public tls_extension_psk {
    public:
     tls_extension_server_psk(tls_handshake* handshake);
     virtual ~tls_extension_server_psk();
+    /** @brief Return the server-selected index into the ClientHello identity list. */
     uint16 get_selected_identity() const;
+    /** @brief Set the selected ClientHello PSK identity index for ServerHello. */
     void set_selected_identity(uint16 selected_identity);
 
    protected:

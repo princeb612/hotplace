@@ -141,8 +141,166 @@ static void test_tls_record_read_preserves_consumed_cursor_on_warn_retry() {
     record->release();
 }
 
+static void test_tls_records_read_coalesced_tls12_protected_application_data() {
+    // Scenario under test: TCP delivers two independently protected TLS 1.2 application-data records in one input buffer.
+    // Action: serialize both records with one directional AES-GCM write state, then parse them with a matching read state.
+    // Expected: decrypt both records in order and preserve their distinct plaintext payloads.
+    _test_case.begin("TLS 1.2 reader accepts coalesced protected application-data records");
+
+    auto configure = [](tls_session& session) {
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_2);
+        protection.set_flow(tls_flow_t::one_rtt);
+        protection.set_cipher_suite(0xc02f);  // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        protection.get_secrets().assign(tls_secret_t::client_key, binary_t(16, 0x11));
+        protection.get_secrets().assign(tls_secret_t::client_iv, binary_t(4, 0x21));
+        protection.get_secrets().assign(tls_secret_t::server_key, binary_t(16, 0x12));
+        protection.get_secrets().assign(tls_secret_t::server_iv, binary_t(4, 0x22));
+        session.get_keyvalue().set(session_tls_version, tls1_2);
+        session.update_session_status(session_status_server_key_exchange);
+        session.update_session_status(session_status_client_key_exchange);
+        auto& info = session.get_session_info(from_client);
+        info.set_active_cipher_suite(0xc02f);
+        info.begin_protection();
+        info.set_status(tls_handshake_type_t::finished);
+        session.update_session_status(session_status_server_finished);
+    };
+
+    const binary_t first_plaintext{'f', 'i', 'r', 's', 't'};
+    const binary_t second_plaintext{'s', 'e', 'c', 'o', 'n', 'd'};
+
+    tls_session writer(session_type_t::tls);
+    configure(writer);
+    tls_record_application_data first(&writer, first_plaintext);
+    tls_record_application_data second(&writer, second_plaintext);
+    binary_t first_wire;
+    binary_t second_wire;
+    return_t ret = first.write(from_client, first_wire);
+    _test_case.test(ret, __FUNCTION__, "encrypt the first TLS 1.2 application-data record");
+    ret = second.write(from_client, second_wire);
+    _test_case.test(ret, __FUNCTION__, "encrypt the second TLS 1.2 application-data record");
+
+    binary_t coalesced_wire;
+    binary_append(coalesced_wire, first_wire);
+    binary_append(coalesced_wire, second_wire);
+
+    tls_session reader(session_type_t::tls);
+    configure(reader);
+    tls_records records;
+    ret = records.read(&reader, from_client, coalesced_wire);
+    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "decrypt both protected records from one coalesced input buffer");
+    _test_case.assert(2 == records.size(), __FUNCTION__, "publish exactly two protected records");
+    _test_case.assert(2 == reader.get_recordno(from_client), __FUNCTION__, "advance the inbound directional sequence for both records");
+    if (2 == records.size()) {
+        auto first_record = static_cast<tls_record_application_data*>(records[0]);
+        auto second_record = static_cast<tls_record_application_data*>(records[1]);
+        _test_case.assert(first_plaintext == first_record->get_binary(), __FUNCTION__, "recover the first record plaintext");
+        _test_case.assert(second_plaintext == second_record->get_binary(), __FUNCTION__, "recover the second record plaintext");
+    }
+}
+
+static void test_tls_records_read_coalesced_tls13_protected_application_data() {
+    // Scenario under test: TCP delivers two independently protected TLS 1.3 application-data records in one input buffer.
+    // Action: serialize both records with one directional AES-GCM write state, then parse them with a matching read state.
+    // Expected: decrypt both records in order and preserve their distinct plaintext payloads and sequence progression.
+    _test_case.begin("TLS 1.3 reader accepts coalesced protected application-data records");
+
+    const binary_t first_plaintext{'f', 'i', 'r', 's', 't'};
+    const binary_t second_plaintext{'s', 'e', 'c', 'o', 'n', 'd'};
+
+    tls_session writer(session_type_t::tls);
+    test_configure_tls13_inner_plaintext_session(writer);
+    tls_record_application_data first(&writer, first_plaintext);
+    tls_record_application_data second(&writer, second_plaintext);
+    binary_t first_wire;
+    binary_t second_wire;
+    return_t ret = first.write(from_client, first_wire);
+    _test_case.test(ret, __FUNCTION__, "encrypt the first TLS 1.3 application-data record");
+    ret = second.write(from_client, second_wire);
+    _test_case.test(ret, __FUNCTION__, "encrypt the second TLS 1.3 application-data record");
+
+    binary_t coalesced_wire;
+    binary_append(coalesced_wire, first_wire);
+    binary_append(coalesced_wire, second_wire);
+
+    tls_session reader(session_type_t::tls);
+    test_configure_tls13_inner_plaintext_session(reader);
+    tls_records records;
+    ret = records.read(&reader, from_client, coalesced_wire);
+    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "decrypt both protected TLS 1.3 records from one coalesced input buffer");
+    _test_case.assert(2 == records.size(), __FUNCTION__, "publish exactly two protected TLS 1.3 records");
+    _test_case.assert(2 == reader.get_recordno(from_client), __FUNCTION__, "advance the inbound TLS 1.3 directional sequence for both records");
+    if (2 == records.size()) {
+        auto first_record = static_cast<tls_record_application_data*>(records[0]);
+        auto second_record = static_cast<tls_record_application_data*>(records[1]);
+        _test_case.assert(first_plaintext == first_record->get_binary(), __FUNCTION__, "recover the first TLS 1.3 application payload");
+        _test_case.assert(second_plaintext == second_record->get_binary(), __FUNCTION__, "recover the second TLS 1.3 application payload");
+    }
+}
+
+static void test_tls_record_read_handles_transport_fragment_boundaries() {
+    // Scenario under test: TCP splits one TLS record across transport reads.
+    // Action: retry parsing with a partial header, a partial body, and then the complete record.
+    // Expected: preserve the input cursor on incomplete input and accept the complete record.
+    _test_case.begin("TLS record reader preserves the cursor across fragmented transport input");
+
+    tls_session session(session_type_t::tls);
+    session.get_tls_protection().set_tls_version(tls1_2);
+    tls_record_alert record(&session);
+
+    const binary_t wire{0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x5a};
+    size_t pos = 0;
+
+    return_t ret = record.read(from_client, wire.data(), 4, pos);
+    _test_case.assert(errorcode_t::no_more == ret, __FUNCTION__, "report an incomplete TLS record header");
+    _test_case.assert(0 == pos, __FUNCTION__, "restore the cursor after an incomplete header");
+
+    pos = 0;
+    ret = record.read(from_client, wire.data(), 6, pos);
+    _test_case.assert(errorcode_t::bad_data == ret, __FUNCTION__, "report an incomplete TLS record body");
+    _test_case.assert(0 == pos, __FUNCTION__, "restore the cursor after an incomplete body");
+
+    pos = 0;
+    ret = record.read(from_client, wire.data(), wire.size(), pos);
+    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "accept the complete record after transport reassembly");
+    _test_case.assert(wire.size() == pos, __FUNCTION__, "consume exactly one complete TLS record");
+    _test_case.assert(tls_alertdesc_t::user_canceled == record.get_desc(), __FUNCTION__, "decode the alert body after reassembly");
+}
+
+static void test_tls_records_read_coalesced_tls12_records() {
+    // Scenario under test: TCP delivers two complete TLS records in one input buffer.
+    // Action: pass two valid plaintext Alert records through tls_records::read().
+    // Expected: consume both records in order and publish both records exactly once.
+    // Exclusions: protected application data, partial trailing records, and socket buffering.
+    _test_case.begin("TLS record reader accepts coalesced records in one input buffer");
+
+    tls_session session(session_type_t::tls);
+    session.get_tls_protection().set_tls_version(tls1_2);
+    session.get_tls_protection().set_flow(tls_flow_t::one_rtt);
+
+    const binary_t wire{
+        0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x5a, 0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x5a,
+    };
+
+    tls_records records;
+    return_t ret = records.read(&session, from_client, wire);
+    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "parse both complete records from one coalesced input buffer");
+    _test_case.assert(2 == records.size(), __FUNCTION__, "publish exactly two records");
+    if (2 == records.size()) {
+        _test_case.assert(tls_content_type_t::alert == records[0]->get_type(), __FUNCTION__, "preserve the first record content type");
+        _test_case.assert(tls_content_type_t::alert == records[1]->get_type(), __FUNCTION__, "preserve the second record content type");
+    }
+}
+
 void testcase_gpt_record_transport() {
+    // Start with complete plaintext records, then exercise transport fragmentation.
+    test_tls_records_read_coalesced_tls12_records();
+    test_tls_record_read_handles_transport_fragment_boundaries();
+    // Add TLS 1.2 and TLS 1.3 protection and retry-cursor behavior.
+    test_tls_records_read_coalesced_tls12_protected_application_data();
+    test_tls_records_read_coalesced_tls13_protected_application_data();
     test_tls_record_read_preserves_consumed_cursor_on_warn_retry();
+    // Finish with writer/publisher callback failures and socket integration.
     test_tls_record_writer_propagates_send_callback_failure();
     test_dtls_record_publisher_propagates_fragment_send_failure();
     test_trial_tls_socket_send_propagates_record_failure();

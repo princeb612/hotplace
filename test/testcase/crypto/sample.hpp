@@ -16,9 +16,8 @@ struct OPTION : public CMDLINEOPTION {
     bool dump_keys;
     bool flag_slow_kdf;
     bool flag_argon2;
-    bool flag_ffdhe;
 
-    OPTION() : CMDLINEOPTION(), dump_keys(false), flag_slow_kdf(false), flag_argon2(false), flag_ffdhe(false) {}
+    OPTION() : CMDLINEOPTION(), dump_keys(false), flag_slow_kdf(false), flag_argon2(false) {}
 };
 
 extern t_shared_instance<t_cmdline_t<OPTION>> _cmdline;

@@ -25,16 +25,16 @@ namespace hotplace {
 
 /**
  * @brief   regular expression
- * @param   const std::string& input [in]
- * @param   const std::string& expr [in]
- * @param   size_t& pos [out]
- * @param   std::list<std::string>& tokens [out]
+ * @param[in] input - (const std::string&)
+ * @param[in] expr - (const std::string&)
+ * @param[out] pos - (size_t&)
+ * @param[out] tokens - (std::list<std::string>&)
  * @sa      split_url
  */
 HOTPLACE_BASE_API void regex_token(const std::string& input, const std::string& expr, size_t& pos, std::list<std::string>& tokens);
 HOTPLACE_BASE_API void regex_token(const char* input, size_t len, const char* expr, size_t& pos, std::list<range_t>& tokens);
 /**
- * @param std::list<std::map<size_t, range_t>>& tokens [out] smatch, cmatch role
+ * @param[out] tokens - (std::list<std::map<size_t, range_t>>&) smatch, cmatch role
  */
 HOTPLACE_BASE_API void regex_tokens(const char* input, size_t len, const char* expr, size_t& pos, std::list<std::map<size_t, range_t>>& tokens);
 

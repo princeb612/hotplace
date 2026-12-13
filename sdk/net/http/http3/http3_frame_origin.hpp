@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_origin.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/3 ORIGIN extension frame carrying origin information for connection
+ *         reuse and authority coalescing.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9412 The ORIGIN Extension in HTTP/3
+ * @brief HTTP/3 ORIGIN extension frame.
+ * @details Represents the ORIGIN extension frame defined by RFC 9412. The current
+ *          declaration exposes the frame type and inherited wire read/write interface.
+ * @see RFC 9412 The ORIGIN Extension in HTTP/3
  */
 class HOTPLACE_NET_API http3_frame_origin : public http3_frame {
    public:

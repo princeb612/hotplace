@@ -235,6 +235,26 @@ static void test_tls_group_policy_is_explicit() {
         return;
     }
 
+    auto crypto_advisor = crypto_advisor::get_instance();
+    tls_group_t unsupported_group = tls_group_t::unknown;
+    crypto_advisor->enum_tls_group([&](const hint_group_t* hint) {
+        if ((tls_group_t::unknown == unsupported_group) && (nullptr != hint) && (0 == (tls_flag_support & hint->flags))) {
+            unsupported_group = hint->group;
+        }
+    });
+    _test_case.assert((tls_group_t::unknown != unsupported_group) && tlsadvisor->test_tls_group(unsupported_group), __FUNCTION__,
+                      "unrestricted policy permits registered groups without local implementation support");
+    {
+        test_tls_group_policy_guard nested_policy_guard;
+        return_t nested_ret = tlsadvisor->set_tls_groups("x25519");
+        if (errorcode_t::success == nested_ret) {
+            nested_ret = tlsadvisor->set_tls_group_policy(tls_group_policy_t::restricted);
+        }
+        _test_case.test(nested_ret, __FUNCTION__, "temporarily restrict the process-wide policy inside a nested scope");
+    }
+    _test_case.assert((tls_group_t::unknown != unsupported_group) && tlsadvisor->test_tls_group(unsupported_group), __FUNCTION__,
+                      "restore the unrestricted policy for registered groups without local implementation support");
+
     ret = tlsadvisor->set_tls_groups("not-a-real-tls-group");
     _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "reject an unsupported group name");
     ret = tlsadvisor->set_tls_group_policy(tls_group_policy_t::restricted);
@@ -438,6 +458,371 @@ static void test_tls12_server_excludes_tls13_only_groups() {
                       "do not expose a TLS 1.3-only group as the first TLS 1.2 key-exchange candidate");
 }
 
+static bool test_gpt_clienthello_offers_supported_group(const binary_t& wire, tls_group_t expected_group) {
+    size_t extension_pos = 0;
+    size_t extension_size = 0;
+    if (false == test_find_client_hello_extension(wire, static_cast<uint16>(tls_extension_type_t::supported_groups), extension_pos, extension_size) ||
+        (extension_size < sizeof(uint16))) {
+        return false;
+    }
+
+    uint16 vector_length = test_read_u16(wire, extension_pos);
+    if ((0 != (vector_length & 1)) || (vector_length != extension_size - sizeof(uint16))) {
+        return false;
+    }
+
+    for (size_t offset = 0; offset < vector_length; offset += sizeof(uint16)) {
+        if (expected_group == static_cast<tls_group_t>(test_read_u16(wire, extension_pos + sizeof(uint16) + offset))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool test_gpt_clienthello_supported_groups_order(const binary_t& wire, std::list<tls_group_t>& groups) {
+    groups.clear();
+
+    size_t extension_pos = 0;
+    size_t extension_size = 0;
+    if (false == test_find_client_hello_extension(wire, static_cast<uint16>(tls_extension_type_t::supported_groups), extension_pos, extension_size) ||
+        (extension_size < sizeof(uint16))) {
+        return false;
+    }
+
+    const uint16 vector_length = test_read_u16(wire, extension_pos);
+    if ((0 != (vector_length & 1)) || (vector_length != extension_size - sizeof(uint16))) {
+        return false;
+    }
+
+    for (size_t offset = 0; offset < vector_length; offset += sizeof(uint16)) {
+        groups.push_back(static_cast<tls_group_t>(test_read_u16(wire, extension_pos + sizeof(uint16) + offset)));
+    }
+    return true;
+}
+
+static bool test_gpt_is_rfc10015_ffdh_cipher_suite(const tls_cipher_suite_t* hint) {
+    if ((nullptr == hint) || (nullptr == hint->name_iana)) {
+        return false;
+    }
+
+    const std::string name(hint->name_iana);
+    const bool ephemeral_ffdhe = (0 == name.find("TLS_DHE_")) || (0 == name.find("TLS_PSK_DHE_"));
+    const bool static_ffdh = (0 == name.find("TLS_DH_")) && (0 != name.find("TLS_DHE_"));
+    return static_ffdh || ephemeral_ffdhe;
+}
+
+static bool test_gpt_clienthello_offers_ffdh_cipher_suite(const binary_t& wire, bool& vector_valid) {
+    vector_valid = false;
+    test_tls_client_hello_view view{};
+    if ((false == test_parse_client_hello_view(wire, view)) || (view.record_end != wire.size()) || (view.handshake_end != view.record_end)) {
+        return false;
+    }
+
+    size_t pos = 9 + sizeof(uint16) + 32;
+    if (pos >= wire.size()) {
+        return false;
+    }
+    const uint8 session_id_length = wire[pos++];
+    if ((session_id_length > wire.size() - pos) || (wire.size() - pos - session_id_length < sizeof(uint16))) {
+        return false;
+    }
+    pos += session_id_length;
+
+    const uint16 cipher_suites_length = test_read_u16(wire, pos);
+    pos += sizeof(uint16);
+    if ((cipher_suites_length < sizeof(uint16)) || (0 != (cipher_suites_length & 1)) || (cipher_suites_length > wire.size() - pos)) {
+        return false;
+    }
+
+    vector_valid = true;
+    auto tlsadvisor = tls_advisor::get_instance();
+    for (size_t offset = 0; offset < cipher_suites_length; offset += sizeof(uint16)) {
+        const uint16 code = test_read_u16(wire, pos + offset);
+        if (test_gpt_is_rfc10015_ffdh_cipher_suite(tlsadvisor->hintof_cipher_suite(code))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool test_gpt_session_offers_ffdh_cipher_suite(tls_session& session) {
+    bool found = false;
+    auto tlsadvisor = tls_advisor::get_instance();
+    session.get_tls_protection().get_protection_context().for_each_cipher_suites([&](uint16 code, bool*) {
+        if (test_gpt_is_rfc10015_ffdh_cipher_suite(tlsadvisor->hintof_cipher_suite(code))) {
+            found = true;
+        }
+    });
+    return found;
+}
+
+class testable_rfc10015_server_hello : public tls_handshake_server_hello {
+   public:
+    using tls_handshake_server_hello::do_write_body;
+    using tls_handshake_server_hello::tls_handshake_server_hello;
+};
+
+static void test_tls12_server_rejects_rfc10015_ffdh_cipher_suites() {
+    // Scenario under test: a peer offers an RFC 10015 Table 1 static FFDH or Table 3 ephemeral FFDHE suite.
+    // Action: try every registered TLS_DH_* (excluding TLS_DHE_*) and TLS_DHE_*/TLS_PSK_DHE_* suite on TLS/DTLS 1.2 servers.
+    // Expected: the local suite policy rejects each suite before negotiated state is changed.
+    _test_case.begin("TLS and DTLS 1.2 servers reject RFC 10015 static and ephemeral FFDH cipher suites");
+
+    size_t matched_static_ffdh_suites = 0;
+    size_t matched_ephemeral_ffdhe_suites = 0;
+    auto assert_rejected = [&](const tls_cipher_suite_t& suite, session_type_t type, tls_version_t version) -> void {
+        tls_session session;
+        session.set_type(type);
+        session.get_tls_protection().set_tls_version(version);
+
+        _test_case.assert(0 == (tls_flag_support & suite.flags), __FUNCTION__, "keep RFC 10015 FFDH/FFDHE suite %s disabled", suite.name_iana);
+        auto& context = session.get_tls_protection().get_protection_context();
+        context.add_cipher_suite(suite.code);
+
+        testable_rfc10015_server_hello server_hello(&session);
+        return_t ret = server_hello.set_cipher_suite(suite.code);
+        _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "reject numeric server selection of %s", suite.name_iana);
+        _test_case.assert(0 == server_hello.get_cipher_suite(), __FUNCTION__, "leave negotiated cipher-suite state unchanged after numeric selection rejection");
+
+        session.get_keyvalue().set(session_debug_deprecated_ciphersuite, 1);
+        ret = server_hello.set_cipher_suite(suite.code);
+        _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "do not let the debug override select %s by code", suite.name_iana);
+        ret = server_hello.set_cipher_suite(suite.name_iana);
+        _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "do not let the debug override select %s by name", suite.name_iana);
+
+        session.get_tls_protection().set_cipher_suite(suite.code);
+        binary_t wire;
+        ret = server_hello.do_write_body(from_server, wire);
+        _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "refuse to serialize %s even when protection state was set directly", suite.name_iana);
+        _test_case.assert(wire.empty(), __FUNCTION__, "emit no ServerHello body for prohibited suite %s", suite.name_iana);
+    };
+
+    for (size_t i = 0; i < sizeof_tls_cipher_suites; ++i) {
+        const auto& suite = tls_cipher_suites[i];
+        if (nullptr == suite.name_iana) {
+            continue;
+        }
+
+        const std::string name(suite.name_iana);
+        bool static_ffdh = (0 == name.find("TLS_DH_")) && (0 != name.find("TLS_DHE_"));
+        bool ephemeral_ffdhe = (0 == name.find("TLS_DHE_")) || (0 == name.find("TLS_PSK_DHE_"));
+        if ((false == static_ffdh) && (false == ephemeral_ffdhe)) {
+            continue;
+        }
+
+        if (static_ffdh) {
+            ++matched_static_ffdh_suites;
+        }
+        if (ephemeral_ffdhe) {
+            ++matched_ephemeral_ffdhe_suites;
+        }
+        assert_rejected(suite, session_type_t::tls, tls1_2);
+        assert_rejected(suite, session_type_t::dtls, dtls1_2);
+    }
+
+    _test_case.assert(0 < matched_static_ffdh_suites, __FUNCTION__, "find the RFC 10015 Table 1 static FFDH cipher-suite registry entries");
+    _test_case.assert(0 < matched_ephemeral_ffdhe_suites, __FUNCTION__, "find the RFC 10015 Table 3 ephemeral FFDHE cipher-suite registry entries");
+}
+
+static void test_tls13_keyshare_material_cleanup() {
+    tls_session session;
+    auto& protection = session.get_tls_protection();
+    auto& keyshare = protection.get_key();
+    crypto_keyexchange keyexchange;
+
+    auto ret = keyexchange.keygen(tls_group_t::ffdhe2048, &keyshare, KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE);
+    _test_case.test(ret, __FUNCTION__, "generate a client FFDHE key share");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    const EVP_PKEY* pkey = keyshare.find(KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE);
+    _test_case.assert(nullptr != pkey, __FUNCTION__, "retain the generated private key before cleanup");
+    if (nullptr == pkey) {
+        return;
+    }
+
+    const char* aliases[] = {
+        KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC,
+        KID_TLS_SERVERHELLO_KEYSHARE_PRIVATE,
+        KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC,
+        "unrelated-key",
+    };
+    for (const auto alias : aliases) {
+        ret = keyshare.add((EVP_PKEY*)pkey, alias, true);
+        _test_case.test(ret, __FUNCTION__, "add a key-share alias for cleanup coverage");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+    }
+
+    binary_t shared_secret(32, 0x5a);
+    protection.get_secrets().assign(tls_secret_t::shared_secret, shared_secret);
+    protection.get_protection_context().add_keyshare_group(tls_group_t::ffdhe2048);
+
+    protection.clear_keyshare_material();
+
+    _test_case.assert(nullptr == keyshare.find(KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE), __FUNCTION__, "erase the client private key share");
+    _test_case.assert(nullptr == keyshare.find(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC), __FUNCTION__, "erase the client public key share");
+    _test_case.assert(nullptr == keyshare.find(KID_TLS_SERVERHELLO_KEYSHARE_PRIVATE), __FUNCTION__, "erase the server private key share");
+    _test_case.assert(nullptr == keyshare.find(KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC), __FUNCTION__, "erase the server public key share");
+    _test_case.assert(nullptr != keyshare.find("unrelated-key"), __FUNCTION__, "preserve unrelated session keys");
+    _test_case.assert(protection.get_secrets().get(tls_secret_t::shared_secret).empty(), __FUNCTION__, "securely erase the shared secret");
+    size_t remaining_keyshare_groups = 0;
+    protection.get_protection_context().for_each_keyshare_groups([&](tls_group_t, bool*) { ++remaining_keyshare_groups; });
+    _test_case.assert(0 == remaining_keyshare_groups, __FUNCTION__, "clear the key-share group tracking state");
+}
+
+static void test_tls12_clienthello_ffdhe_group_boundary() {
+    // Scenario under test: TLS 1.2 cannot negotiate FFDHE suites under RFC 10015, while TLS 1.3 can use FFDHE groups.
+    // Action: compose TLS 1.2-only, mixed TLS 1.2/1.3, and TLS 1.3-only ClientHello messages with all five FFDHE groups and X25519 enabled.
+    // Expected: omit every FFDHE group from TLS 1.2-only supported_groups and retain them whenever TLS 1.3 is in range.
+    _test_case.begin("TLS 1.2 ClientHello omits FFDHE groups unless TLS 1.3 is offered");
+
+    test_tls_group_policy_guard group_policy_guard;
+    auto tlsadvisor = tls_advisor::get_instance();
+    return_t ret = tlsadvisor->set_tls_groups("ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192:x25519");
+    if (errorcode_t::success == ret) {
+        ret = tlsadvisor->set_tls_group_policy(tls_group_policy_t::restricted);
+    }
+    _test_case.test(ret, __FUNCTION__, "enable all five FFDHE groups and X25519 for isolated ClientHello composition");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    const tls_group_t ffdhe_groups[] = {tls_group_t::ffdhe2048, tls_group_t::ffdhe3072, tls_group_t::ffdhe4096, tls_group_t::ffdhe6144, tls_group_t::ffdhe8192};
+    const uint16 ffdhe_wire_ids[] = {0x0100, 0x0101, 0x0102, 0x0103, 0x0104};
+    for (size_t i = 0; i < sizeof(ffdhe_groups) / sizeof(ffdhe_groups[0]); ++i) {
+        _test_case.assert(ffdhe_wire_ids[i] == static_cast<uint16>(ffdhe_groups[i]), __FUNCTION__, "map %s to its RFC 7919 Supported Groups wire ID 0x%04x",
+                          tlsadvisor->nameof_group(ffdhe_groups[i]).c_str(), static_cast<unsigned int>(ffdhe_wire_ids[i]));
+    }
+    auto assert_no_ffdh_cipher_suites = [&](const binary_t& wire, const char* message) -> void {
+        bool vector_valid = false;
+        bool has_ffdh_suite = test_gpt_clienthello_offers_ffdh_cipher_suite(wire, vector_valid);
+        _test_case.assert(vector_valid, __FUNCTION__, "parse the complete ClientHello cipher-suite vector");
+        _test_case.assert(vector_valid && (false == has_ffdh_suite), __FUNCTION__, message);
+    };
+    auto has_any_ffdhe_group = [&](const binary_t& wire) -> bool {
+        for (const auto group : ffdhe_groups) {
+            if (test_gpt_clienthello_offers_supported_group(wire, group)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto assert_all_ffdhe_groups = [&](const binary_t& wire, const char* message) -> void {
+        for (const auto group : ffdhe_groups) {
+            _test_case.assert(test_gpt_clienthello_offers_supported_group(wire, group), __FUNCTION__, message);
+        }
+    };
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::tls);
+        binary_t wire;
+        ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_2, wire);
+        _test_case.test(ret, __FUNCTION__, "compose a TLS 1.2-only ClientHello");
+        if (errorcode_t::success == ret) {
+            _test_case.assert(test_gpt_clienthello_offers_supported_group(wire, tls_group_t::x25519), __FUNCTION__, "retain the TLS 1.2-capable X25519 group");
+            _test_case.assert(false == has_any_ffdhe_group(wire), __FUNCTION__, "omit all five FFDHE groups when the ClientHello is restricted to TLS 1.2");
+            assert_no_ffdh_cipher_suites(wire, "do not offer any static FFDH or ephemeral FFDHE suite in TLS 1.2-only ClientHello");
+        }
+    }
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::tls);
+        binary_t wire;
+        ret = test_client_supportedversion_clienthello(&client, tls1_2, tls1_3, wire);
+        _test_case.test(ret, __FUNCTION__, "compose a mixed TLS 1.2/1.3 ClientHello");
+        if (errorcode_t::success == ret) {
+            _test_case.assert(test_gpt_clienthello_offers_supported_group(wire, tls_group_t::x25519), __FUNCTION__, "retain X25519 in a mixed-version offer");
+            assert_no_ffdh_cipher_suites(wire, "do not offer any TLS 1.2 static FFDH or ephemeral FFDHE suite in a mixed TLS 1.2/1.3 ClientHello");
+            assert_all_ffdhe_groups(wire, "retain each FFDHE group for the TLS 1.3 option in a mixed-version offer");
+        }
+    }
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::tls);
+        binary_t wire;
+        ret = test_client_supportedversion_clienthello(&client, tls1_3, tls1_3, wire);
+        _test_case.test(ret, __FUNCTION__, "compose a TLS 1.3-only ClientHello");
+        if (errorcode_t::success == ret) {
+            assert_all_ffdhe_groups(wire, "retain each FFDHE group in a TLS 1.3-only offer");
+            assert_no_ffdh_cipher_suites(wire, "do not offer legacy TLS 1.2 FFDH/FFDHE cipher suites in a TLS 1.3-only ClientHello");
+
+            std::list<tls_group_t> ordered_groups;
+            bool vector_valid = test_gpt_clienthello_supported_groups_order(wire, ordered_groups);
+            _test_case.assert(vector_valid, __FUNCTION__, "parse the complete TLS 1.3 Supported Groups vector");
+            const std::list<tls_group_t> expected_groups = {tls_group_t::x25519,    tls_group_t::ffdhe2048, tls_group_t::ffdhe3072,
+                                                            tls_group_t::ffdhe4096, tls_group_t::ffdhe6144, tls_group_t::ffdhe8192};
+            _test_case.assert(vector_valid && (expected_groups == ordered_groups), __FUNCTION__,
+                              "preserve the SDK's explicit classical-before-FFDHE client preference order");
+        }
+    }
+
+    auto dtls_has_group = [](tls_session& session, tls_group_t expected) -> bool {
+        bool found = false;
+        session.get_tls_protection().get_protection_context().for_each_supported_groups([&](tls_group_t group, bool*) {
+            if (expected == group) {
+                found = true;
+            }
+        });
+        return found;
+    };
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::dtls);
+        binary_t wire;
+        ret = test_client_supportedversion_clienthello(&client, dtls1_2, dtls1_2, wire);
+        _test_case.test(ret, __FUNCTION__, "compose a DTLS 1.2-only ClientHello");
+        if (errorcode_t::success == ret) {
+            _test_case.assert(dtls_has_group(client, tls_group_t::x25519), __FUNCTION__, "retain X25519 in DTLS 1.2-only supported_groups");
+            bool has_no_ffdhe_groups = true;
+            for (const auto group : ffdhe_groups) {
+                if (dtls_has_group(client, group)) {
+                    has_no_ffdhe_groups = false;
+                }
+            }
+            _test_case.assert(has_no_ffdhe_groups, __FUNCTION__, "omit all five FFDHE groups from DTLS 1.2-only supported_groups");
+            _test_case.assert(false == test_gpt_session_offers_ffdh_cipher_suite(client), __FUNCTION__,
+                              "do not include any static FFDH or ephemeral FFDHE suite in the composed DTLS 1.2-only offer");
+        }
+    }
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::dtls);
+        binary_t wire;
+        ret = test_client_supportedversion_clienthello(&client, dtls1_2, dtls1_3, wire);
+        _test_case.test(ret, __FUNCTION__, "compose a mixed DTLS 1.2/1.3 ClientHello");
+        if (errorcode_t::success == ret) {
+            for (const auto group : ffdhe_groups) {
+                _test_case.assert(dtls_has_group(client, group), __FUNCTION__, "retain each FFDHE group when DTLS 1.3 is in range");
+            }
+            _test_case.assert(false == test_gpt_session_offers_ffdh_cipher_suite(client), __FUNCTION__,
+                              "do not include any TLS 1.2 static FFDH or ephemeral FFDHE suite in the composed mixed DTLS 1.2/1.3 offer");
+        }
+    }
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::dtls);
+        binary_t wire;
+        ret = test_client_supportedversion_clienthello(&client, dtls1_3, dtls1_3, wire);
+        _test_case.test(ret, __FUNCTION__, "compose a DTLS 1.3-only ClientHello");
+        if (errorcode_t::success == ret) {
+            for (const auto group : ffdhe_groups) {
+                _test_case.assert(dtls_has_group(client, group), __FUNCTION__, "retain each FFDHE group in DTLS 1.3-only supported_groups");
+            }
+            _test_case.assert(false == test_gpt_session_offers_ffdh_cipher_suite(client), __FUNCTION__,
+                              "do not include legacy TLS 1.2 FFDH/FFDHE suites in the composed DTLS 1.3-only offer");
+        }
+    }
+}
+
 void testcase_gpt_negotiation_groups_pqc();
 
 void testcase_gpt_negotiation_groups() {
@@ -446,6 +831,9 @@ void testcase_gpt_negotiation_groups() {
     test_tls12_server_selection_excludes_tls13_brainpool_groups();
     test_tls13_legacy_brainpool_group_version_boundary();
     test_tls12_clienthello_excludes_tls13_only_groups();
+    test_tls12_clienthello_ffdhe_group_boundary();
+    test_tls12_server_rejects_rfc10015_ffdh_cipher_suites();
+    test_tls13_keyshare_material_cleanup();
     test_tls12_clienthello_fails_without_a_version_eligible_group();
     test_tls12_server_excludes_tls13_only_groups();
     test_tls_group_policy_is_explicit();

@@ -8,8 +8,8 @@ The scope is deliberately narrow: this is a review of the implementation path us
 
 ## Source Baseline
 
-- Source tree: hotplace Revision 1132
-- Source base : Revision 1132
+- Source tree: hotplace Revision 1149
+- Source base : Revision 1149
 - Primary area: `sdk/crypto/authenticode/`
 - Practical sample: `test/applet/authenticode/sample.cpp`
 
@@ -402,7 +402,7 @@ The important distinction is between **direct implementation responsibilities** 
 
 ## 13. Current Status
 
-As of Revision 1132:
+As of Revision 1149:
 
 - PE Authenticode verification is the documented implementation scope.
 - The verifier uses a plugin-oriented architecture.
@@ -435,8 +435,8 @@ As of Revision 1132:
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace architecture review                 │
-│ Revision 1132                                │
-│ Source base : Revision 1132                  │
+│ Revision 1149                                │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — architecture, evolution & relationships    │
 └──────────────────────────────────────────────┘

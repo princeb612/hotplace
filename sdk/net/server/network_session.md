@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -89,6 +89,10 @@ The Linux producer path reads into the session's configured buffer; the Windows 
 Plain UDP input retains the peer address with the datagram but uses the listener-level session keyed by the shared listening socket. It does not allocate a TCP-like connected session for every sender.
 
 For DTLS, `get_dgram_cookie_session()` derives a cookie from the peer address and checks `_dgram_session_map` for the corresponding peer-specific session. If no session exists, the manager creates and opens the DTLS session state, then advances the handshake through the DTLS path. This peer-specific security session is distinct from the listener-level datagram session.
+
+### QUIC boundary in the generic session manager
+
+The current header declares `quic_session_map_t` and `get_quic_session()`, and its class comment mentions separate QUIC lookup. However, the inspected `network_session_manager.cpp` does not define `get_quic_session()`, does not insert or look up entries in a QUIC map, and its `shutdown()` releases only `_session_map` and `_dgram_session_map`. Treat this as an incomplete declaration in the generic manager, not evidence that `network_server` currently manages QUIC sessions through this class. QUIC packet/session lifecycle must be followed through its separate implementation path.
 
 ### Send path
 

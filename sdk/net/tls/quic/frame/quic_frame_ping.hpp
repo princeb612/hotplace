@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_ping.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC PING frame codec used to elicit an acknowledgment and test path
+ *         reachability.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,12 @@
 namespace hotplace {
 namespace net {
 
-// RFC 9000 19.2.  PING Frames
+/**
+ * @brief QUIC PING frame.
+ * @details PING has no payload and is acknowledged by an ACK frame covering the packet
+ *          that carried it. It may be used to keep a path active or probe reachability.
+ * @see RFC 9000 §19.2 PING Frames
+ */
 class HOTPLACE_NET_API quic_frame_ping : public quic_frame {
    public:
     quic_frame_ping(tls_session* session);

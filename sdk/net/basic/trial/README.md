@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -195,6 +195,39 @@ This is a lifecycle guarantee around the secure consumer; it does not make a fai
 
 The trial implementation is experimental; this model describes the current source path and should not be interpreted as a claim of complete TLS/DTLS/QUIC protocol conformance.
 
+### 3.3.7 PSK provisioning remains session-owned
+
+PSK credentials do not create another socket backend. The application provisions credentials into the selected tls_session; the TLS extension and protection paths then use them while the existing Trial socket/composer path transports the handshake.
+
+~~~text
+application EPSK + caller context
+          |
+          v
+tls_psk_importer::derive()
+          |
+          v
+ImportedIdentity + diversified IPSK
+          |
+          v
+tls_session::store_imported_psk()
+          |
+          v
+ClientHello pre_shared_key + binder
+          |
+          v
+server identity lookup + binder verification
+          |
+          v
+tls_protection key schedule
+          |
+          v
+tls_composer publication
+  TLS  -> TLS records -> TCP
+  DTLS -> DTLS records -> UDP
+~~~
+
+Keep the credential classes separate: TLS 1.3 resumption tickets, ordinary external PSKs, and RFC 9258 imported PSKs have different identities, metadata, and binder derivation. Imported PSKs are currently admitted for TLS 1.3 and DTLS 1.3; this does not enable imported-PSK runtime negotiation for QUIC, nor does it add 0-RTT support. The composer serializes the handshake path; it does not own the credential stores or replace the importer/key-schedule responsibilities.
+
 ### Real-code entry point: the trial TLS server path
 
 `test/applet/tlsserver/run_server.cpp` is the easiest caller to follow from the public socket scheme into the trial implementation. With the trial option selected, the applet adds `socket_scheme_trial`; otherwise it selects `socket_scheme_openssl`. Both are passed through the server socket builder and then opened by `network_server`.
@@ -208,6 +241,7 @@ TLS server options
 ```
 
 The applet callback echoes application bytes with `session->send(...)`; it does not implement the handshake. Follow `trial_tls_server_socket`, `tls_session`, and `tls_composer` from the backend path to inspect how handshake status drives outbound records. The example establishes an integration route, not feature parity with OpenSSL or complete TLS conformance.
+
 ## 4. Relationships
 - `trial_server_socket_adapter.hpp/.cpp` — scheme mapping and adapter API.
 - `trial_*_socket.hpp/.cpp` — concrete transport-specific socket operations.

@@ -11,29 +11,15 @@ void testcase_gpt_loopback_tcp_pha();
 void testcase_gpt_loopback_tcp_pha_failure();
 void testcase_gpt_loopback_tcp_finished();
 void testcase_gpt_loopback_tcp_alert();
+void testcase_gpt_loopback_tcp_lightweight();
 
 void testcase_gpt_loopback_tcp() {
+    // Begin with successful lightweight-session application-data behavior.
+    testcase_gpt_loopback_tcp_lightweight();
     // Complete successful ticket, external-PSK, and PHA exchanges before testing peer failures.
-    _test_case.begin("gpt.loopback_tcp.pha");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_loopback_tcp_pha();
-    }
-    _test_case.begin("gpt.loopback_tcp.pha_failure");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_loopback_tcp_pha_failure();
-    }
-    // Finish with Finished-verification failures and network-session retirement.
-    _test_case.begin("gpt.loopback_tcp.finished");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_loopback_tcp_finished();
-    }
-    // Verify the composer sends a TLS 1.3 fatal Alert as protected application_data.
-    _test_case.begin("gpt.loopback_tcp.alert");
-    {
-        timescope elapsed(_test_case, "dispatch");
-        testcase_gpt_loopback_tcp_alert();
-    }
+    testcase_gpt_loopback_tcp_pha();
+    testcase_gpt_loopback_tcp_pha_failure();
+    // Finish with Finished-verification failures, network-session retirement, and protected fatal-alert delivery.
+    testcase_gpt_loopback_tcp_finished();
+    testcase_gpt_loopback_tcp_alert();
 }

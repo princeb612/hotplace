@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_ack.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC ACK frame codec and helpers for converting acknowledged packet
+ *         number ranges to and from the ACK Range wire representation.
  *
  * Revision History
  * Date         Name                Description
@@ -21,6 +22,7 @@ namespace net {
 // RFC 9000 13.2.6.  ACK Frames and Packet Protection
 // RFC 9000 19.3.  ACK Frames
 
+/** One QUIC ACK Range gap/length pair, ordered from largest to smaller ranges. */
 struct ack_range_t {
     uint32 gap;
     uint32 ack_range_length;
@@ -43,6 +45,11 @@ struct ack_range_t {
  *          // (gdb) p ack
  *          // $2 = {largest_ack = 21, first_ack_range = 0,
  *          //      ack_ranges = std::vector of length 2, capacity 2 = {{gap = 1, ack_range_length = 4}, {gap = 0, ack_range_length = 5}}}
+ */
+/**
+ * @brief Parsed or composed QUIC ACK ranges.
+ * @details largest_ack and first_ack_range describe the largest contiguous range;
+ *          ack_ranges stores the subsequent gap/range-length pairs.
  */
 struct ack_t {
     uint32 largest_ack;
@@ -100,12 +107,23 @@ struct ack_t {
     }
 };
 
+/**
+ * @brief QUIC ACK frame for one packet-number protection space.
+ * @details Parses and serializes the largest acknowledged packet number, ACK delay,
+ *          and one or more acknowledged ranges. The selected protection space controls
+ *          which packet-number space is acknowledged.
+ * @example
+ *          quic_frame_ack ack(session);
+ *          ack.set_space(protection_space_t::application);
+ */
 class HOTPLACE_NET_API quic_frame_ack : public quic_frame {
    public:
     quic_frame_ack(tls_session* session, uint8 type = quic_frame_type_ack);
     virtual ~quic_frame_ack();
 
+    /** @brief Select the packet-number protection space acknowledged by this frame. */
     quic_frame_ack& set_space(protection_space_t space);
+    /** @brief Return the selected packet-number protection space. */
     protection_space_t get_space() const;
 
    protected:

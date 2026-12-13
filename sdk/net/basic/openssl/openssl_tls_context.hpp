@@ -2,7 +2,8 @@
 /**
  * @file   openssl_tls_context.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   OpenSSL SSL_CTX creation and configuration helpers for TLS and DTLS
+ *         server/client socket implementations.
  *
  * Revision History
  * Date         Name                Description
@@ -17,6 +18,7 @@
 namespace hotplace {
 namespace net {
 
+/** Select the OpenSSL transport method and optional protocol-version bounds. */
 enum tlscontext_flag_t : uint32 {
     tlscontext_flag_tls = (1 << 0),            // using TLS_method
     tlscontext_flag_dtls = (1 << 1),           // using DTLS_method
@@ -26,9 +28,12 @@ enum tlscontext_flag_t : uint32 {
 };
 
 /**
- * @brief certificate
- * @param SSL_CTX** context [out]
- * @param uint32 flag [in] tlscontext_flag_tls or tlscontext_flag_dtls
+ * @brief Create a basic OpenSSL context for TLS or DTLS.
+ * @details The TLS version flags configure the permitted version range. With neither
+ *          version flag specified, OpenSSL's context defaults are retained. DTLS support
+ *          is determined by the OpenSSL version and method available in the build.
+ * @param[out] context - (SSL_CTX**)
+ * @param[in] flag - (uint32) tlscontext_flag_tls or tlscontext_flag_dtls
  * @remarks
  *          tlscontext_flag_tls
  *              to support TLS 1.3 and TLS 1.2
@@ -45,21 +50,21 @@ enum tlscontext_flag_t : uint32 {
 HOTPLACE_NET_API return_t tlscontext_open_simple(SSL_CTX** context, uint32 flag);
 
 /**
- * @brief   SSL_CTX*
- * @param   SSL_CTX** context [out]
- * @param   uint32 flag [in] tlscontext_flag_tls or tlscontext_flag_dtls
- * @param   const char* cert_file [in]
- * @param   const char* key_file [in]
- * @param   const char* password [inopt]
- * @param   const char* chain_file [inopt]
+ * @brief   Create an OpenSSL context and load its certificate and private key.
+ * @param[out] context - (SSL_CTX**)
+ * @param[in] flag - (uint32) tlscontext_flag_tls or tlscontext_flag_dtls
+ * @param[in] cert_file - (const char*)
+ * @param[in] key_file - (const char*)
+ * @param[in] password - (const char* optional)
+ * @param[in] chain_file - (const char* optional)
  * @return error code (see error.hpp)
  *      invalid_parameter : check parameters
  *      internal_error_1  : something wrong cert_file
  *      internal_error_2  : something wrong key_file
- *      internal_error_3  : something wrong key_file
+ *      internal_error_3  : reserved/implementation-specific key loading failure
  *      internal_error_4  : something wrong chain_file
  *      internal_error_5  : SSL_new fails
- *      intternal_eror_6  : SSL_get_certificate fails
+ *      internal_error_6  : SSL_get_certificate fails
  *      expired           : expired
  * @desc
  *      SSL_CTX_set_default_passwd_cb : set passwd callback for encrypted PEM file handling
@@ -72,17 +77,24 @@ HOTPLACE_NET_API return_t tlscontext_open_simple(SSL_CTX** context, uint32 flag)
 HOTPLACE_NET_API return_t openssl_tls_context_open(SSL_CTX** context, uint32 flag, const char* cert_file, const char* key_file, const char* password = nullptr,
                                                    const char* chain_file = nullptr);
 
+/**
+ * @brief RAII-style wrapper around an OpenSSL SSL_CTX pointer.
+ * @details Provides fluent configuration for cipher suites, supported groups, DH,
+ *          peer verification, and ALPN. get_ctx() exposes the underlying OpenSSL context.
+ * @example
+ *          openssl_tls_context context(tlscontext_flag_tls, "server.crt", "server.key");
+ *          context.set_cipher_list("ECDHE-RSA-AES128-GCM-SHA256").set_verify(0);
+ */
 class HOTPLACE_NET_API openssl_tls_context {
    public:
     openssl_tls_context(uint32 flag = tlscontext_flag_tls);
     /**
      * @brief   SSL_CTX*
-     * @param   uint32 flags [in] tlscontext_flag_tls, tlscontext_flag_dtls
-     * @param   SSL_CTX** context [out]
-     * @param   const char* cert_file [in]
-     * @param   const char* key_file [in]
-     * @param   const char* password [inopt]
-     * @param   const char* chain_file [inopt]
+     * @param[in] flag - (uint32) tlscontext_flag_tls, tlscontext_flag_dtls
+     * @param[in] cert_file - (const char*)
+     * @param[in] key_file - (const char*)
+     * @param[in] password - (const char* optional)
+     * @param[in] chain_file - (const char* optional)
      */
     openssl_tls_context(uint32 flag, const char* cert_file, const char* key_file, const char* password = nullptr, const char* chain_file = nullptr);
     openssl_tls_context(const openssl_tls_context& other);
@@ -92,7 +104,7 @@ class HOTPLACE_NET_API openssl_tls_context {
     ~openssl_tls_context();
 
     /**
-     * SSL_CTX_set_cipher_list
+     * @brief Configure the OpenSSL cipher list using SSL_CTX_set_cipher_list().
      */
     openssl_tls_context& set_cipher_list(const char* list);
     /**
@@ -106,15 +118,15 @@ class HOTPLACE_NET_API openssl_tls_context {
      */
     openssl_tls_context& set_group_list(const char* list);
     /**
-     * DH_generate_parameters_ex, SSL_CTX_set_tmp_dh
+     * @brief Configure temporary Diffie-Hellman parameters for applicable TLS suites.
      */
     openssl_tls_context& set_use_dh(int bits);
     /**
-     * SSL_CTX_set_verify
+     * @brief Configure peer-certificate verification mode.
      */
     openssl_tls_context& set_verify(int mode);
     /**
-     * SSL_CTX_set_alpn_select_cb
+     * @brief Enable or disable the HTTP/2 ALPN selection callback.
      */
     openssl_tls_context& enable_alpn_h2(bool enable);
 

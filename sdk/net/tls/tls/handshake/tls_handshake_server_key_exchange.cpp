@@ -61,11 +61,30 @@ return_t tls_handshake_server_key_exchange::do_preprocess(tls_direction_t dir, t
         // TLS 1.2
 
         auto session = get_session();
+        auto& protection = session->get_tls_protection();
         auto session_status = session->get_session_status();
+
+        // A TLS 1.2 ServerKeyExchange follows ServerHello. Reject an invalid
+        // local serialization request without mutating the session or queuing an alert.
+        if (protection.is_kindof_tls1_2() && (0 == (session_status_server_hello & session_status))) {
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            }
+            __leave2_trace(ret);
+        }
+
         if (0 == (session_status_server_cert & session_status)) {
-            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
-            session->reset_session_status();
-            ret = errorcode_t::handshake_failure;
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            }
             __leave2_trace(ret);
         }
     }

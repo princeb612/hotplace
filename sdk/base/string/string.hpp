@@ -37,11 +37,11 @@ HOTPLACE_BASE_API void replace(std::wstring& source, const std::wstring& a, cons
 
 /**
  * @brief scan
- * @param const char* stream [in]
- * @param size_t sizestream [in]
- * @param size_t startpos [in]
- * @param size_t *brk [out] break position
- * @param int (*func)(int) [in]
+ * @param[in] stream - (const char*)
+ * @param[in] sizestream - (size_t)
+ * @param[in] startpos - (size_t)
+ * @param[out] brk - (size_t*) Receives the break position.
+ * @param[in] func - (int (*)(int)) Character predicate.
  * @example
  *  const char* data = "hello world\n ";
  *  size_t pos = 0;
@@ -62,11 +62,11 @@ HOTPLACE_BASE_API return_t scan(const wchar_t* stream, size_t sizestream, size_t
 
 /**
  * @brief scan
- * @param const char* stream [in]
- * @param size_t sizestream [in]
- * @param size_t startpos [in]
- * @param size_t *brk [out] break position
- * @param const char* match [in]
+ * @param[in] stream - (const char*)
+ * @param[in] sizestream - (size_t)
+ * @param[in] startpos - (size_t)
+ * @param[out] brk - (size_t*) Receives the break position.
+ * @param[in] match - (const char*)
  * @example
  *  const char* data = "hello world\n wide world\n";
  *  const char* match = " ";

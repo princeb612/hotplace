@@ -72,7 +72,7 @@ enum trace_option_t : uint32 {
 
 /**
  * @brief trace
- * @param uint32 option [in] see trace_option_t
+ * @param[in] option - (uint32) see trace_option_t
  */
 HOTPLACE_BASE_API uint32 set_trace_option(uint32 option);
 HOTPLACE_BASE_API uint32 get_trace_option();

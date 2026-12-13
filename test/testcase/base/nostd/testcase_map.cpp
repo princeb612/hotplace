@@ -8,7 +8,6 @@
  * Date         Name                Description
  */
 
-#include <hotplace/sdk/base/nostd/keyvalue.hpp>
 #include <hotplace/test/testcase/base/sample.hpp>
 
 typedef t_key_value<uint16, uint16> keyvalue_hook_test_t;

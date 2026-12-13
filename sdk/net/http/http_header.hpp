@@ -2,7 +2,8 @@
 /**
  * @file   http_header.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP field collection with case-insensitive lookup and helpers for parsing
+ *         authentication-style comma-separated field values.
  *
  * Revision History
  * Date         Name                Description
@@ -20,6 +21,16 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief HTTP header field collection.
+ * @details Maintains field names and values for request/response serialization. Use
+ *          add() to append or replace a field, get() to retrieve it, and get_headers()
+ *          to serialize the collection.
+ * @example
+ *          http_header header;
+ *          header.add("Content-Type", "application/json");
+ *          std::string value = header.get("Content-Type");
+ */
 class HOTPLACE_NET_API http_header {
    public:
     http_header();
@@ -28,9 +39,9 @@ class HOTPLACE_NET_API http_header {
     virtual ~http_header();
 
     /**
-     * @brief   add a header
-     * @param   const std::string&  name    [IN]
-     * @param   const std::string&  value   [IN]
+     * @brief   Add or update a named HTTP header field.
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
      * @return  *this
      * @remarks
      *          header.add ("WWW-Authenticate", "Basic realm=\"protected\"");
@@ -45,8 +56,8 @@ class HOTPLACE_NET_API http_header {
 
     /**
      * @brief   conversion
-     * @param   const std::string& value [in]
-     * @param   skey_value& kv [out]
+     * @param[in] value - (const std::string&)
+     * @param[out] kv - (skey_value&)
      * @return  error code (see error.hpp)
      * @sample
      *          const char* auth =
@@ -66,9 +77,9 @@ class HOTPLACE_NET_API http_header {
     static return_t to_keyvalue(const std::string& value, skey_value& kv);
 
     /**
-     * @brief   read a header
-     * @param   const std::string& name [in]
-     * @param   std::string& value [out]
+     * @brief   Retrieve the value of a named header field.
+     * @param[in] name - (const std::string&)
+     * @param[out] value - (std::string&)
      * @return  value
      * @sample
      *          header.get ("Content-Length", conent_length);
@@ -77,18 +88,18 @@ class HOTPLACE_NET_API http_header {
     std::string get(const std::string& name) const;
     /**
      * @brief   contains
-     * @param   const std::string& name [in]
-     * @param   const std::string& value [in]
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const std::string&)
      * @sample
      *          header.add("Content-Type", "text/html;charset=UTF-8");
      *          test = header.contains("Content-Type", "text/html");
      */
     bool contains(const std::string& name, const std::string& value) const;
     /**
-     * @brief   read a header token
-     * @param   const std::string& name [in]
-     * @param   unsigned index [in]
-     * @param   std::string& token [out]
+     * @brief   Retrieve a whitespace-delimited token from a named header field.
+     * @param[in] name - (const std::string&)
+     * @param[in] index - (unsigned)
+     * @param[out] token - (std::string&)
      * @return  token
      * @sample
      *          // Authorization: Bearer 0123-4567-89ab-cdef
@@ -100,8 +111,8 @@ class HOTPLACE_NET_API http_header {
     const char* get_token(const std::string& name, unsigned index, std::string& token) const;
 
     /**
-     * @brief read all headers
-     * @param std::string& contents [out]
+     * @brief Serialize all header fields into a string or visit each name/value pair.
+     * @param[out] contents - (std::string&)
      * @return error code (see error.hpp)
      */
     return_t get_headers(std::string& contents) const;

@@ -2,7 +2,8 @@
 /**
  * @file   network_server.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Event-driven network server that accepts client sockets, dispatches
+ *         transport events, assembles protocol messages, and invokes application callbacks.
  *
  * Revision History
  * Date         Name                Description
@@ -64,7 +65,11 @@ struct _network_multiplexer_context_t;
 typedef struct _network_multiplexer_context_t network_multiplexer_context_t;
 
 /**
- * @brief network_server
+ * @brief Event-driven network server and protocol dispatcher.
+ * @details The server separates socket event production from stream consumption:
+ *          transport bytes are queued first, then registered network_protocol handlers
+ *          identify and assemble application messages before the user callback runs.
+ *          Socket creation is delegated to the configured server_socket implementation.
  * @remarks
  *  Server Prototype 1. NetServer (2010) supports windows only
  *  Server Prototype 2. network_server (2015) supports windows, linux
@@ -84,7 +89,8 @@ typedef struct _network_multiplexer_context_t network_multiplexer_context_t;
  *      .set(netserver_config_t::serverconf_concurrent_network, 2)
  *      .set(netserver_config_t::serverconf_concurrent_consume, 2);
  *  network_multiplexer_context_t* handle = nullptr;
- *  netserver.open (&handle, AF_INET, PORT, &serversocket, &conf, NetworkRoutine, nullptr);
+ *  // serversocket is supplied by the selected server_socket_adapter.
+ *  netserver.open(&handle, AF_INET, PORT, serversocket, &conf, NetworkRoutine, nullptr);
  *  netserver.consumer_loop_run (handle, 2);
  *  netserver.event_loop_run (handle, 2);
  *
@@ -96,10 +102,10 @@ typedef struct _network_multiplexer_context_t network_multiplexer_context_t;
  *
  * @example
  *
- *  / callback
- *  uint16 NetworkRoutine (uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* user_context)
+ *  // callback
+ *  return_t NetworkRoutine (uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* user_context)
  *  {
- *     uint32 ret = errorcode_t::success;
+ *     return_t ret = errorcode_t::success;
  *     netsocket_t* netsock = (netsocket_t*)data_array[0]; // netserver_cb_type_t::netserver_cb_netsocket
  *     char* buf = (char*)data_array[1]; // netserver_cb_type_t::netserver_cb_dataptr
  *     size_t bufsize = (size_t)data_array[2]; // netserver_cb_type_t::netserver_cb_datasize
@@ -126,18 +132,18 @@ class HOTPLACE_NET_API network_server {
     ~network_server();
 
     /**
-     * @brief   open
-     * @param   network_multiplexer_context_t** handle              [OUT] handle
-     * @param   unsigned int                    family              [IN] AF_INET for ipv4, AF_INET6 for ipv6
-     * @param   uint16                          port                [IN] port
-     * @param   server_socket*                  svr_socket          [IN] socket
-     * @param   server_conf*                    conf                [inopt]
+     * @brief   Open the listening endpoint and initialize the event, producer, and consumer context.
+     * @param[out] handle - (network_multiplexer_context_t**) handle
+     * @param[in] family - (unsigned int) AF_INET for ipv4, AF_INET6 for ipv6
+     * @param[in] port - (uint16) port
+     * @param[in] svr_socket - (server_socket*) socket
+     * @param[in] conf - (server_conf* optional)
      *
      *          serverconf_concurrent_event         default 1024
      *          serverconf_concurrent_tls_accept    default 1
      *          serverconf_concurrent_network       default 1
      *          serverconf_concurrent_consume       default 2
-     * @param   TYPE_CALLBACK_HANDLEREXV    callback_routine    [IN] callback
+     * @param[in] callback_routine - (TYPE_CALLBACK_HANDLEREXV) callback
      *            return_t (*TYPE_CALLBACK_HANDLEREXV)
      *                         (uint32 type, uint32 count, void* data[], CALLBACK_CONTROL* control, void* parameter);
      *            parameter 1
@@ -172,7 +178,7 @@ class HOTPLACE_NET_API network_server {
      *              data_array[5] sockaddr_storage_t*
      *              data_array[6] socket_t
      *
-     * @param   void*               callback_param  [IN] callback parameter
+     * @param[in] callback_param - (void*) callback parameter
      * @return  error code (see error.hpp)
      * @remarks
      *          It'll be automatically created 1 tls_accept_thread, if server_socketis an instance of openssl_tls_server_socket class.
@@ -182,9 +188,9 @@ class HOTPLACE_NET_API network_server {
                   TYPE_CALLBACK_HANDLEREXV callback_routine, void* callback_param);
 
     /**
-     * @brief   access control or handle tcp before tls upgrade
-     * @param   network_multiplexer_context_t* handle [in]
-     * @param   ACCEPT_CONTROL_CALLBACK_ROUTINE accept_control_handler  [in]
+     * @brief   Install an accept-time policy callback before a connection is handed to TLS or protocol processing.
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] accept_control_handler - (ACCEPT_CONTROL_CALLBACK_ROUTINE)
      * @return  error code (see error.hpp)
      * @remarks
      *    typedef return_t (*ACCEPT_CONTROL_CALLBACK_ROUTINE)
@@ -216,26 +222,26 @@ class HOTPLACE_NET_API network_server {
     return_t set_accept_control_handler(network_multiplexer_context_t* handle, ACCEPT_CONTROL_CALLBACK_ROUTINE accept_control_handler);
 
     /**
-     * @brief   add protocol interpreter
-     * @param   network_multiplexer_context_t* handle [IN]
-     * @param   network_protocol* protocol [IN]
+     * @brief   Register a protocol interpreter and retain its reference.
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] protocol - (network_protocol*)
      * @return  error code (see error.hpp)
      * @remarks
      *          increase protocol reference counter
      */
     return_t add_protocol(network_multiplexer_context_t* handle, network_protocol* protocol);
     /**
-     * @brief   remove protocol interpreter (by protocol_id)
-     * @param   network_multiplexer_context_t* handle [IN]
-     * @param   network_protocol* protocol [IN]
+     * @brief   Unregister a protocol interpreter and release the server-held reference.
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] protocol - (network_protocol*)
      * @return  error code (see error.hpp)
      * @remarks
      *          decrease protocol reference counter
      */
     return_t remove_protocol(network_multiplexer_context_t* handle, network_protocol* protocol);
     /**
-     * @brief   clear protocol
-     * @param   network_multiplexer_context_t* handle  [IN]
+     * @brief   Remove all registered protocol interpreters.
+     * @param[in] handle - (network_multiplexer_context_t*)
      * @return  error code (see error.hpp)
      * @remarks
      *          implicitly close method call clear_protocols
@@ -243,33 +249,36 @@ class HOTPLACE_NET_API network_server {
     return_t clear_protocols(network_multiplexer_context_t* handle);
     /**
      * @brief   create/stop tls_accept thread
-     * @param   network_multiplexer_context_t* handle [IN]
-     * @param   uint32  concurrent_loop [IN] thread count
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] concurrent_loop - (uint32) thread count
      * @return  error code (see error.hpp)
      */
     return_t tls_accept_loop_run(network_multiplexer_context_t* handle, uint32 concurrent_loop);
+    /** @brief Signal and join the requested number of TLS accept workers. */
     return_t tls_accept_loop_break(network_multiplexer_context_t* handle, uint32 concurrent_loop);
     /**
      * @brief   create/stop event thread
-     * @param   network_multiplexer_context_t* handle [IN]
-     * @param   uint32  concurrent_loop [IN] thread count
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] concurrent_loop - (uint32) thread count
      * @return  error code (see error.hpp)
      * @remarks
      */
     return_t event_loop_run(network_multiplexer_context_t* handle, uint32 concurrent_loop);
+    /** @brief Stop and join the requested number of multiplexer event workers. */
     return_t event_loop_break(network_multiplexer_context_t* handle, uint32 concurrent_loop);
     /**
      * @brief   create/stop consumer thread
-     * @param   network_multiplexer_context_t* handle [IN]
-     * @param   uint32  concurrent_loop [IN] thread count
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] concurrent_loop - (uint32) thread count
      * @return  error code (see error.hpp)
      */
     return_t consumer_loop_run(network_multiplexer_context_t* handle, uint32 concurrent_loop);
+    /** @brief Stop and join the requested number of protocol-consumer workers. */
     return_t consumer_loop_break(network_multiplexer_context_t* handle, uint32 concurrent_loop);
 
     /**
      * @brief   close
-     * @param   network_multiplexer_context_t* handle [IN]
+     * @param[in] handle - (network_multiplexer_context_t*)
      * @return  error code (see error.hpp)
      * @remarks
      *  do many following things
@@ -279,6 +288,7 @@ class HOTPLACE_NET_API network_server {
      *  4) release all protocols (clear_protocols)
      *  5) close epoll multiplexer
      */
+    /** @brief Stop server workers, clear protocols, close the multiplexer, and release the context. */
     return_t close(network_multiplexer_context_t* handle);
 
    protected:
@@ -290,9 +300,9 @@ class HOTPLACE_NET_API network_server {
     return_t accept_routine(network_multiplexer_context_t* handle);
     /**
      * @brief accepted, before tlsaccept
-     * @param network_multiplexer_context_t* handle [in]
-     * @param socket_t cli_socket [in]
-     * @param sockaddr_storage_t* client_addr [in]
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] cli_socket - (socket_t)
+     * @param[in] client_addr - (sockaddr_storage_t*)
      */
     return_t try_connected(network_multiplexer_context_t* handle, socket_t cli_socket, sockaddr_storage_t* client_addr);
     return_t tls_accept_ready(network_multiplexer_context_t* handle, bool* ready);
@@ -320,11 +330,11 @@ class HOTPLACE_NET_API network_server {
     static return_t producer_thread(void* user_context);
     /**
      * @brief   network processor
-     * @param   uint32              type                [IN] see mux_event_type
-     * @param   uint32              data_count          [IN] count
-     * @param   void*               data_array[]        [IN] data
-     * @param   CALLBACK_CONTROL*   callback_control    [IN] nullptr
-     * @param   void*               user_context        [IN] see open method
+     * @param[in] type - (uint32) see mux_event_type
+     * @param[in] data_count - (uint32) count
+     * @param[in] data_array - (void*[]) Array of callback data values. data
+     * @param[in] callback_control - (CALLBACK_CONTROL*) nullptr
+     * @param[in] user_context - (void*) see open method
      * @return  error code (see error.hpp)
      * @remarks
      *          see callback parameter of multiplexer_xxx::event_loop_run
@@ -354,20 +364,22 @@ class HOTPLACE_NET_API network_server {
 
     /**
      * @brief   accept
-     * @param   network_multiplexer_context_t* handle [IN]
-     * @param   socket_context_t* socket_handle      [IN]
-     * @param   handle_t cli_socket   [IN]
-     * @param   sockaddr_storage_t* client_addr     [IN]
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] socket_handle - (socket_context_t*)
+     * @param[in] cli_socket - (handle_t)
+     * @param[in] client_addr - (sockaddr_storage_t*)
      * @return  error code (see error.hpp)
      * @remarks
      */
+    /** @brief Complete network-session setup after a socket has been accepted. */
     return_t session_accepted(network_multiplexer_context_t* handle, socket_context_t* socket_handle, handle_t cli_socket, sockaddr_storage_t* client_addr);
     /**
      * @brief   connection-close detected
-     * @param   network_multiplexer_context_t* handle [IN]
-     * @param   handle_t cli_socket [IN]
+     * @param[in] handle - (network_multiplexer_context_t*)
+     * @param[in] cli_socket - (handle_t)
      * @return  error code (see error.hpp)
      */
+    /** @brief Remove and release the session associated with a closed client socket. */
     return_t session_closed(network_multiplexer_context_t* handle, handle_t cli_socket);
 
    private:

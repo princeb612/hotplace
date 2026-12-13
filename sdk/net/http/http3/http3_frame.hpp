@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Base HTTP/3 frame representation with QUIC variable-length frame-type
+ *         parsing and payload serialization.
  *
  * Revision History
  * Date         Name                Description
@@ -20,14 +21,19 @@ namespace hotplace {
 namespace net {
 
 /**
- * RFC 9114 7.  HTTP Framing Layer
- * RFC 9114 7.2.  Frame Definitions
+ * @brief Base representation of an HTTP/3 frame.
+ * @details Concrete frame classes provide frame-specific payload parsing and writing.
+ *          The frame type and payload are encoded in the QUIC variable-length integer
+ *          format defined by the HTTP/3 framing layer.
+ * @see RFC 9114 7. HTTP Framing Layer, 7.2. Frame Definitions
  */
 class HOTPLACE_NET_API http3_frame {
    public:
     virtual ~http3_frame();
 
+    /** @brief Parse one HTTP/3 frame and advance the input cursor. */
     return_t read(const byte_t* stream, size_t size, size_t& pos);
+    /** @brief Serialize the frame type and payload into the output buffer. */
     return_t write(binary_t& bin);
 
     h3_frame_t get_type() const;

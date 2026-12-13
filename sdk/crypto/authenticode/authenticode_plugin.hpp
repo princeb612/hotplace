@@ -32,8 +32,8 @@ class HOTPLACE_CRYPTO_API authenticode_plugin {
 
     /**
      * @brief read a PKCS7 context
-     * @param void* file_stream* filestream [in]
-     * @param binary_t& bin [out]
+     * @param[in] filestream - (file_stream*)
+     * @param[out] bin - (binary_t&)
      * @return errorcode_t::not_available
      */
     virtual return_t extract(file_stream* filestream, binary_t& bin);
@@ -48,24 +48,24 @@ class HOTPLACE_CRYPTO_API authenticode_plugin {
     virtual bool is_kind_of(file_stream* filestream) = 0;
     /**
      * @brief extract IMAGE_DIRECTORY_ENTRY_SECURITY(4) data
-     * @param file_stream* filestream [in]
-     * @param binary_t& data [out]
+     * @param[in] filestream - (file_stream*)
+     * @param[out] data - (binary_t&)
      * @return errorcode_t::not_supported
      */
     virtual return_t read_authenticode(file_stream* filestream, binary_t& data) = 0;
     /**
      * @brief write directory entry data
-     * @param file_stream* filestream [in]
-     * @param binary_t data [in]
+     * @param[in] filestream - (file_stream*)
+     * @param[in] data - (binary_t)
      * @return errorcode_t::not_supported
      */
     virtual return_t write_authenticode(file_stream* filestream, binary_t data) = 0;
 
     /**
      * @brief digest
-     * @param file_stream* filestream [in]
-     * @param const char* algorithm [in]
-     * @param binary_t& data [out]
+     * @param[in] filestream - (file_stream*)
+     * @param[in] algorithm - (const char*)
+     * @param[out] data - (binary_t&)
      */
     virtual return_t digest(file_stream* filestream, const char* algorithm, binary_t& data) = 0;
 
@@ -75,16 +75,16 @@ class HOTPLACE_CRYPTO_API authenticode_plugin {
     virtual bool separated() const = 0;
     /**
      * @brief find a separated file list
-     * @param std::list<std::string> pathlist [in]
-     * @param std::string filepathname_not_signed [in]
-     * @param std::list<std::string>& filelist [out] signed files
+     * @param[in] pathlist - (std::list<std::string>)
+     * @param[in] filepathname_not_signed - (std::string)
+     * @param[out] filelist - (std::list<std::string>&) signed files
      */
     virtual return_t find_if_separated(std::string filepathname_not_signed, std::list<std::string> pathlist, std::list<std::string>& filelist) = 0;
     /**
      * @brief verify a separated file
-     * @param std::string file_not_signed [in] not signed file
-     * @param std::string file_signed [in] signed file
-     * @param uint32* result [out]
+     * @param[in] file_not_signed - (std::string) not signed file
+     * @param[in] file_signed - (std::string) signed file
+     * @param[out] result - (uint32*)
      */
     virtual return_t verify_if_separated(std::string file_not_signed, std::string file_signed, uint32* result) = 0;
 

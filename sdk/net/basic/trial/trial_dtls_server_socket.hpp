@@ -2,7 +2,8 @@
 /**
  * @file   trial_dtls_server_socket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Trial UDP server that creates and drives per-peer DTLS sessions using
+ *         the shared handshake composer and secure record pipeline.
  *
  * Revision History
  * Date         Name                Description
@@ -31,46 +32,47 @@ class HOTPLACE_NET_API trial_dtls_server_socket : public naive_udp_server_socket
     virtual ~trial_dtls_server_socket();
 
     /** Select whether accepted sessions discard key-schedule intermediates after Finished. */
+    /** @brief Enable or disable release of key-schedule intermediates after Finished. */
     void set_lightweight_session(bool enabled);
 
     /**
-     * @brief   DTLS session
-     * @param   socket_context_t** handle [out]
-     * @param   socket_t listen_sock [in]
+     * @brief   Create a per-peer DTLS session context on the listening datagram socket.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] listen_sock - (socket_t)
      */
     virtual return_t dtls_open(socket_context_t** handle, socket_t listen_sock);
     /**
-     * @brief   DTLS handshake
-     * @param   netsession_t* sess [in]
+     * @brief   Drive the DTLS handshake for the supplied network session.
+     * @param[in] sess - (netsession_t*)
      */
     virtual return_t dtls_handshake(netsession_t* sess);
 
     /**
-     * @brief   recvfrom
-     * @param   socket_context_t* handle [in]
-     * @param   int mode [in]
+     * @brief   Receive a datagram and route DTLS records or application data for its peer.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] mode - (int)
      *                  mode read_socket_recv - obtain the peer address
-     * @param   char* ptr_data [out]
-     * @param   size_t size_data [in]
-     * @param   size_t* cbread [out]
-     * @param   struct sockaddr* addr [in]
-     * @param   socklen_t* addrlen [inout]
+     * @param[out] ptr_data - (char*)
+     * @param[in] size_data - (size_t)
+     * @param[out] cbread - (size_t*)
+     * @param[out] addr - (struct sockaddr*) receives the datagram peer address
+     * @param[in,out] addrlen - (socklen_t*)
      */
     virtual return_t recvfrom(socket_context_t* handle, int mode, char* ptr_data, size_t size_data, size_t* cbread, struct sockaddr* addr, socklen_t* addrlen);
     /**
-     * @brief   sendto
-     * @param   socket_context_t* handle [in]
-     * @param   const char* ptr_data [out]
-     * @param   size_t size_data [in]
-     * @param   size_t* cbsent [out]
-     * @param   const struct sockaddr* addr [in]
-     * @param   socklen_t addrlen [in]
+     * @brief   Protect and send an application datagram through the peer's DTLS session.
+     * @param[in] handle - (socket_context_t*)
+     * @param[in] ptr_data - (const char*)
+     * @param[in] size_data - (size_t)
+     * @param[out] cbsent - (size_t*)
+     * @param[in] addr - (const struct sockaddr*)
+     * @param[in] addrlen - (socklen_t)
      */
     virtual return_t sendto(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbsent, const struct sockaddr* addr, socklen_t addrlen);
 
     /**
      * @override
-     * @return  return true
+     * @return True; this server socket supports DTLS.
      */
     virtual bool support_tls() const;
 

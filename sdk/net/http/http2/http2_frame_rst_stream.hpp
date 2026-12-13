@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_rst_stream.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 RST_STREAM frame used to terminate one stream with a protocol
+ *         error code.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   reset_stream (RS) frame
+ * @brief   HTTP/2 RST_STREAM frame.
+ * @details The frame is stream-scoped and carries one 32-bit error code. It terminates
+ *          the identified stream without closing the entire HTTP/2 connection.
  * @see
  *          RFC 7540 6.4. RST_STREAM
  *          RFC 7540 Figure 9: RST_STREAM Frame Payload
@@ -28,6 +31,7 @@ class HOTPLACE_NET_API http2_frame_rst_stream : public http2_frame {
     http2_frame_rst_stream(const http2_frame_rst_stream& other);
     virtual ~http2_frame_rst_stream();
 
+    /** @brief Dump the stream identifier and reset error code. */
     virtual void dump(stream_t* s);
 
    protected:

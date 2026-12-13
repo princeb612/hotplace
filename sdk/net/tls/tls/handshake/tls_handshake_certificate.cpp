@@ -55,9 +55,15 @@ return_t tls_handshake_certificate::do_preprocess(tls_direction_t dir, tls_io_op
             session_status_prerequisite |= session_status_encrypted_extensions;
         }
         if (session_status_prerequisite != (session_status_prerequisite & session_status)) {
-            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
-            session->reset_session_status();
-            ret = errorcode_t::handshake_failure;
+            // An invalid peer message is a protocol violation; a locally
+            // requested message in the same state is a serialization error.
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            }
             __leave2_trace(ret);
         }
     }

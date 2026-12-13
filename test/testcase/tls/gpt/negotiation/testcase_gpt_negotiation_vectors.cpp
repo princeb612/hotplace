@@ -56,8 +56,9 @@ static bool test_rewrite_client_hello_cipher_suites(binary_t& message, const bin
         return false;
     }
 
-    message.erase(message.begin() + suites_offset, message.begin() + old_end);
-    message.insert(message.begin() + suites_offset, suites.begin(), suites.end());
+    binary_stream rewritten;
+    rewritten.set_endian(true).append(message.data(), suites_offset).append(suites).append(message.data() + old_end, message.size() - old_end);
+    message = rewritten.get();
     test_replace_wire_field(message, length_offset, sizeof(uint16), declared_length);
     test_replace_wire_field(message, 6, 3, static_cast<uint32>(new_handshake_length));
     test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(new_record_length));
@@ -89,7 +90,9 @@ static bool test_truncate_client_hello_cipher_suites(binary_t& message, uint16 d
         return false;
     }
     size_t suites_end = suites_offset + old_length;
-    message.resize(suites_end);
+    binary_stream truncated;
+    truncated.set_endian(true).append(message.data(), suites_end);
+    message = truncated.get();
     test_replace_wire_field(message, length_offset, sizeof(uint16), declared_length);
     test_replace_wire_field(message, 6, 3, static_cast<uint32>(message.size() - 9));
     test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(message.size() - 5));
@@ -112,14 +115,15 @@ static bool test_replace_hello_extensions_with_empty_vector(binary_t& message, u
         size_t old_tail_size = message.size() - extension_offset;
         size_t record_length = test_read_u16(message, 3);
         size_t handshake_length = test_read_u24(message, 6);
-        message.erase(message.begin() + extension_offset, message.end());
-        message.push_back(0);
-        message.push_back(0);
+        binary_stream rebuilt;
+        rebuilt.set_endian(true).append(message.data(), extension_offset).append(static_cast<uint16>(0));
+        message = rebuilt.get();
         test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(record_length - old_tail_size + sizeof(uint16)));
         test_replace_wire_field(message, 6, 3, static_cast<uint32>(handshake_length - old_tail_size + sizeof(uint16)));
     } else {
-        message.push_back(0);
-        message.push_back(0);
+        binary_stream rebuilt;
+        rebuilt.set_endian(true).append(message).append(static_cast<uint16>(0));
+        message = rebuilt.get();
         test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(test_read_u16(message, 3) + sizeof(uint16)));
         test_replace_wire_field(message, 6, 3, test_read_u24(message, 6) + sizeof(uint16));
     }
@@ -135,7 +139,9 @@ static bool test_remove_hello_extensions_field(binary_t& message, uint8 handshak
     size_t removed_size = message.size() - extension_offset;
     size_t record_length = test_read_u16(message, 3);
     size_t handshake_length = test_read_u24(message, 6);
-    message.erase(message.begin() + extension_offset, message.end());
+    binary_stream rebuilt;
+    rebuilt.set_endian(true).append(message.data(), extension_offset);
+    message = rebuilt.get();
     test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(record_length - removed_size));
     test_replace_wire_field(message, 6, 3, static_cast<uint32>(handshake_length - removed_size));
     return true;
@@ -147,7 +153,9 @@ static bool test_truncate_hello_extensions_length(binary_t& message, uint8 hands
     }
     size_t record_length = test_read_u16(message, 3);
     size_t handshake_length = test_read_u24(message, 6);
-    message.pop_back();
+    binary_stream truncated;
+    truncated.set_endian(true).append(message.data(), message.size() - 1);
+    message = truncated.get();
     test_replace_wire_field(message, 3, sizeof(uint16), static_cast<uint16>(record_length - 1));
     test_replace_wire_field(message, 6, 3, static_cast<uint32>(handshake_length - 1));
     return true;

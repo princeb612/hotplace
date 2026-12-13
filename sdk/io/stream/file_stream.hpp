@@ -48,8 +48,7 @@ class HOTPLACE_IO_API file_stream : public stream_t {
    public:
     /**
      * @brief constructor
-     * @param
-     * @return
+
      * @remarks
      * @sa
      */
@@ -57,15 +56,14 @@ class HOTPLACE_IO_API file_stream : public stream_t {
     file_stream(const file_stream& other) = delete;
     /**
      * @brief constructor
-     * @param const char* filename [in]
-     * @param uint32 mode [in] see FILESTREAM_OPEN_FLAG
+     * @param[in] filename - (const char*)
+     * @param[in] mode - (uint32) see FILESTREAM_OPEN_FLAG
      */
     file_stream(const char* filename, uint32 mode = filestream_flag_t::open_existing);
 
     /**
      * @brief destructor
-     * @param
-     * @return
+
      * @remarks
      * @sa
      */
@@ -73,40 +71,44 @@ class HOTPLACE_IO_API file_stream : public stream_t {
 
     /**
      * @brief getter
-     * @return
+
      *          STREAM_TYPE_MEMORY  메모리
      *          STREAM_TYPE_FILE    파일
      * @remarks
      * @sa
+      * @return The stream type associated with this file stream.
      */
     stream_type_t get_stream_type();
 
     /**
      * @brief data
-     * @return
+
      * @remarks
      * @sa
+      * @return Pointer to the mapped file data, or nullptr when no file mapping is active.
      */
     virtual byte_t* data() const;
     /**
      * @brief size
-     * @return
+
      * @remarks
      * @sa
+      * @return Current file size in bytes; returns zero when the file is not open or has no contents.
      */
     virtual uint64 size() const;
 
     /**
      * @brief
-     * @return
+
      * @remarks
      * @sa
+      * @return True when the underlying file handle is open; false otherwise.
      */
     bool is_open() const;
     /**
      * @brief open
-     * @param   LPCTSTR filename    [IN] filename
-     * @param   uint32 mode         [IN] see filestream_flag_t
+     * @param[in] filename - (LPCTSTR) filename
+     * @param[in] mode - (uint32) see filestream_flag_t
      * @return error code (see error.hpp)
      * @remarks
      * @sa
@@ -117,69 +119,68 @@ class HOTPLACE_IO_API file_stream : public stream_t {
 #endif
     /**
      * @brief
-     * @return error code (see error.hpp)
+     * @return errorcode_t::success; the current implementation does not propagate the operating-system close result.
      * @remarks
      * @sa
      */
     return_t close();
     /**
      * @brief
-     * @param
-     * @return
+
      * @remarks
      * @sa
+      * @return Error code (see error.hpp) indicating the result of clearing the stream buffer.
      */
     virtual return_t clear();
     virtual bool empty() const;
     virtual bool occupied() const;
     /**
      * @brief
-     * @param
-     * @return
+
+      * @return errorcode_t::success. The current implementation does not propagate platform flush API failures.
      * @remarks
      * @sa
      */
     virtual return_t flush();
     /**
      * @brief
-     * @param
-     * @return
+
      * @remarks
      * @sa
+      * @return True when a file mapping and mapped data pointer are active; false otherwise.
      */
     bool is_mmapped() const;
     /**
      * @brief mmap, filemap
-     * @param
-     * @return
+
      * @remarks
      * @sa
+      * @return Error code (see error.hpp); returns not_open when the file is not open and reports mapping failures.
      */
     return_t begin_mmap();
     /**
      * @brief munmap
-     * @param
-     * @return
+
      * @remarks
      * @sa
+      * @return Error code (see error.hpp); returns success when no mapping is active or after releasing the mapping.
      */
     return_t end_mmap();
     /**
      * @brief truncate
-     * @param
-     * @return
+
      * @remarks
      * @sa
      */
     void truncate(size_t file_pos);
     /**
      * @brief seek
-     * @param   int64     file_pos      [IN]  position
-     * @param   uint32    method        [IN]
+     * @param[in] file_pos - (int64)  position
+     * @param[in] method - (uint32)
      *                                      FILE_BEGIN
      *                                      FILE_CURRENT
      *                                      FILE_END
-     * @return
+
      * @remarks
      *          replacement
      *          void Seek(LONG lPosLo, PLONG plPosLo, PLONG plPosHi, uint32 method);
@@ -188,56 +189,60 @@ class HOTPLACE_IO_API file_stream : public stream_t {
     void seek(int64 file_pos, uint32 method);
     /**
      * @brief printf
-     * @param   LPCTSTR     fmt        [IN]
-     * @return
+     * @param[in] fmt - (LPCTSTR)
+
      * @remarks
      * @sa
+      * @return Error code (see error.hpp) indicating whether the temporary formatting buffer was produced; the subsequent file write result is not propagated.
      */
     virtual return_t printf(const char* fmt, ...);
 
     /**
      * @brief vprintf
-     * @param   LPCTSTR     fmt        [IN]
-     * @param   va_list     ap         [IN]
-     * @return
+     * @param[in] fmt - (LPCTSTR)
+     * @param[in] ap - (va_list)
+
      * @remarks
      * @sa
+      * @return Error code (see error.hpp) indicating the result of formatting and writing the formatted text.
      */
     virtual return_t vprintf(const char* fmt, va_list ap);
 
     /**
      * @brief write
-     * @param   void*      data         [IN]
-     * @param   size_t     size         [IN]
-     * @return
+     * @param[in] data - (const void*)
+     * @param[in] size - (size_t)
+
      * @remarks
      * @sa
+      * @return Error code (see error.hpp) indicating whether the requested bytes were written.
      */
     virtual return_t write(const void* data, size_t size);
     virtual return_t fill(size_t l, char c);
     /**
      * @brief read
-     * @param   void*      data         [IN]
-     * @param   uint32     size         [IN]
-     * @param   uint32*    size_read    [OUT]
-     * @return
+     * @param[out] data - (void*) Receives bytes read from the file.
+     * @param[in] size - (size_t) Maximum number of bytes to read.
+     * @param[out] size_read - (size_t*) Receives the number of bytes actually read when non-null.
+
      * @remarks
+      * @return Error code (see error.hpp); invalid_parameter is returned for a null data pointer or zero size.
      */
     return_t read(void* data, size_t size, size_t* size_read);
 
 #if 0
     /**
      * @brief
-     * @param   FILETIME*   time_created        [OUT]
-     * @param   FILETIME*   time_last_accessed  [OUT]
-     * @param   FILETIME*   time_last_written   [OUT]
+     * @param[out] time_created - (FILETIME*)
+     * @param[out] time_last_accessed - (FILETIME*)
+     * @param[out] time_last_written - (FILETIME*)
      */
     void get_filetime (FILETIME* time_created, FILETIME* time_last_accessed, FILETIME* time_last_written);
     /**
      * @brief
-     * @param   FILETIME*   time_created        [IN]
-     * @param   FILETIME*   time_last_accessed  [IN]
-     * @param   FILETIME*   time_last_written   [IN]
+     * @param[in] time_created - (FILETIME*)
+     * @param[in] time_last_accessed - (FILETIME*)
+     * @param[in] time_last_written - (FILETIME*)
      */
     void set_filetime (FILETIME* time_created, FILETIME* time_last_accessed, FILETIME* time_last_written);
 #endif

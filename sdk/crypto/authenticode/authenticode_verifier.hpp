@@ -59,7 +59,7 @@ class HOTPLACE_CRYPTO_API authenticode_verifier {
 
     /**
      * @brief open
-     * @param authenticode_context_t** handle [out]
+     * @param[out] handle - (authenticode_context_t**)
      * @return error code (see error.hpp)
      * @remarks
      *      // check
@@ -70,31 +70,32 @@ class HOTPLACE_CRYPTO_API authenticode_verifier {
     return_t open(authenticode_context_t** handle);
     /**
      * @brief set
-     * @param authenticode_context_t* handle [in]
-     * @param int option [in]
-     * @param void* data [in]
-     * @param size_t size [in]
+     * @param[in] handle - (authenticode_context_t*)
+     * @param[in] option - (int)
+     * @param[in] data - (void*)
+     * @param[in] size - (size_t)
      */
     return_t set(authenticode_context_t* handle, int option, void* data, size_t size);
     /**
      * @brief verify
-     * @param authenticode_context_t* handle [in]
-     * @param const char* name [in]
-     * @param uint32 flags [in] reserved
-     * @param uint32& result [out] reserved
+     * @param[in] handle - (authenticode_context_t*)
+     * @param[in] file_name - (const char*) Path of the file to verify.
+     * @param[in] flags - (uint32) reserved
+     * @param[out] result - (uint32&) Verification result.
+     * @param[out] engine_id - (uint32*) Optional identifier of the engine that performed verification.
      * @return error code (see error.hpp)
      */
     return_t verify(authenticode_context_t* handle, const char* file_name, uint32 flags, uint32& result, uint32* engine_id = nullptr);
     /**
      * @brief close
-     * @param authenticode_context_t* handle [in]
+     * @param[in] handle - (authenticode_context_t*)
      * @return error code (see error.hpp)
      */
     return_t close(authenticode_context_t* handle);
     /**
      * @brief add a trusted signer
-     * @param authenticode_context_t* handle [in]
-     * @parm const char* signer [in]
+     * @param[in] handle - (authenticode_context_t*)
+     * @param[in] signer - (const char*) Signer name to add or remove.
      * @return error code (see error.hpp)
      * @remarks
      *        if signer not added, verify fails X509_V_ERR_CERT_UNTRUSTED (27)
@@ -102,29 +103,29 @@ class HOTPLACE_CRYPTO_API authenticode_verifier {
     return_t add_trusted_signer(authenticode_context_t* handle, const char* signer);
     /**
      * @brief remove a trusted signer
-     * @param authenticode_context_t* handle [in]
+     * @param[in] handle - (authenticode_context_t*)
      * @parm const char* signer [in]
      * @return error code (see error.hpp)
      */
     return_t remove_trusted_signer(authenticode_context_t* handle, const char* signer);
     /**
      * @brief remove all trusted signer
-     * @param authenticode_context_t* handle [in]
+     * @param[in] handle - (authenticode_context_t*)
      * @return error code (see error.hpp)
      */
     return_t remove_all_trusted_signer(authenticode_context_t* handle);
     /**
      * @brief add trusted root certificate
-     * @param authenticode_context_t* handle [in]
-     * @param const char* file [inopt]
-     * @param const char* path [inopt]
+     * @param[in] handle - (authenticode_context_t*)
+     * @param[in] file - (const char* optional)
+     * @param[in] path - (const char* optional)
      * @return error code (see error.hpp)
      */
     return_t add_trusted_rootcert(authenticode_context_t* handle, const char* file, const char* path);
     /**
      * @brief add engine
-     * @param authenticode_context_t* handle [in]
-     * @param authenticode_plugin* engine
+     * @param[in] handle - (authenticode_context_t*)
+     * @param[in] engine - (authenticode_plugin*) Verification engine used for the file format.
      * @return error code (see error.hpp)
      * @example
      *      engine = new AuthenticodeEngineImpl;
@@ -138,10 +139,10 @@ class HOTPLACE_CRYPTO_API authenticode_verifier {
    protected:
     /**
      * @brief verify pkcs7 der
-     * @param authenticode_context_t* handle [in]
-     * @param void* pkcs7 [in]
-     * @param uint32 flags [in]
-     * @param uint32& result [out]
+     * @param[in] handle - (authenticode_context_t*)
+     * @param[in] pkcs7 - (void*)
+     * @param[in] flags - (uint32)
+     * @param[out] result - (uint32&)
      * @return error code (see error.hpp)
      */
     return_t verify_pkcs7(authenticode_context_t* handle, void* pkcs7, uint32 flags, uint32& result);
@@ -149,21 +150,21 @@ class HOTPLACE_CRYPTO_API authenticode_verifier {
     return_t verify_separated(authenticode_context_t* handle, const char* file_name, uint32 flags, uint32& result);
     /**
      * @brief hash
-     * @param const char* filename [in]
-     * @param HASH_ALGORITHM algorithm [in]
-     * @param std::string& hash [out]
+     * @param[in] filename - (const char*)
+     * @param[in] algorithm - (HASH_ALGORITHM)
+     * @param[out] hash - (std::string&)
      * @return error code (see error.hpp)
      */
     return_t hash(const char* filename, hash_algorithm_t algorithm, std::string& hash);
 
     /**
      * @brief load engines
-     * @param authenticode_context_t* handle [in]
+     * @param[in] handle - (authenticode_context_t*)
      */
     return_t load_engines(authenticode_context_t* handle);
     /**
      * @brief free engines
-     * @param authenticode_context_t* handle [in]
+     * @param[in] handle - (authenticode_context_t*)
      */
     return_t free_engines(authenticode_context_t* handle);
 };

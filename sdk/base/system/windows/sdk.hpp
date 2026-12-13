@@ -342,7 +342,7 @@ HOTPLACE_BASE_API return_t adjust_privileges(HANDLE token_handle, LPCSTR privile
 HOTPLACE_BASE_API return_t adjust_privileges(HANDLE token_handle, LPCWSTR privilege, DWORD attrib, DWORD* old_attrib);
 
 /**
- * @param   uint32 init [inopt]
+ * @param[in] init - (uint32 optional)
  *          typedef enum tagCOINIT {
  *              COINIT_APARTMENTTHREADED = 0x2,
  *              COINIT_MULTITHREADED,
@@ -359,9 +359,9 @@ enum enum_modules_t {
 };
 /**
  * @brief   enumerate modules
- * @param   HANDLE process_handle [in]
- * @param   TYPE_CALLBACK_HANDLEREXV callback_handler [in]
- * @param   LPVOID param [in]
+ * @param[in] process_handle - (HANDLE)
+ * @param[in] callback_handler - (TYPE_CALLBACK_HANDLEREXV)
+ * @param[in] param - (LPVOID)
  * @example
  * return_t enum_modules_handler (uint32 type, uint32 count, void* data[], CALLBACK_CONTROL* control, void* parameter)
  * {

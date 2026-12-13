@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_server_hello.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS/DTLS ServerHello handshake-message codec for selecting negotiated
+ *         protocol parameters and representing HelloRetryRequest.
  *
  */
 
@@ -37,47 +38,50 @@ namespace net {
  *              };
  *          } ServerHello;
  * @example
- *          // load certificate(s) before the server_hello
- *          // cf. TLS 1.2 ciphersuite TLS_ECDHE_RSA_... possible
- *          load_certificate("rsa.crt", "rsa.key", nullptr);
- *          // cf. TLS 1.2 ciphersuite TLS_ECDHE_RCDSA_... possible
- *          load_certificate("ecdsa.crt", "ecdsa.key", nullptr);
- *
+ *          // Certificate selection and Certificate messages are handled separately.
  *          tls_record_handshake record(session);
  *          auto handshake = new tls_handshake_server_hello(session);
  *          openssl_prng prng;
+ *          binary_t random, session_id, packet;
  *
  *          prng.random(random, 32);
  *          handshake->set_random(random);
  *
- *          prng.random(session_id, 32);
+ *          // TLS 1.3 echoes the legacy_session_id from the client's ClientHello.
+ *          session_id = client_hello->get_session_id();
  *          handshake->set_session_id(session_id);
  *
  *          handshake->set_cipher_suite("TLS_AES_128_GCM_SHA256");
  *
- *          auto supported_version = new tls_extension_server_supported_versions(session);
+ *          auto supported_version = new tls_extension_server_supported_versions(handshake);
  *          supported_version->set(tls1_3);
  *          handshake->get_extensions().add(supported_version);
  *
- *          auto key_share = new tls_extension_server_key_share(session);
+ *          auto key_share = new tls_extension_server_key_share(handshake);
  *          key_share->add_keyshare();
  *          handshake->get_extensions().add(key_share);
  *
  *          record.get_handshakes().add(handshake);
+ *          record.write(from_server, packet);
  */
 class HOTPLACE_NET_API tls_handshake_server_hello : public tls_handshake {
    public:
     tls_handshake_server_hello(tls_session* session);
     virtual ~tls_handshake_server_hello();
 
+    /** @brief Set the legacy ServerHello version field. */
     void set_version(tls_version_t version);
+    /** @brief Set the 32-byte ServerHello random (or the HRR fixed random). */
     void set_random(const binary_t& value);
+    /** @brief Set the legacy session identifier echoed by the server. */
     void set_session_id(const binary_t& value);
     tls_version_t get_version();
     const binary_t& get_random();
     const binary_t& get_session_id();
     uint16 get_cipher_suite();
+    /** @brief Select the negotiated cipher suite by its registry value. */
     return_t set_cipher_suite(uint16 cs);
+    /** @brief Select the negotiated cipher suite by its IANA or OpenSSL name. */
     return_t set_cipher_suite(const char* cs);
     uint8 get_compression_method();
     virtual void run_scheduled(tls_direction_t dir);

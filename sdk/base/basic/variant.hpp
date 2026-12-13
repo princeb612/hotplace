@@ -492,7 +492,7 @@ class HOTPLACE_BASE_API variant {
     const std::string to_hex() const;
     /**
      * @brief   to binary
-     * @param   uint32 flags [inopt] see variant_control_t
+     * @param[in] flags - (uint32 optional) see variant_control_t
      */
     const binary_t to_bin(uint32 flags = 0) const;
     /**
@@ -501,13 +501,13 @@ class HOTPLACE_BASE_API variant {
     int to_int() const;
     /*
      * @brief   to binary
-     * @param   binary_t& target [out]
-     * @param   uint32 flags [inopt] see variant_control_t
+     * @param[out] target - (binary_t&)
+     * @param[in] flags - (uint32 optional) see variant_control_t
      */
     return_t to_binary(binary_t& target, uint32 flags = 0) const;
     /**
      * @brief   to string
-     * @param   std::string& target [out]
+     * @param[out] target - (std::string&)
      */
     return_t to_string(std::string& target) const;
 
@@ -674,7 +674,7 @@ class HOTPLACE_BASE_API variant {
 
     /**
      * @brief   Get composite type pointer value (char*, byte_t*, etc.)
-     * @param   out_size [out, optional] Receives size if composite
+     * @param[out] out_size - Optional pointer receiving the encoded size for composite values.
      */
     template <typename T, typename std::enable_if<((variant_traits<custom::vt_remove_ptr_const_t<T>>::flags & vt_mask_composite) == vt_mask_composite), int>::type = 0>
     T value(size_t* out_size = nullptr) const {

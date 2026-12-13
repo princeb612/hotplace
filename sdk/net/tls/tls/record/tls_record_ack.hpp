@@ -27,8 +27,11 @@ class HOTPLACE_NET_API tls_record_ack : public tls_record {
     friend class dtls13_ciphertext;
 
    public:
-    /** Construct an ACK record associated with `session`. */
-    /** Construct an ACK record associated with `session`. */
+    /** Construct an ACK record associated with `session`.
+     * @example
+     *          tls_record_ack ack(session);
+     *          ack.write(from_server, wire);
+     */
     tls_record_ack(tls_session* session);
     virtual ~tls_record_ack();
 

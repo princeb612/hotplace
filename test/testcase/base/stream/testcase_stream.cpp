@@ -247,7 +247,8 @@ void test_stream_binary_stream_insert() {
     binary_stream blocks;
     blocks.append(static_cast<uint8>(0x10)).append(static_cast<uint8>(0x40));
     const binary_t payload = {0x20, 0x30};
-    blocks.insert(1, payload).insert(blocks.size(), payload);
+    blocks.insert(1, payload);
+    blocks.insert(blocks.size(), payload);
     const binary_t expect_blocks = {0x10, 0x20, 0x30, 0x40, 0x20, 0x30};
     _test_case.assert(expect_blocks == blocks.get(), __FUNCTION__, "binary_t insertion at middle and end");
 
@@ -265,7 +266,8 @@ void test_stream_binary_stream_insert() {
     // insert_n supports the end position and an initially empty stream.
     binary_stream repeated;
     repeated.append(static_cast<uint8>(0x11)).append(static_cast<uint8>(0x22));
-    repeated.insert_n(1, 2, 0xee).insert_n(repeated.size(), 2, 0xaa);
+    repeated.insert_n(1, 2, 0xee);
+    repeated.insert_n(repeated.size(), 2, 0xaa);
     const binary_t expect_repeated = {0x11, 0xee, 0xee, 0x22, 0xaa, 0xaa};
     _test_case.assert(expect_repeated == repeated.get(), __FUNCTION__, "insert_n in middle and at end");
 
@@ -285,6 +287,28 @@ void test_stream_binary_stream_insert() {
     _test_case.assert(before_invalid == integers.get(), __FUNCTION__, "binary_t insert beyond end is unchanged");
     integers.insert_n(integers.size() + 1, 2, 0xff);
     _test_case.assert(before_invalid == integers.get(), __FUNCTION__, "insert_n beyond end is unchanged");
+}
+
+void test_stream_binary_stream_erase() {
+    _test_case.begin("stream");
+
+    binary_stream stream;
+    stream.append(static_cast<uint8>(0x10)).append(static_cast<uint8>(0x20)).append(static_cast<uint8>(0x30)).append(static_cast<uint8>(0x40));
+    stream.erase(1, 2);
+    _test_case.assert((binary_t{0x10, 0x40} == stream.get()), __FUNCTION__, "erase a middle byte range");
+
+    stream.erase(0, 1).erase(stream.size() - 1, 1);
+    _test_case.assert(stream.empty(), __FUNCTION__, "chain erasures at the beginning and end");
+
+    binary_stream empty;
+    empty.erase(0, 0);
+    _test_case.assert(empty.empty(), __FUNCTION__, "zero-length erase at the end is unchanged");
+
+    binary_stream bounded;
+    bounded.append(static_cast<uint8>(0xaa)).append(static_cast<uint8>(0xbb)).append(static_cast<uint8>(0xcc));
+    const binary_t before_invalid = bounded.get();
+    bounded.erase(bounded.size() + 1, 0).erase(2, 2).erase(bounded.size(), 1);
+    _test_case.assert(before_invalid == bounded.get(), __FUNCTION__, "invalid erase ranges leave the stream unchanged");
 }
 
 void test_stream_i128() {
@@ -696,6 +720,7 @@ void test_stream_split3() {
 void testcase_stream() {
     test_stream_binary_stream();
     test_stream_binary_stream_insert();
+    test_stream_binary_stream_erase();
     test_stream_basic_stream();
     test_stream_i128();
     test_stream_getline();

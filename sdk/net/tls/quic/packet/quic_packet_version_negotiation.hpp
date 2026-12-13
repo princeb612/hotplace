@@ -2,7 +2,8 @@
 /**
  * @file   quic_packet_version_negotiation.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC Version Negotiation long-header packet containing the versions
+ *         supported by the endpoint responding to an unsupported version.
  *
  * Revision History
  * Date         Name                Description
@@ -18,7 +19,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   RFC 9000 17.2.1.  Version Negotiation Packet
+ * @brief QUIC Version Negotiation packet.
+ * @details Carries the connection IDs and a list of supported 32-bit version values.
+ *          The packet is not protected and is used before a version is selected.
  */
 class HOTPLACE_NET_API quic_packet_version_negotiation : public quic_packet {
    public:

@@ -24,11 +24,11 @@ class HOTPLACE_CRYPTO_API cbor_object_encryption {
 
     /**
      * @brief   encrypt ("Encrypt0")
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   cose_alg_t method [in] must specify an encryption algoritm (see cose_group_t::enc_aesgcm/cose_group_t::enc_aesccm)
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] method - (cose_alg_t) must specify an encryption algoritm (see cose_group_t::enc_aesgcm/cose_group_t::enc_aesccm)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return  error code (see error.hpp)
      * @example
      *          encrypt (handle, key, cose_aes128gcm, input, output);
@@ -36,11 +36,11 @@ class HOTPLACE_CRYPTO_API cbor_object_encryption {
     static return_t encrypt(cose_context_t* handle, crypto_key* key, cose_alg_t method, const binary_t& input, binary_t& output);
     /**
      * @brief   encrypt ("Encrypt")
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   std::list<cose_alg_t> methods [in] at least one encryption algorithm
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] methods - (std::list<cose_alg_t>) at least one encryption algorithm
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return  error code (see error.hpp)
      * @example
      *          algs.push_back(cose_aes256gcm); // one of cose_group_enc_xxx
@@ -50,12 +50,12 @@ class HOTPLACE_CRYPTO_API cbor_object_encryption {
     static return_t encrypt(cose_context_t* handle, crypto_key* key, std::list<cose_alg_t> methods, const binary_t& input, binary_t& output);
     /**
      * @brief   encrypt
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   cose_alg_t* methods [in]
-     * @param   size_t size_method [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] methods - (cose_alg_t*)
+     * @param[in] size_method - (size_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
      * @return  error code (see error.hpp)
      * @example
      *          cose_alg_t algs[] = { cose_aesccm_16_64_256 };
@@ -66,11 +66,11 @@ class HOTPLACE_CRYPTO_API cbor_object_encryption {
     static return_t encrypt(cose_context_t* handle, crypto_key* key, cose_alg_t* methods, size_t size_method, const binary_t& input, binary_t& output);
     /**
      * @brief   decrypt
-     * @param   cose_context_t* handle [in]
-     * @param   crypto_key* key [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& output [out]
-     * @param   bool& result [out]
+     * @param[in] handle - (cose_context_t*)
+     * @param[in] key - (crypto_key*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] output - (binary_t&)
+     * @param[out] result - (bool&)
      * @return  error code (see error.hpp)
      */
     static return_t decrypt(cose_context_t* handle, crypto_key* key, const binary_t& input, binary_t& output, bool& result);

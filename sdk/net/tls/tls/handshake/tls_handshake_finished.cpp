@@ -66,6 +66,16 @@ return_t tls_handshake_finished::do_preprocess(tls_direction_t dir, tls_io_opera
         uint32 session_status_prerequisite = 0;
         auto flow = protection.get_flow();
         const bool pha_finished = tlsadvisor->is_kindof_tls1_3(tlsver) && (from_client == dir) && session->is_pha_certificate_response_active();
+        if (tlsadvisor->is_kindof_tls1_3(tlsver) && (false == pha_finished)) {
+            // The directional handshake cursor identifies whether this connection's
+            // main-handshake Finished has already been consumed. Aggregate status bits
+            // may survive when a session object is reused for PSK resumption.
+            if (tls_handshake_type_t::finished == session->get_session_info(dir).get_status()) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+        }
         if (pha_finished && session->pha_certificate_response_has_certificate() && (false == session->pha_certificate_response_certificate_verified())) {
             // RFC 8446 4.4.2: a non-empty PHA Certificate must be followed by CertificateVerify before Finished.
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
@@ -194,6 +204,12 @@ return_t tls_handshake_finished::do_postprocess(tls_direction_t dir, tls_io_oper
                     ret = errorcode_t::internal_error;
                 }
                 __leave2_trace(ret);
+            }
+
+            // RFC 9846: key-share private keys and the shared secret are
+            // ephemeral and no longer needed after the server Finished.
+            if (protection.is_kindof_tls1_3() && (from_server == dir)) {
+                protection.clear_keyshare_material();
             }
 
             secrets.erase(tls_secret_t::client_hello_random);

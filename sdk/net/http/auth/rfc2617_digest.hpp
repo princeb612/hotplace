@@ -2,7 +2,8 @@
 /**
  * @file   rfc2617_digest.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Incremental RFC 2617 digest-input builder that collects ordered values
+ *         and computes the requested digest over the assembled sequence.
  *
  * Revision History
  * Date         Name                Description
@@ -18,12 +19,25 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Builder for HTTP Digest authentication hash inputs.
+ * @details Append the fields in the order required by the selected RFC 2617 formula,
+ *          call digest(algorithm), then retrieve the hexadecimal digest with get().
+ *          get_sequence() exposes the assembled input sequence for diagnostics.
+ * @example
+ *          rfc2617_digest hash;
+ *          hash << username << ":" << realm << ":" << password;
+ *          std::string ha1 = hash.digest("MD5").get();
+ */
 class HOTPLACE_NET_API rfc2617_digest {
    public:
     rfc2617_digest();
 
+    /** @brief Return the computed digest string. */
     std::string get();
+    /** @brief Return the assembled input sequence before digest conversion. */
     std::string get_sequence();
+    /** @brief Clear both the accumulated sequence and digest input. */
     rfc2617_digest& clear();
 
     /**
@@ -43,6 +57,7 @@ class HOTPLACE_NET_API rfc2617_digest {
     rfc2617_digest& operator<<(const char* data);
     rfc2617_digest& operator<<(const std::string& data);
     rfc2617_digest& operator<<(const basic_stream& data);
+    /** @brief Compute the digest using the named cryptographic hash algorithm. */
     rfc2617_digest& digest(const std::string& algorithm);
 
    private:

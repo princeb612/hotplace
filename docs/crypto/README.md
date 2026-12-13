@@ -30,7 +30,7 @@ The important boundary is therefore:
           OpenSSL / optional OQS
 ```
 
-OpenSSL is part of the normal crypto build; OQS is an optional integration. At Revision 1132, root `CMakeLists.txt` defaults `SUPPORT_OQS` to `0`. Setting it to `1` includes the `sdk/crypto/oqs` adapter sources and the real OQS testcase sources. With the default setting, the test build substitutes `test/testcase/crypto/pqc/dummy/dummy.cpp`, whose `testcase_oqs_*` entry points are empty. The optional `liboqs` and `oqs-provider` declarations are not in the active `thirdparty/dependency` array, so the external provider must be prepared separately.
+OpenSSL is part of the normal crypto build; OQS is an optional integration. At the source baseline recorded above, root `CMakeLists.txt` defaults `SUPPORT_OQS` to `0`. Setting it to `1` includes the `sdk/crypto/oqs` adapter sources and the real OQS testcase sources. With the default setting, the test build substitutes `test/testcase/crypto/pqc/dummy/dummy.cpp`, whose `testcase_oqs_*` entry points are empty. The optional `liboqs` and `oqs-provider` declarations are not in the active `thirdparty/dependency` array, so the external provider must be prepared separately.
 
 The same primitive can consequently appear in different protocol contexts without making the primitive implementation responsible for the protocol semantics.
 
@@ -61,27 +61,38 @@ cryptographic operation is required, and which protocol gives that operation its
 meaning and state?** The first question belongs here; the second belongs to TLS,
 COSE, JOSE, or another consumer.
 
-## History
+## Learning Path
 
-The cryptographic area grew together with the protocols that consumed it. The CHANGELOG provides several useful checkpoints:
+Cryptography is easiest to study by separating key material, primitive
+operations, and the protocols that give those operations meaning:
 
-- **Encoding and COSE foundation**
-  - Revision 108: CBOR was introduced; this became the encoding foundation used later by COSE.
-  - Revision 211: COSE RFC examples were added, establishing concrete COSE security-object experiments.
-  - Revision 442: COSE became a broader implemented feature across RFC 8152 and related registrations.
-- **Classical cryptography and protocol integration**
-  - Revision 702: DSA testing appears as an explicit cryptographic checkpoint.
-  - Revisions 729–790: TLS/DTLS work exercised certificates, key exchange, CBC, GCM, CCM, ECDSA, and related cryptographic operations.
-  - Revision 770: OpenSSL 3.5 was applied and subsequently used by the TLS/DTLS work.
-- **Post-quantum cryptography**
-  - Revisions 883–889: OQS-provider KEM/DSA and PQC KEM testing established the post-quantum branch.
-  - Revisions 890–902: ML-KEM parameter sets and hybrid TLS groups were tested, including X25519MLKEM768 and SecP256r1MLKEM768/SecP384r1MLKEM1024.
-  - Revision 953: TLS 1.3 ML-DSA certificate testing was recorded.
-  - Revision 998: ML-DSA was tested for JOSE and COSE.
-  - Revision 999: SLH-DSA in TLS 1.3 became a study item.
-  - Revision 1020: `crypto_keygen` was added as an explicit key-generation facility.
+```text
+key material and identity
+          ↓
+key generation / import / selection
+          ↓
+hash / MAC / AEAD / signature / key exchange / KEM
+          ↓
+algorithm and provider selection
+          ↓
+TLS / COSE / JOSE / application security
+```
 
-This history shows the role of `sdk/crypto` more clearly than a directory listing: protocol studies repeatedly exposed a reusable cryptographic requirement, which then became a shared operation, key representation, algorithm mapping, or provider integration.
+Begin with the key model and the operation being performed. Then study how
+the advisor maps algorithm identifiers and parameters to an implementation
+provider. This keeps the operation independent from the protocol that
+consumes it.
+
+PQC adds new key and operation families, including KEM and signature
+algorithms, while hybrid key exchange combines classical and post-quantum
+components at the protocol boundary. Optional OQS integration and the
+OpenSSL-backed provider paths should be understood as provider/build
+choices, not as changes to the meaning of the cryptographic operation.
+
+Authenticode is a useful application-level example: certificate and
+signature verification consume cryptographic operations, but the file
+format, signer chain, and revocation policy belong to the Authenticode
+verification flow rather than to a new primitive.
 
 ## Conceptual
 
@@ -463,7 +474,7 @@ For QUIC, the same TLS handshake cryptography is consumed by the QUIC packet lay
 
 ### Authenticode verification boundary
 
-Authenticode is an application-level signature-verification path built on the crypto layer, not another primitive algorithm. The verifier extracts the embedded PKCS#7 data from a supported file, compares the signed digest with the file digest, and verifies the signer/certificate path. Revocation checking reads CRL distribution points from certificates and uses the verifier's CRL retrieval/cache path. Revision 1105 restores this revocation-check path; it should be documented as part of certificate verification, not as proof that every certificate is automatically trusted.
+Authenticode is an application-level signature-verification path built on the crypto layer, not another primitive algorithm. The verifier extracts the embedded PKCS#7 data from a supported file, compares the signed digest with the file digest, and verifies the signer/certificate path. Revocation checking reads CRL distribution points from certificates and uses the verifier's CRL retrieval/cache path. The CRL retrieval/cache path is part of certificate verification, not proof that every certificate is automatically trusted.
 
 ```text
 PE file
@@ -497,7 +508,7 @@ JWS / COSE_Sign1
 
 The inverse verification path resolves the key and algorithm, reconstructs the protocol-specific signing input, and then invokes the same verification-capable cryptographic operation.
 
-## Study & Verification
+## Study Path
 
 The crypto area is verified through both primitive-level and protocol-level experiments.
 
@@ -515,7 +526,7 @@ JOSE and COSE RFC examples exercise the same cryptographic operations through di
 
 ### PQC verification
 
-The PQC path has historical test coverage through OQS-provider KEM/DSA support and OpenSSL 3.5-based KEM integration. The OQS-specific testcase path is selected only when `SUPPORT_OQS=1`; with the Revision 1132 default of `SUPPORT_OQS=0`, the OQS testcase entry points are empty dummy functions. The TLS-specific tests then validate the same primitives inside a protocol context, including ML-KEM hybrid groups and ML-DSA authentication.
+The PQC path has historical test coverage through OQS-provider KEM/DSA support and OpenSSL 3.5-based KEM integration. The OQS-specific testcase path is selected only when `SUPPORT_OQS=1`; with the recorded default of `SUPPORT_OQS=0`, the OQS testcase entry points are empty dummy functions. The TLS-specific tests then validate the same primitives inside a protocol context, including ML-KEM hybrid groups and ML-DSA authentication.
 
 The important verification chain is:
 
@@ -532,27 +543,6 @@ PCAP / capture-replay where applicable
 ```
 
 A failure at a higher layer therefore does not automatically imply a primitive failure; the layers have different contracts.
-
-## Status
-
-The Revision 1105 crypto checkpoint established `sdk/crypto` as a substantial shared cryptographic substrate rather than an isolated algorithm collection; the current source structure was rechecked at Revision 1132. The later ASN.1/parser work does not change this ownership boundary; ASN.1 schema semantics remain outside the crypto layer.
-
-Implemented/used areas include:
-
-- symmetric encryption and AEAD, including AES families and ChaCha20-Poly1305;
-- digest, HMAC, and CMAC operations;
-- KDFs including HKDF, PBKDF2, scrypt, and Argon2 variants;
-- RSA, EC/OKP, DH/DSA and related key representations;
-- ECDH/key exchange and key generation;
-- RSA/ECDSA/EdDSA and PQC signatures including ML-DSA and SLH-DSA support paths;
-- ML-KEM and hybrid KEM integration paths;
-- JOSE JWS/JWE/JWK/JWA integration;
-- COSE signing, MAC, encryption, recipients, keys, and countersignatures, including the Revision 1105 Partial IV fix;
-- Authenticode PE signature verification, including certificate revocation checking through CRL retrieval/cache processing;
-- TLS/DTLS/QUIC cryptographic integration through the higher-level protocol layers;
-- OQS/OpenSSL provider-backed PQC integration. At Revision 1132, OQS adapter/test sources are opt-in through `SUPPORT_OQS`; the external `oqsprovider` is not built by the default third-party dependency selection and must be made available separately.
-
-The most important structural conclusion is that `sdk/crypto` should be read as the **operation and key substrate**, while TLS, JOSE, and COSE remain the owners of their own protocol/security-object semantics.
 
 ## Related Documents
 

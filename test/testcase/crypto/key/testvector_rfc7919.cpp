@@ -49,9 +49,42 @@ void test_yaml_testvector_rfc7919() {
             crypt_datamap_t datamap;
             crypto_key::extract(pkey, public_key | private_key, kty, datamap, false);  // do not preserve leading zero octects to compare
 
-            _test_case.assert(datamap[crypt_item_t::dh_p] == entry.p, __FUNCTION__, "check p");
-            _test_case.assert(datamap[crypt_item_t::dh_q] == entry.q, __FUNCTION__, "check q");
-            _test_case.assert(datamap[crypt_item_t::dh_g] == entry.g, __FUNCTION__, "check g");
+            _test_case.assert(datamap[crypt_item_t::dh_p] == entry.p, __FUNCTION__, "check imported p");
+            _test_case.assert(datamap[crypt_item_t::dh_q] == entry.q, __FUNCTION__, "check imported q");
+            _test_case.assert(datamap[crypt_item_t::dh_g] == entry.g, __FUNCTION__, "check imported g");
+
+            // Compare the RFC vector with the actual OpenSSL named-group parameters,
+            // rather than only round-tripping the vector values through the import API.
+            DH_ptr named_group(DH_new_by_nid(nid));
+            if (nullptr == named_group.get()) {
+                _test_case.test(errorcode_t::not_supported, __FUNCTION__, "load OpenSSL named group %s", entry.group.c_str());
+            } else {
+                const BIGNUM* named_p = nullptr;
+                const BIGNUM* named_g = nullptr;
+                DH_get0_pqg(named_group.get(), &named_p, nullptr, &named_g);
+                BN_ptr named_q((nullptr != named_p) ? BN_dup(named_p) : nullptr);
+                if ((nullptr == named_p) || (nullptr == named_g) || (nullptr == named_q.get()) || (1 != BN_sub_word(named_q.get(), 1)) ||
+                    (1 != BN_rshift1(named_q.get(), named_q.get()))) {
+                    _test_case.test(errorcode_t::internal_error, __FUNCTION__, "read OpenSSL named-group parameters for %s", entry.group.c_str());
+                } else {
+                    auto bn_to_binary = [](const BIGNUM* value) -> binary_t {
+                        binary_t encoded;
+                        if (nullptr != value) {
+                            const int size = BN_num_bytes(value);
+                            if (size > 0) {
+                                encoded.resize(t_narrow_cast(size));
+                                if (size != BN_bn2bin(value, encoded.data())) {
+                                    encoded.clear();
+                                }
+                            }
+                        }
+                        return encoded;
+                    };
+                    _test_case.assert(bn_to_binary(named_p) == entry.p, __FUNCTION__, "compare OpenSSL named-group p with RFC 7919 vector");
+                    _test_case.assert(bn_to_binary(named_q.get()) == entry.q, __FUNCTION__, "compare (p-1)/2 with RFC 7919 vector q");
+                    _test_case.assert(bn_to_binary(named_g) == entry.g, __FUNCTION__, "compare OpenSSL named-group g with RFC 7919 vector");
+                }
+            }
         }
 
         auto dump_crypto_key = [&](const crypto_key_object* item, void*) -> void {

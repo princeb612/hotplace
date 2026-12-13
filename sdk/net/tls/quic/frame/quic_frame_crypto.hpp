@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_crypto.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC CRYPTO frame codec for carrying TLS handshake bytes in a packet-number
+ *         protection space.
  *
  * Revision History
  * Date         Name                Description
@@ -18,6 +19,12 @@ namespace hotplace {
 namespace net {
 
 // RFC 9000 19.6.  CRYPTO Frames
+/**
+ * @brief QUIC CRYPTO frame.
+ * @details Carries an offset and a byte range from the TLS handshake stream. The packet
+ *          publisher uses the stream-slice writer when splitting handshake data across
+ *          packets; the receiver feeds the decoded bytes into the QUIC/TLS session.
+ */
 class HOTPLACE_NET_API quic_frame_crypto : public quic_frame {
    public:
     quic_frame_crypto(tls_session* session);

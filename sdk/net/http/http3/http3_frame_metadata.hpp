@@ -2,7 +2,8 @@
 /**
  * @file   http3_frame_metadata.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Draft HTTP/3 METADATA frame declaration retained for the corresponding
+ *         draft extension; this is not part of the RFC 9114 core frame set.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * draft
+ * @brief Draft HTTP/3 METADATA frame placeholder.
+ * @details The declaration currently exposes only the frame constructor and inherited
+ *          base-frame operations. Treat the format as draft-scoped rather than as a
+ *          finalized RFC 9114 frame.
  */
 class HOTPLACE_NET_API http3_frame_metadata : public http3_frame {
    public:

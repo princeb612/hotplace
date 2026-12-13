@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_new_session_ticket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.2 and TLS 1.3 NewSessionTicket handshake-message codec for
+ *         issuing session-resumption tickets and their associated parameters.
  *
  */
 
@@ -22,6 +23,12 @@ namespace net {
  * age_add, and extension fields. Ticket state is staged during processing and
  * becomes reusable only at the corresponding authenticated handshake
  * milestone; TLS 1.3 tickets are post-handshake messages.
+ * @example
+ *          auto ticket = new tls_handshake_new_session_ticket(session);
+ *          tls_record_application_data record(session);  // TLS 1.3 protected post-handshake content
+ *          binary_t packet;
+ *          record.get_handshakes().add(ticket);
+ *          record.write(from_server, packet);
  */
 class HOTPLACE_NET_API tls_handshake_new_session_ticket : public tls_handshake {
    public:

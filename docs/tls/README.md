@@ -1,8 +1,8 @@
 # TLS
 
-> Edition 1 · Revision 1146  
-> Source base : Revision 1146
-> Documented with GPT-6 — study, reconstruction & review
+> Edition 1 · Revision 1149  
+> Source base : Revision 1149
+> Documented with GPT-6 — concepts, learning & examples
 
 ## Context
 
@@ -64,42 +64,46 @@ This also explains the later QUIC boundary: the TLS handshake remains TLS
 semantics, while the transport carrying those handshake bytes may be TCP records,
 DTLS records, or QUIC CRYPTO frames.
 
-## History
+## Learning Path
 
-The CHANGELOG places TLS development across several distinct study stages.
+TLS is easiest to learn by moving from the wire format toward the state that
+gives each message its meaning:
 
-- **Protocol study and initial integration**
-  - Revisions 650–672: direct TLS/DTLS understanding, including `tls13.xargs.org`, `tls12.xargs.org`, and `dtls.xargs.org`.
-  - Revisions 673–680: RFC 8448 TLS 1.3 handshake examples, including HelloRetryRequest, resumed 0-RTT, client authentication, and compatibility mode.
-  - Revisions 682–776: TLS/DTLS client-side development and network integration.
-  - Revisions 777–804: server integration with TLS, HTTP/1.1, and HTTP/2.
-- **TLS/DTLS protection and cipher coverage**
-  - Revisions 740–789: TLS 1.2 protection, certificates, CBC/GCM/CCM, Extended Master Secret, and key-share related work.
-  - Revisions 762–781: DTLS reconstruction, fragmentation, and cipher testing.
-  - Revisions 788–902: broader TLS 1.2/TLS 1.3 cipher and key-exchange coverage.
-  - Revision 905: DTLS built-in reorder support.
-- **Post-quantum and renewed verification**
-  - Revisions 889–902: PQC/KEM work and TLS 1.3 ML-KEM hybrid groups.
-  - Revisions 953 and 999: TLS 1.3 ML-DSA certificate study and subsequent SLH-DSA study.
-  - Revision 994: TLS/HTTP/2/QUIC rollback checkpoint.
-  - Revision 1015 onward: renewed DTLS/TLS verification and cross-platform testing.
-- **TLS 1.3 resumption and early-data follow-up**
-  - Revision 1132: PSK binder generation and validation use the hash associated with each identity; PSK identity/binder lists and offered key-exchange modes are checked; and early-data acceptance is tied to identity zero and the selected ticket's connection parameters.
-  - Revision 1132 also bounds pending in-flight early-data ciphertext and rejected early-data ciphertext independently by byte and record-count limits. The ticket's `max_early_data_size` remains a plaintext allowance, not a ciphertext-discard budget.
+```text
+TLS record and handshake messages
+              ↓
+version / cipher / extension negotiation
+              ↓
+transcript and handshake state
+              ↓
+key exchange and key schedule
+              ↓
+traffic secrets and record protection
+              ↓
+connection lifecycle and application data
+```
 
-- **Handshake lifecycle and transport hardening (source comparison 1133–1145)**
-  - TLS 1.2 renegotiation gained explicit peer-request handling, record-sequence reserve behavior, and loopback regression coverage.
-  - TLS 1.3 ticket/resumption and PSK processing expanded across mixed ticket caches, per-identity binder/hash handling, HRR continuity, selected-identity mapping, external-PSK stores, and the certificate-authenticated external-PSK profile (extension type 33).
-  - Early-data handling gained more detailed eligibility, acceptance/rejection, pending-ciphertext, record-count, and discard-boundary checks.
-  - TLS 1.3 KeyUpdate gained message validation, directional traffic-secret generation/activation, request/response coordination, generation-limit handling, and focused regression groups.
-  - TLS 1.3 post-handshake authentication gained server request composition, client authenticated/empty-Certificate responses, request-context correlation, and PSK eligibility gates.
-  - Record-protection and session work expanded around sequence limits, key-usage limits, Finished/CCS transitions, alert handling, and transport retirement.
-- **PQC negotiation and hybrid key-share verification**
-  - The earlier ML-KEM and hybrid-group foundation was followed by more explicit TLS 1.3 supported-group preference/fallback, local-capability filtering, key-share validation, and HRR/ClientHello2 continuity tests.
-- **Revision 1146**
-  - The final source commit in this range fixes a callback-session lifetime in the external-PSK loopback regression test; it does not introduce a new TLS protocol feature.
+Start with a simple TLS 1.2 and TLS 1.3 handshake, then compare how the two
+versions establish and use protection state. Add HelloRetryRequest, session
+resumption, and early data only after the basic handshake and transcript are
+clear. This order makes it easier to understand why the same wire message can
+have different consequences depending on the negotiated version and current
+session state.
 
-The chronology shows TLS evolving from protocol understanding into a reusable protocol/cryptographic implementation, then becoming a dependency for QUIC. The current source retains all of those layers.
+The next step is to separate the transport models:
+
+- **TLS over TCP** carries handshake and application data in TLS records.
+- **DTLS** preserves TLS handshake semantics while adding datagram-oriented
+  record sequencing, fragmentation, and reordering concerns.
+- **TLS with QUIC** reuses TLS 1.3 handshake semantics and key-schedule
+  concepts, but carries handshake bytes in QUIC CRYPTO frames rather than TLS
+  records.
+
+After the transport distinction, study the connection-lifecycle mechanisms:
+PSK resumption and early data, TLS 1.2 renegotiation, TLS 1.3 KeyUpdate,
+post-handshake authentication, and PQC/hybrid key-share negotiation. They
+change different parts of the session and should not be treated as variations
+of one generic "re-handshake" operation.
 
 ## Conceptual
 
@@ -408,10 +412,58 @@ ClientHello
 
 The result feeds `tls_protection`, which then uses the selected version, cipher suite, hash, and key-exchange material to establish cryptographic state.
 
+### Version eligibility: from offer to selected ServerHello
+
+The version identifier table is a catalogue, while its support flag controls ordinary eligibility. TLS 1.0/1.1 and DTLS 1.0/1.1 remain recognizable identifiers but are not eligible for normal advertisement or selection. The negotiation path also applies a minimum TLS specification level of 1.2, so an explicit range beginning at 1.0 or 1.1 cannot lower the effective floor.
+
+```text
+ClientHello version offer
+   ├─ supported_versions vector
+   └─ legacy_version fallback when the extension is absent
+                 |
+                 v
+      peer offer ∩ local eligible versions
+      (support flag + transport family)
+                 |
+          +------+------+
+          |             |
+      no overlap     overlap
+          |             |
+          v             v
+      low_version   select version/suite
+                        |
+                        v
+                 ServerHello received
+                        |
+              extension value or legacy_version
+                        |
+                        v
+            mapped specification level < 1.2?
+                  /             \\
+                yes              no
+                 |                |
+                 v                v
+        fatal protocol_version  continue validation
+```
+
+TLS and DTLS use the same minimum specification level but retain separate transport-family checks. For DTLS, the advisor maps each DTLS wire version to a TLS specification level; numeric ordering of DTLS wire values must not be used as a version comparison. A failed server-side offer intersection is reported as `low_version`; a client receiving a deprecated selected ServerHello version queues fatal `protocol_version` and fails the handshake.
+
 For TLS 1.3 resumption, the offered PSK identities and binders form parallel
 ordered vectors. Each binder is calculated with the hash associated with its
 own ticket; the negotiated cipher suite must be hash-compatible with the
-selected identity. A ClientHello that offers `pre_shared_key` also carries
+selected identity.
+
+On the server, a cached ticket's lifetime is evaluated from its server-side
+issuance time before suite/hash and binder-length compatibility filtering.
+An expired ticket can therefore be retired even when its hash or binder length
+does not fit the current offer. If earlier identities are skipped or retired,
+`selected_identity` still refers to the identity's original position in the
+ClientHello vector; it is not an index into the server's cache after filtering.
+This distinction connects ticket lifecycle to the wire-level identity mapping.
+The detailed source boundary is recorded in the
+[TLS/DTLS/QUIC review](../../review/tls-dtls-quic-development-path.md).
+
+A ClientHello that offers `pre_shared_key` also carries
 `psk_key_exchange_modes`. The server may select only an offered mode, and the
 ServerHello key-share shape must agree with that selection: `psk_ke` has no
 key share, while `psk_dhe_ke` uses a compatible share. The client's
@@ -786,134 +838,90 @@ The TLS key schedule is therefore shared conceptually with QUIC, while QUIC owns
 
 QUIC v1 and v2 share TLS 1.3 handshake-message semantics but are not wire-identical: long-header packet-type mappings, Initial salts, and HKDF labels are version-specific. The session's QUIC version selects the packet interpretation and Initial protection inputs. QUIC also has four encryption levels (Initial, 0-RTT, Handshake, 1-RTT) but three packet-number spaces (Initial, Handshake, Application Data); 0-RTT and 1-RTT share the Application Data packet-number space while using distinct keys.
 
-## Study & Verification
+## Study Path
 
-### Protocol understanding
+### Begin with protocol meaning
 
-The repository contains dedicated understanding cases for TLS 1.2, TLS 1.3, and DTLS:
+Use the TLS 1.2, TLS 1.3, and DTLS understanding examples to build a mental
+model before tracing the production classes:
 
 - `testcase_understand_tls12`
 - `testcase_understand_tls13`
 - `testcase_understand_dtls`
 
-These are useful because they preserve the protocol reasoning separately from the production implementation.
+### Follow a complete handshake
 
-### RFC 8448 executable traces
+The RFC 8448 examples provide concrete message sequences for simple 1-RTT,
+HelloRetryRequest, resumed 0-RTT, client authentication, and compatibility
+mode. Read the input values and transcript transitions alongside the
+corresponding handshake messages.
 
-`testcase_rfc8448_2` through `testcase_rfc8448_7` reconstruct the RFC 8448 TLS 1.3 examples, covering simple 1-RTT, HelloRetryRequest, resumed 0-RTT, client authentication, and compatibility-mode paths.
+### Construct individual protocol objects
 
-### Construction tests
+The construction examples isolate record, handshake, and extension encoding
+from live socket behavior:
 
-`testcase_construct_tls`, `testcase_construct_dtls12_1`, `testcase_construct_dtls12_2`, and `testcase_construct_dtls13` exercise construction of protocol objects rather than relying only on live sockets.
+- `testcase_construct_tls`
+- `testcase_construct_dtls12_1`
+- `testcase_construct_dtls12_2`
+- `testcase_construct_dtls13`
 
-### Cryptographic tests
+### Explore negotiation and connection lifecycle
 
-The Revision 1132 follow-up is exercised by focused regression cases in
-`testcase_gpt_psk.cpp`, `testcase_gpt_psk_offer.cpp`, and
-`testcase_gpt_early_data.cpp`. The cases cover mixed SHA-256/SHA-384 ticket
-binders, identity/binder alignment, selected-identity and mode validation,
-0-RTT eligibility and acceptance, and bounded pending/rejected ciphertext
-handling. Duplicate extension types are rejected before a duplicate body can
-change PSK or early-data state.
+Use the focused testcase sources as worked examples of distinct concepts:
+PSK identity/binder pairing, HRR continuity, 0-RTT eligibility, PQC group
+selection, KeyUpdate, post-handshake authentication, and TLS 1.2
+renegotiation. The useful question is what state changes and which later
+message or record is interpreted differently.
 
-The user-reported public Release run `ctest -C Release --output-on-failure`
-passed all 12 tests (0 failures), including `test-tls`. This is recorded as
-user-executed verification; it is not a claim that this documentation update
-ran the test suite.
+### Connect the protocol to observed traffic
 
-Representative tests include:
+SSLKEYLOG material and PCAP/YAML examples help relate encrypted records to
+the handshake state that produced their protection keys. A capture is an
+observation of a particular exchange; replaying it helps study that input
+sequence but does not, by itself, demonstrate a complete client/server
+integration.
 
-- `testcase_pre_master_secret`
-- `testcase_tls12_aead`
-- `testcase_mlkem_encoding`
-
-The implementation also contains SSLKEYLOG import/export support, which connects derived TLS secrets to encrypted traffic analysis and replay.
-
-### PQC and hybrid group negotiation
-
-The negotiation tests separate the peer's `supported_groups` list from the `key_share` values actually sent in ClientHello1. They cover TLS-version eligibility, local group-policy/capability filtering, PQC preference, classical fallback, no-common-group failure, key-share validation, and HRR/ClientHello2 continuity. Useful source groups include `testcase_gpt_negotiation_groups.cpp`, `testcase_gpt_negotiation_key_share.cpp`, and `testcase_gpt_negotiation_pqc.cpp`.
-
-### KeyUpdate, post-handshake authentication, and renegotiation
-
-The post-handshake test groups exercise different lifecycle boundaries:
-
-- `testcase_gpt_key_update_codec.cpp`, `testcase_gpt_key_update_record.cpp`, `testcase_gpt_key_update_traffic.cpp`, and `testcase_gpt_key_update_flow.cpp` cover the KeyUpdate payload, record boundary, directional traffic-material rotation, generation limits, and request/response coordination.
-- `testcase_gpt_post_handshake_auth_request.cpp` and `testcase_gpt_post_handshake_auth_composer.cpp` cover the request context, CertificateRequest composition, client Certificate/CertificateVerify or empty-Certificate response, and PSK-resumption/profile eligibility.
-- `testcase_gpt_renegotiation_policy.cpp`, `testcase_gpt_renegotiation_signaling.cpp`, and the TLS 1.2 loopback renegotiation case cover the TLS 1.2 policy/signaling and live composer/socket path.
-
-These are source-level testcase responsibilities. Their presence documents the scenarios represented in the test tree; it does not mean this documentation pass executed them.
-
-### Interoperability and capture replay
-
-The TLS test tree contains real client/server traces for:
+## Cross-Topic Observation
 
 ```text
-TLS 1.2
-TLS 1.3
-DTLS 1.2
-HTTP/1.1 over TLS
-HTTP/2 over TLS
-TLS 1.3 ML-KEM / hybrid groups
+handshake / protocol example
+          │
+          ▼
+record and protection model
+          │
+          ▼
+live or captured traffic
+          │
+          ├── PCAPNG: packet / record boundaries
+          └── SSLKEYLOG: traffic-secret context
+                       │
+                       ▼
+                 replay / inspection
 ```
 
-The PCAP/YAML replay tests connect these captures to reproducible protocol verification.
+TLS contributes handshake semantics and record protection. DTLS contributes
+datagram record semantics. QUIC contributes packet, frame, and stream
+interpretation. Keeping those observation boundaries separate prevents a
+TLS record capture from being mistaken for a QUIC packet trace.
 
-## Cross-Topic Verification
+## Current Protocol Boundaries
 
-TLS verification uses several complementary forms rather than a single test style. RFC examples verify protocol-defined constructions; cryptographic tests isolate protection primitives and state transitions; interoperability captures verify real wire behavior; PCAP/YAML replay makes selected traffic reproducible.
+The current source includes TLS 1.2 and TLS 1.3 handshake/protection paths and
+DTLS 1.2/1.3 processing. TLS 1.3 resumption, ordinary external PSKs, and RFC
+9258 imported PSKs are separate credential paths. Imported PSKs use the
+TLS/DTLS 1.3 imported-PSK binder flow; imported-PSK use with 0-RTT or QUIC
+runtime integration is outside the current scope.
 
-```text
-TLS study
-   ├── RFC examples / known vectors
-   ├── construction tests
-   ├── crypto tests
-   └── interoperability
-            │
-            ▼
-          PCAPNG
-            │
-        SSLKEYLOG
-            │
-            ▼
-       YAML replay
-            │
-      ┌─────┴─────┐
-      ▼           ▼
-    TLS/DTLS     QUIC/TLS
-```
+PQC and hybrid groups participate in TLS 1.3 group and key-share negotiation.
+KeyUpdate is a TLS 1.3 stream-session transition; DTLS and QUIC have distinct
+key-update lifecycles. Post-handshake authentication and TLS 1.2 renegotiation
+also remain separate mechanisms with different protocol state transitions.
 
-The last branch is intentionally shared with QUIC: TLS supplies handshake semantics and key material, while QUIC replay owns QUIC packet/frame interpretation. PCAPNG is the observation artifact; it does not become part of TLS's protocol semantics.
-
-## Status
-
-| Area | Revision 1146 state |
-|---|---|
-| TLS 1.2 protocol / protection | implemented and extensively tested |
-| TLS 1.3 protocol / protection | implemented and extensively tested |
-| TLS handshake messages | broad implementation |
-| TLS extensions | broad implementation |
-| Transcript / key schedule | implemented |
-| AEAD / CBC-HMAC protection | implemented and tested |
-| DTLS 1.2 | implemented and tested |
-| DTLS fragmentation / reconstruction | implemented and tested |
-| TLS 1.3 ML-KEM / hybrid key exchange | tested |
-| TLS 1.3 ML-DSA certificate path | tested |
-| PSK binder hash agility (SHA-256 / SHA-384) | implemented and regression-tested |
-| PSK identity/binder alignment and key-exchange-mode validation | implemented and regression-tested |
-| 0-RTT eligibility and selected-ticket acceptance checks | implemented and regression-tested |
-| Pending and rejected 0-RTT ciphertext bounds | implemented and regression-tested |
-| TLS 1.3 PQC / hybrid group preference, fallback and HRR key-share continuity | implemented and regression-tested |
-| TLS 1.3 KeyUpdate directional generation and request/response flow | implemented and regression-tested; TLS stream only |
-| TLS 1.3 post-handshake authentication | implemented and regression-tested for supported full-handshake, ticket-resumption and RFC 9973 type-33 profile paths |
-| TLS 1.2 renegotiation policy and loopback flow | implemented and regression-tested |
-| Real TCP/TLS interoperability | tested |
-| HTTP/1.1 / HTTP/2 over TLS | tested |
-| PCAP + SSLKEYLOG replay | implemented and tested |
-| QUIC TLS handshake integration | substantial / ongoing |
-| `tls_composer` QUIC integration | remaining integration work exists |
-| `network_server` integration | active adjacent work |
-
-The Revision 1146 entries above are limited to behavior present in the inspected source and represented by the recorded regression suite. The KeyUpdate status is intentionally limited to TLS 1.3 stream sessions; DTLS 1.3 and QUIC use different key-update lifecycles. Testcase presence is source-level evidence, not a claim that this documentation pass ran the suite. They do not imply that every TLS 1.3 resumption, early-data, or post-handshake requirement has been completed. Most of the TLS protocol and cryptographic foundation is already a substantial completed study/implementation area; the open work is primarily at the orchestration and transport-integration boundaries.
+For QUIC, TLS supplies handshake messages and key-schedule material, while
+QUIC owns packet protection and transport state. TLS records are not used
+inside QUIC. The HTTP/3 server integration boundary is described separately
+in [HTTP/3](../http3/README.md) and [HTTP Server](../http_server/README.md).
 
 ## Related topics
 
@@ -937,7 +945,7 @@ TLS therefore owns the handshake/security semantics shared with QUIC, while TCP/
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1146            │
+│ Edition 1 · Revision 1149            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

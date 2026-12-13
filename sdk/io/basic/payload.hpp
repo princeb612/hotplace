@@ -288,8 +288,8 @@ class HOTPLACE_IO_API payload {
     payload& set_reference_value(const std::string& name, const std::string& ref, uint8 multiple = 1);
     /**
      * @brief   heuristic read
-     * @param   const std::string& name [in]
-     * @param   std::function<void(payload*, payload_member*)> hook [in]
+     * @param[in] name - (const std::string&)
+     * @param[in] hook - (std::function<void(payload*, payload_member*)>)
      * @sample
      *          // sketch
      *
@@ -350,12 +350,12 @@ class HOTPLACE_IO_API payload {
 
     /**
      * @brief   write
-     * @param   binary_t& bin [out]
+     * @param[out] bin - (binary_t&)
      */
     return_t write(binary_t& bin);
     /**
-     * @param   binary_t& bin [out]
-     * @param   const std::set<std::string>& groups [in]
+     * @param[out] bin - (binary_t&)
+     * @param[in] groups - (const std::set<std::string>&)
      * @sample
      *
      *          pl.write(bin_nogroup, {});                   // no group

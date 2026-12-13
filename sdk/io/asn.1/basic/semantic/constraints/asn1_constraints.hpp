@@ -158,9 +158,9 @@ class HOTPLACE_IO_API asn1_constraints {
         return true;
     }
     /**
-     * @param   asn1_constraint_t* cons [inopt] nullptr if object->get_entity() is asn1_enity_enum
-     * @param   asn1_object* object [in] MUST not nullptr
-     * @param   asn1_value* value [in]
+     * @param[in] cons - (asn1_constraint_t* optional) nullptr if object->get_entity() is asn1_enity_enum
+     * @param[in] object - (asn1_object*) MUST not nullptr
+     * @param[in] value - (asn1_value*)
      */
     template <typename T, typename std::enable_if<std::is_same<T, std::string>::value, int>::type = 0>
     bool do_validate(asn1_constraint_t* cons, const asn1_object* object, const asn1_value* value) const {

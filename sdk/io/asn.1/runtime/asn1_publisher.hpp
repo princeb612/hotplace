@@ -201,8 +201,8 @@ class HOTPLACE_IO_API asn1_publisher {
 
     /**
      * @brief   build
-     * @param   const parse_tree* pt [in] pointer of parse tree
-     * @param   asn1_build_resultset& result [out] unified result container
+     * @param[in] pt - (const parse_tree*) pointer of parse tree
+     * @param[out] result - (asn1_build_resultset&) unified result container
      * @remarks
      *          - Module definition:
      *              Result type set to `module_definition`.

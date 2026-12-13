@@ -148,7 +148,7 @@ trial TLS debug trace
 
 That correspondence is a living development artifact: it lets implementation changes be compared against both protocol semantics and observed traffic.
 
-## Cross-Topic Verification
+## Cross-Topic Study
 
 PCAPNG is a verification boundary shared by the protocol topics rather than another protocol layer. It connects observed wire traffic to the protocol-specific state machines and, where available, deterministic replay vectors.
 
@@ -396,7 +396,42 @@ test/testcase/quic/http3/http3.pcapng
 
 It should be read together with the QUIC/HTTP/3 study material rather than interpreted as proof of a complete HTTP/3 implementation.
 
-## Status
+## Reading a Capture
+
+A PCAPNG file is an observation of one concrete exchange. It is useful for
+studying packet boundaries, transport behavior, TLS record flow, and the
+relationship between encrypted traffic and key-log material. It is not the
+protocol implementation and does not establish broad interoperability by
+itself.
+
+A useful reading sequence is:
+
+```text
+capture file
+    ↓
+packet / datagram boundaries
+    ↓
+transport and protocol decoding
+    ↓
+TLS key-log context, when applicable
+    ↓
+selected record / packet replay
+    ↓
+interpret the observed state transition
+```
+
+The repository's TLS/DTLS replay examples and QUIC capture replay illustrate
+different layers. TLS/DTLS replay feeds record-oriented inputs into TLS
+processing. The QUIC replay associated with an HTTP/3 capture processes QUIC
+packets and CRYPTO/STREAM frames; it does not by itself decode HTTP/3 frames
+or QPACK field sections.
+
+External client/server traces, including Trial server, `curl`, and
+`openssl s_client` exchanges, are useful because they preserve the actual
+conditions of a specific interaction. Read the peer direction, protocol
+version, adapter, and capture scope before drawing a conclusion from one
+trace.
+
 
 - Large PCAPNG binaries are **not included in the docs package**.
 - Source-relative paths are retained as navigation anchors.

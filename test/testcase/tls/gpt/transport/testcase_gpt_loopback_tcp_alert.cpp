@@ -32,6 +32,9 @@ class test_tls13_loopback_alert_client_socket : public trial_tls_client_socket {
 };
 
 static void test_tls13_composer_sends_protected_no_certificate_alert_loopback_tcp() {
+    // Scenario: a TLS 1.3 Trial server has no usable server identity when the client begins a loopback handshake.
+    // Action: connect a real loopback client and drive the production server composer/record path.
+    // Expected: deliver a protected fatal no_certificate alert and retire the failed handshake cleanly.
     const char* function_name = __FUNCTION__;
     _test_case.begin("TLS 1.3 composer sends protected no_certificate after missing server identity over loopback TCP");
 

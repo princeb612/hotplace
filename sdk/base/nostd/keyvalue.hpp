@@ -44,7 +44,7 @@ class t_stringkey_value {
    public:
     /**
      * @brief constructor
-     * @param uint32 flags [inopt]
+     * @param[in] flags - (uint32 optional)
      */
     t_stringkey_value(uint32 flags = key_value_flag_t::key_value_case_sensitive) : _flags(flags), _order(0) {}
 
@@ -62,7 +62,7 @@ class t_stringkey_value {
 
     /**
      * @brief set
-     * @param uint32 flags [in]
+     * @param[in] flags - (uint32)
      */
     t_stringkey_value& set(uint32 flags) {
         _flags = flags;
@@ -71,9 +71,9 @@ class t_stringkey_value {
 
     /**
      * @brief   add, update
-     * @param   const std::string&  name    [IN]
-     * @param   const TYPE&      value   [IN]
-     * @param   uint32              mode    [INOPT] see key_value_mode_t
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const TYPE&)
+     * @param[in] mode - (int optional) see key_value_mode_t
      * @return  error code (see error.hpp)
      * @remarks
      *          set (key1, value1, key_value_mode_t::kv_keep); // return errorcode_t::success
@@ -109,8 +109,8 @@ class t_stringkey_value {
     }
     /**
      * @brief   update
-     * @param   const std::string&  name    [in]
-     * @param   const TYPE&      value   [in]
+     * @param[in] name - (const std::string&)
+     * @param[in] value - (const TYPE&)
      * @return  error code (see error.hpp)
      * @remarks
      *          set(name, value, key_value_mode_t::kv_update);
@@ -118,7 +118,7 @@ class t_stringkey_value {
     return_t update(const std::string& name, const TYPE& value) { return set(name, value, key_value_mode_t::kv_update); }
     /**
      * @brief   remove
-     * @param   const std::string&  name    [IN]
+     * @param[in] name - (const std::string&)
      * @return  error code (see error.hpp)
      */
     return_t remove(const std::string& name) {
@@ -188,7 +188,7 @@ class t_stringkey_value {
     }
     /**
      * @brief   return value by key
-     * @param   const std::string& name
+     * @param[in] name - (const std::string&) Key to look up.
      * @remarks
      *          kv.update ("key", "value");
      *          value = kv ["key"]; // "value"
@@ -214,8 +214,8 @@ class t_stringkey_value {
     }
     /**
      * @brief   query
-     * @param   const std::string&  name    [IN]
-     * @param   TYPE&            value   [OUT]
+     * @param[in] name - (const std::string&)
+     * @param[out] value - (TYPE&)
      * @return  error code (see error.hpp)
      * @remarks
      *          kv.update ("key", "value");
@@ -250,8 +250,8 @@ class t_stringkey_value {
 
     /**
      * @brief   copy
-     * @param   t_stringkey_value& other   [IN]
-     * @param   int mode  [IN]
+     * @param[in] other - (t_stringkey_value&)
+     * @param[in] mode - (int)
      * @return  error code (see error.hpp)
      * @remarks
      *          kv1 [ ("key1", "value1"), ("key2", "value2") ]
@@ -301,8 +301,8 @@ class t_stringkey_value {
 
     /**
      * @brief   foreach
-     * @param   void(const std::string&, const TYPE&, void*)
-     * @param   void* param [inopt]
+     * @param[in] func - (F) Callback invoked for each key/value pair.
+     * @param[in] param - (void*) Optional user context passed to the callback.
      */
     template <typename F>
     void foreach (F func, void* param = nullptr) const {
@@ -324,7 +324,7 @@ class t_stringkey_value {
 
     /**
      * @brief   operator <<
-     * @param   t_stringkey_value& other [in]
+     * @param[in] other - (t_stringkey_value&)
      * @return  t_stringkey_value&
      * @remarks copy with key_value_mode_t::kv_update
      */

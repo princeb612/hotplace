@@ -353,7 +353,21 @@ return_t crypto_key::extract_dh(const EVP_PKEY* pkey, int flags, crypto_kty_t& t
         datamap.emplace(crypt_item_t::dh_q, std::move(bin_q));
         datamap.emplace(crypt_item_t::dh_g, std::move(bin_g));
         if (bn_pub) {
-            bn2bin(bn_pub, bin_pub);
+            if (plzero) {
+                if (nullptr == bn_p) {
+                    return errorcode_t::internal_error;
+                }
+                int pubsize = BN_num_bytes(bn_p);
+                if (pubsize <= 0) {
+                    return errorcode_t::internal_error;
+                }
+                bin_pub.resize(t_narrow_cast(pubsize));
+                if (pubsize != BN_bn2binpad(bn_pub, bin_pub.data(), pubsize)) {
+                    return errorcode_t::internal_error;
+                }
+            } else {
+                bn2bin(bn_pub, bin_pub);
+            }
             datamap.emplace(crypt_item_t::dh_pub, std::move(bin_pub));
         }
     }

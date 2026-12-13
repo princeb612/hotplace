@@ -2,7 +2,8 @@
 /**
  * @file   http_authentication_resolver.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Dispatches HTTP authentication checks to registered Basic, Digest, Bearer,
+ *         or custom credential-verification callbacks and credential stores.
  *
  * Revision History
  * Date         Name                Description
@@ -25,71 +26,88 @@ namespace net {
 
 typedef std::function<bool(http_authentication_provider*, network_session*, http_request* request, http_response* response)> authenticate_handler_t;
 
+/**
+ * @brief HTTP authentication resolver and credential registry.
+ * @details Each resolver callback validates credentials for its authentication scheme.
+ *          Credential collections are separated by realm where the scheme requires one.
+ * @example
+ *          http_authentication_resolver resolver;
+ *          resolver.basic_resolver([&resolver](http_authentication_provider* provider, network_session*,
+ *                                              http_request*, http_response*) -> bool {
+ *              return resolver.get_basic_credentials(provider->get_realm()).verify(provider, "...");
+ *          });
+ */
 class HOTPLACE_NET_API http_authentication_resolver {
    public:
     http_authentication_resolver();
 
     /**
-     * @brief   resolve
-     * @param   http_authentication_provider* provider [in]
-     * @param   network_session* session [in]
-     * @param   http_request* request [in]
-     * @param   http_response* response [in]
-     * @return  result
+     * @brief   Invoke the resolver registered for the provider's authentication scheme.
+     * @param[in] provider - (http_authentication_provider*)
+     * @param[in] session - (network_session*)
+     * @param[in] request - (http_request*)
+     * @param[in] response - (http_response*)
+     * @return True when the provider authenticates the request; false when authentication fails.
      */
     bool resolve(http_authentication_provider* provider, network_session* session, http_request* request, http_response* response);
 
     /**
-     * @brief   register handler
-     * @param   authenticate_handler_t resolver [in]
+     * @brief   Register the callback used to validate Basic credentials.
+     * @param[in] resolver - (authenticate_handler_t)
      */
     http_authentication_resolver& basic_resolver(authenticate_handler_t resolver);
-    /*
-     * @brief   authenticate
-     * @param   http_authentication_provider* provider [in]
-     * @param   http_response* response [in]
+    /**
+     * @brief   Verify a Basic Authorization credential using the registered callback.
+     * @param[in] provider - (http_authentication_provider*)
+     * @param[in] session - (network_session*) Session being authenticated.
+     * @param[in] request - (http_request*) Request containing the credentials.
+     * @param[in] response - (http_response*) Response to populate on failure.
      * @remarks
      *          RFC2617 HTTP Authentication: Basic and Digest Access Authentication
      */
     bool basic_authenticate(http_authentication_provider* provider, network_session* session, http_request* request, http_response* response);
     /**
-     * @brief   register handler
-     * @param   authenticate_handler_t resolver [in]
+     * @brief   Register the callback used to validate Digest credentials.
+     * @param[in] resolver - (authenticate_handler_t)
      */
     http_authentication_resolver& digest_resolver(authenticate_handler_t resolver);
-    /*
-     * @brief   authenticate
-     * @param   http_authentication_provider* provider [in]
-     * @param   network_session* session [in]
-     * @param   http_response* response [in]
+    /**
+     * @brief   Verify a Digest Authorization credential using the registered callback.
+     * @param[in] provider - (http_authentication_provider*)
+     * @param[in] session - (network_session*) Session being authenticated.
+     * @param[in] request - (http_request*) Request containing the credentials.
+     * @param[in] response - (http_response*) Response to populate on failure.
      * @remarks
      *          RFC2617 HTTP Authentication: Basic and Digest Access Authentication
      */
     bool digest_authenticate(http_authentication_provider* provider, network_session* session, http_request* request, http_response* response);
     /**
-     * @brief   register handler
-     * @param   authenticate_handler_t resolver [in]
+     * @brief   Register the callback used to validate Bearer tokens.
+     * @param[in] resolver - (authenticate_handler_t)
      */
     http_authentication_resolver& bearer_resolver(authenticate_handler_t resolver);
-    /*
-     * @brief   authenticate
-     * @param   http_authentication_provider* provider [in]
-     * @param   network_session* session [in]
-     * @param   http_response* response [in]
+    /**
+     * @brief   Verify a Bearer token using the registered callback.
+     * @param[in] provider - (http_authentication_provider*)
+     * @param[in] session - (network_session*) Session being authenticated.
+     * @param[in] request - (http_request*) Request containing the Bearer token.
+     * @param[in] response - (http_response*) Response to populate on failure.
      * @remarks
      *          RFC6750 The OAuth 2.0 Authorization Framework: Bearer Token Usage
      */
     bool bearer_authenticate(http_authentication_provider* provider, network_session* session, http_request* request, http_response* response);
 
     /**
-     * @brief   register handler
-     * @param   authenticate_handler_t resolver [in]
+     * @brief   Register the callback used to validate custom credentials.
+     * @param[in] resolver - (authenticate_handler_t)
      */
     http_authentication_resolver& custom_resolver(authenticate_handler_t resolver);
-    /*
-     * @brief   authenticate
-     * @param   http_authentication_provider* provider [in]
-     * @param   http_response* response [in]
+    /**
+     * @brief   Verify custom credentials using the registered callback.
+     * @param[in] provider - (http_authentication_provider*)
+     * @param[in] session - (network_session*) Session being authenticated.
+     * @param[in] request - (http_request*) Request containing the custom credentials.
+     * @param[in] response - (http_response*) Response to populate on failure.
      * @remarks
      *          RFC2617 HTTP Authentication: Basic and Digest Access Authentication
      */

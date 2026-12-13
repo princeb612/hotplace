@@ -18,7 +18,7 @@
 namespace hotplace {
 namespace net {
 
-tls_handshake_unknown::tls_handshake_unknown(tls_handshake_type_t type, tls_session* session) : tls_handshake(type, session) {}
+tls_handshake_unknown::tls_handshake_unknown(tls_handshake_type_t type, tls_session* session) : tls_handshake(type, session), _ignore_hello_request(false) {}
 
 tls_handshake_unknown::~tls_handshake_unknown() {}
 
@@ -58,6 +58,42 @@ return_t tls_handshake_unknown::do_read_body(tls_direction_t dir, const byte_t* 
     return errorcode_t::success;
 }
 
+return_t tls_handshake_unknown::do_preprocess(tls_direction_t dir, tls_io_operation_t opdir) {
+    _ignore_hello_request = false;
+    auto session = get_session();
+    auto& protection = session->get_tls_protection();
+    if ((tls_io_operation_t::read == opdir) && (from_server == dir) && ((session_type_t::tls == session->get_type()) || (session_type_t::dtls == session->get_type()))) {
+        const uint32 status = session->get_session_status();
+        if (tls_handshake_type_t::hello_request == get_type()) {
+            if (protection.is_kindof_tls1_2()) {
+                const uint32 finished_status = session_status_client_finished | session_status_server_finished;
+                const bool handshake_finished = (finished_status == (status & finished_status));
+                const bool client_hello_received = (0 != (status & session_status_client_hello));
+
+                // RFC 5246 §7.4.1.1: ignore HelloRequest while a handshake
+                // initiated by ClientHello is still in progress. Use the
+                // session-wide handshake milestones, not the last message seen
+                // in either direction.
+                _ignore_hello_request = client_hello_received && (false == handshake_finished);
+            }
+        } else {
+            // Existing typed handshake parsers enforce their own prerequisite
+            // milestones where applicable. Unknown messages have no typed
+            // prerequisite; reject them only in the uncovered
+            // ClientHello-to-ServerHello interval.
+            const bool client_hello_received = (0 != (status & session_status_client_hello));
+            const bool server_hello_received = (0 != (status & session_status_server_hello));
+            const bool client_waiting_for_server_hello = client_hello_received && (false == server_hello_received);
+            if (client_waiting_for_server_hello) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                return errorcode_t::handshake_failure;
+            }
+        }
+    }
+    return errorcode_t::success;
+}
+
 return_t tls_handshake_unknown::do_postprocess(tls_direction_t dir, tls_io_operation_t opdir, const byte_t* stream, size_t size) {
     return_t ret = errorcode_t::success;
     __try2 {
@@ -65,6 +101,14 @@ return_t tls_handshake_unknown::do_postprocess(tls_direction_t dir, tls_io_opera
         auto& protection = session->get_tls_protection();
 
         if (tls_handshake_type_t::hello_request == get_type()) {
+            if (_ignore_hello_request) {
+                // The body has already been decoded and validated. An
+                // in-progress HelloRequest is ignored without transcript or
+                // handshake-state changes.
+                _ignore_hello_request = false;
+                __leave2;
+            }
+
             const uint32 finished_status = session_status_client_finished | session_status_server_finished;
             bool handshake_finished = (finished_status == (session->get_session_status() & finished_status));
             if ((from_server != dir) || (session_type_t::tls != session->get_type()) || (false == protection.is_kindof_tls1_2()) || (false == handshake_finished)) {

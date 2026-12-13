@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_handshake_done.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC HANDSHAKE_DONE frame sent by the server to confirm handshake
+ *         completion to the client.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,12 @@
 namespace hotplace {
 namespace net {
 
-// RFC 9000 19.20.  HANDSHAKE_DONE Frames
+/**
+ * @brief QUIC HANDSHAKE_DONE frame.
+ * @details This frame is sent by the server after completing the handshake. It has no
+ *          payload and is valid only in the 1-RTT packet-number space.
+ * @see RFC 9000 §19.20 HANDSHAKE_DONE Frames
+ */
 class HOTPLACE_NET_API quic_frame_handshake_done : public quic_frame {
    public:
     quic_frame_handshake_done(tls_session* session);

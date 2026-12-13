@@ -325,8 +325,23 @@ return_t protection_context::select_from(const protection_context& other, tls_se
 
         auto session_type = session->get_type();
 
+        // RFC 8996: TLS 1.0/1.1 and the corresponding DTLS 1.0/1.1
+        // versions are not eligible for negotiation. Version hints map DTLS
+        // wire values to their TLS specification level; keep that mapping
+        // separate from the transport-family check below.
+        const bool tls_transport = (session_type_t::tls == session_type) || (session_type_t::quic == session_type) || (session_type_t::quic2 == session_type);
+        const bool dtls_transport = (session_type_t::dtls == session_type);
+        const tls_version_t selection_minspec = ((tls_transport || dtls_transport) && (minspec < tls1_2)) ? tls1_2 : minspec;
+
         crypto_advisor* advisor = crypto_advisor::get_instance();
         tls_advisor* tlsadvisor = tls_advisor::get_instance();
+        auto is_supported_transport_version = [session_type, tlsadvisor](tls_version_t version) -> bool {
+            auto hint = tlsadvisor->hintof_tls_version(version);
+            if (nullptr == hint || (0 == (hint->support & tls_flag_support))) {
+                return false;
+            }
+            return (session_type_t::dtls == session_type) ? tlsadvisor->is_kindof_dtls(version) : tlsadvisor->is_kindof_tls(version);
+        };
 
         std::set<tls_version_t> clispecs;
         std::set<tls_version_t> specs;
@@ -339,9 +354,30 @@ return_t protection_context::select_from(const protection_context& other, tls_se
             clispecs.insert((tls_version_t)t);
         }
         for (uint16 t = tls1_0; t <= tls1_3; t++) {
-            if ((minspec <= t) && (t <= maxspec)) {
+            if ((selection_minspec <= t) && (t <= maxspec)) {
                 specs.insert((tls_version_t)t);
             }
+        }
+
+        // Distinguish a missing protocol-version intersection from later
+        // cipher-suite or authentication negotiation failures. TLS 1.3
+        // ClientHello uses supported_versions; legacy ClientHello parsing
+        // records legacy_version in the same offer set.
+        bool version_overlap = false;
+        for (const auto server_version : specs) {
+            for (const auto client_version : clispecs) {
+                if (is_supported_transport_version(client_version) && tlsadvisor->is_kindof(client_version, server_version)) {
+                    version_overlap = true;
+                    break;
+                }
+            }
+            if (version_overlap) {
+                break;
+            }
+        }
+        if (false == version_overlap) {
+            ret = errorcode_t::low_version;
+            __leave2_trace(ret);
         }
 
         {
@@ -453,15 +489,17 @@ return_t protection_context::select_from(const protection_context& other, tls_se
             const uint16 external_psk_cipher_suite = t_narrow_cast<uint16>(session_keyvalue.get(session_server_psk_cipher_suite));
             const bool after_hrr = (tls_flow_t::hello_retry_request == session->get_tls_protection().get_flow());
 
-            auto lambda_select_cs = [this, &tlsadvisor, &cs_map, &clispecs, &spec, external_psk_selected, external_psk_cipher_suite,
+            auto lambda_select_cs = [this, &tlsadvisor, &cs_map, &clispecs, &spec, &is_supported_transport_version, external_psk_selected, external_psk_cipher_suite,
                                      after_hrr](tls_version_t ver) -> bool {
-                auto select_suite = [this, &tlsadvisor, &clispecs, &spec, ver](uint16 cs) -> bool {
+                auto select_suite = [this, &tlsadvisor, &clispecs, &spec, &is_supported_transport_version, ver](uint16 cs) -> bool {
                     auto hint = tlsadvisor->hintof_cipher_suite(cs);
                     spec = ver;
                     bool supported_version = false;
                     for (const auto& t : clispecs) {
-                        // based on the spec, rather than the version. for example is_kindof(tls1_3, dtls1_3)
-                        if (tlsadvisor->is_kindof(t, ver)) {
+                        // Match the selected specification to the peer's
+                        // transport-specific version, but never re-enable a
+                        // version disabled in the local version-hint table.
+                        if (is_supported_transport_version(t) && tlsadvisor->is_kindof(t, ver)) {
                             // RFC 8446 4.2.1. Supported Versions
                             add_supported_version(t);
                             supported_version = true;
@@ -511,13 +549,13 @@ return_t protection_context::select_from(const protection_context& other, tls_se
             bool test = false;
             test = lambda_select_cs(tls1_3);
             if ((session_type_t::tls == session_type) || (session_type_t::dtls == session_type)) {  // not QUIC, QUIC2
-                if ((false == test) && (tls1_2 >= minspec)) {
+                if ((false == test) && (tls1_2 >= selection_minspec)) {
                     test = lambda_select_cs(tls1_2);
                 }
-                if ((false == test) && (tls1_1 >= minspec)) {
+                if ((false == test) && (tls1_1 >= selection_minspec)) {
                     test = lambda_select_cs(tls1_1);
                 }
-                if ((false == test) && (tls1_0 >= minspec)) {
+                if ((false == test) && (tls1_0 >= selection_minspec)) {
                     test = lambda_select_cs(tls1_0);
                 }
             }
@@ -697,7 +735,12 @@ bool protection_context::is_signature_algorithm_compatible(tls_sigscheme_t schem
     if (nullptr == hint || (false == allow_unsupported && 0 == (tls_flag_support & hint->flags)) || hint->kty != kty) {
         return false;
     }
-    if (nid && hint->nid &&
+    // TLS 1.2 SignatureAndHashAlgorithm identifies the hash and signature
+    // primitive; ECDSA schemes do not bind the certificate key to one curve.
+    // TLS 1.3 uses curve-specific ECDSA scheme identifiers, so retain the NID
+    // check there (and for other intrinsically key-specific signature schemes).
+    bool scheme_binds_curve = (tls13 || sig_category_t::ecdsa != hint->category);
+    if (nid && hint->nid && scheme_binds_curve &&
         (sig_category_t::ecdsa == hint->category || sig_category_t::brainpool == hint->category || sig_category_t::eddsa == hint->category ||
          sig_category_t::mldsa == hint->category || sig_category_t::slhdsa == hint->category) &&
         hint->nid != nid) {

@@ -55,72 +55,72 @@ class HOTPLACE_CRYPTO_API openssl_sign {
 
     /**
      * @brief   sign
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   signature_t mode [in]
-     * @param   const binary_t& input [in]
-     * @param   binary_t& signature [out]
-     * @param   uint32 flags [inopt]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] mode - (signature_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&)
+     * @param[in] flags - (uint32 optional)
      */
     static return_t sign(const EVP_PKEY* pkey, signature_t mode, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign(const EVP_PKEY* pkey, signature_t mode, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
     /**
      * @brief   verify
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   signature_t mode [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
-     * @param   uint32 flags [inopt]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] mode - (signature_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
+     * @param[in] flags - (uint32 optional)
      */
     static return_t verify(const EVP_PKEY* pkey, signature_t mode, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify(const EVP_PKEY* pkey, signature_t mode, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
 
-    /*
+    /**
      * @brief   sign
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      * @desc    HS256, HS384, HS512
      */
     static return_t sign_digest(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_digest(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   sign
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      * @desc    HS256, HS384, HS512
      */
     static return_t sign_hmac(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_hmac(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   sign
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      * @desc    RS256, RS384, RS512
      */
     static return_t sign_rsassa_pkcs15(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_rsassa_pkcs15(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   sign
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
-     * @param   uint32 flags [inopt]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
+     * @param[in] flags - (uint32 optional)
      * @desc    ES256, ES384, ES512, ES256K
      */
     static return_t sign_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   sign
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      * @desc    PS256, PS384, PS512
      */
     static return_t sign_rsassa_pss(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, binary_t& signature, uint32 flags = 0);
@@ -128,130 +128,129 @@ class HOTPLACE_CRYPTO_API openssl_sign {
     static return_t sign_rsassa_pss(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
     static return_t sign_rsassa_pss(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& signature, int saltlen);
 
-    /*
+    /**
      * @brief   sign (EdDSA, MLDSA, SLHDSA)
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
-     * @param   uint32 flags [inopt] reserved
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
+     * @param[in] flags - (uint32 optional) reserved
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t sign_digestsign(const EVP_PKEY* pkey, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_digestsign(const EVP_PKEY* pkey, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   sign EdDSA
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t sign_eddsa(const EVP_PKEY* pkey, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_eddsa(const EVP_PKEY* pkey, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   sign MLDSA
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t sign_mldsa(const EVP_PKEY* pkey, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_mldsa(const EVP_PKEY* pkey, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   sign SLHDSA
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t sign_slhdsa(const EVP_PKEY* pkey, const binary_t& input, binary_t& signature, uint32 flags = 0);
     static return_t sign_slhdsa(const EVP_PKEY* pkey, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
      * @desc    HS256, HS384, HS512
      */
     static return_t verify_digest(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_digest(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
      * @desc    HS256, HS384, HS512
      */
     static return_t verify_hmac(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_hmac(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
      * @desc    RS256, RS384, RS512
      */
     static return_t verify_rsassa_pkcs15(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_rsassa_pkcs15(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
-     * @param   uint32 flags [inopt]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
+     * @param[in] flags - (uint32 optional)
      * @desc    ES256, ES384, ES512, ES256K
      */
     static return_t verify_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_ecdsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
      * @desc    PS256, PS384, PS512
      */
     static return_t verify_rsassa_pss(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_rsassa_pss(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& signature, int saltlen);
     static return_t verify_rsassa_pss(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
     static return_t verify_rsassa_pss(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& signature, int saltlen);
-    /*
+    /**
      * @brief   verify (EdDSA, MLDSA, SLHDSA)
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
-     * @param   uint32 flags [inopt] reserved
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
+     * @param[in] flags - (uint32 optional) reserved
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t verify_digestsign(const EVP_PKEY* pkey, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_digestsign(const EVP_PKEY* pkey, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify (EdDSA)
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   hash_algorithm_t hashalg [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t verify_eddsa(const EVP_PKEY* pkey, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_eddsa(const EVP_PKEY* pkey, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify (MLDSA)
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t verify_mldsa(const EVP_PKEY* pkey, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     static return_t verify_mldsa(const EVP_PKEY* pkey, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
-    /*
+    /**
      * @brief   verify (SLHDSA)
-     * @param   const EVP_PKEY* pkey [in]
-     * @param   const binary_t& input [in]
-     * @param   const binary_t& signature [in]
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&)
      * @desc    intrinsic hash (includes shake-256)
      */
     static return_t verify_slhdsa(const EVP_PKEY* pkey, const binary_t& input, const binary_t& signature, uint32 flags = 0);
@@ -259,120 +258,120 @@ class HOTPLACE_CRYPTO_API openssl_sign {
 
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const binary_t& input
-     * @param binary_t& r
-     * @param binary_t& s
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] r - (binary_t&)
+     * @param[out] s - (binary_t&)
      */
     static return_t sign_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, binary_t& r, binary_t& s);
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const byte_t* stream
-     * @param size_t size
-     * @param binary_t& r
-     * @param binary_t& s
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[out] r - (binary_t&)
+     * @param[out] s - (binary_t&)
      */
     static return_t sign_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& r, binary_t& s);
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const binary_t& input
-     * @param const binary_t& r
-     * @param const binary_t& s
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] r - (const binary_t&)
+     * @param[in] s - (const binary_t&)
      */
     static return_t verify_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& r, const binary_t& s);
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const byte_t* stream
-     * @param size_t size
-     * @param const binary_t& r
-     * @param const binary_t& s
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] r - (const binary_t&)
+     * @param[in] s - (const binary_t&)
      */
     static return_t verify_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& r, const binary_t& s);
 
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const binary_t& input
-     * @param binary_t& signature
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[out] signature - (binary_t&) Generated signature bytes.
      */
     static return_t sign_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, binary_t& signature, uint32 flags = 0);
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const byte_t* stream
-     * @param size_t size
-     * @param binary_t& signature
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[out] signature - (binary_t&) Receives the generated signature.
      */
     static return_t sign_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, binary_t& signature, uint32 flags = 0);
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const binary_t& input
-     * @param const binary_t& signature
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] input - (const binary_t&)
+     * @param[in] signature - (const binary_t&) Signature bytes to verify.
      */
     static return_t verify_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const binary_t& input, const binary_t& signature, uint32 flags = 0);
     /**
      * @brief sign
-     * @param const EVP_PKEY* pkey
-     * @param hash_algorithm_t hashalg
-     * @param const byte_t* stream
-     * @param size_t size
-     * @param const binary_t& signature
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[in] hashalg - (hash_algorithm_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] signature - (const binary_t&) Signature bytes to verify.
      */
     static return_t verify_dsa(const EVP_PKEY* pkey, hash_algorithm_t hashalg, const byte_t* stream, size_t size, const binary_t& signature, uint32 flags = 0);
 };
 
 /**
  * @brief ASN.1 DER
- * @param const binary_t& r
- * @param const binary_t& s
- * @param binary_t& asn1der
+ * @param[in] r - (const binary_t&)
+ * @param[in] s - (const binary_t&)
+ * @param[out] asn1der - (binary_t&)
  */
 return_t rs2der(const binary_t& r, const binary_t& s, binary_t& asn1der);
 /**
  * @brief ASN.1 DER
- * @param const binary_t& asn1der
- * @param uint16 unitsize
- * @param binary_t& r
- * @param binary_t& s
+ * @param[in] asn1der - (const binary_t&)
+ * @param[in] unitsize - (uint16)
+ * @param[out] r - (binary_t&)
+ * @param[out] s - (binary_t&)
  */
 return_t der2rs(const binary_t& asn1der, uint16 unitsize, binary_t& r, binary_t& s);
 /**
  * @brief R || S
- * @param const binary_t& sig
- * @param binary_t& r
- * @param binary_t& s
+ * @param[in] sig - (const binary_t&) Concatenated R || S signature.
+ * @param[out] r - (binary_t&)
+ * @param[out] s - (binary_t&)
  */
 return_t sig2rs(const binary_t& sig, binary_t& r, binary_t& s);
 /**
  * @brief R || S
- * @param const binary_t& r
- * @param const binary_t& s
- * @param uint16 unitsize
- * @param binary_t& signature
+ * @param[in] r - (const binary_t&)
+ * @param[in] s - (const binary_t&)
+ * @param[in] unitsize - (uint16)
+ * @param[out] s - (binary_t&)ignature
  */
 return_t rs2sig(const binary_t& r, const binary_t& s, uint16 unitsize, binary_t& signature);
 /**
  * @brief R || S
- * @param const binary_t& asn1der
- * @param uint16 unitsize
- * @param binary_t& signature
+ * @param[in] asn1der - (const binary_t&)
+ * @param[in] unitsize - (uint16)
+ * @param[out] s - (binary_t&)ignature
  */
 return_t der2sig(const binary_t& asn1der, uint16 unitsize, binary_t& signature);
 /**
  * @brief R || S to ASN.1 DER
- * @param const binary_t& signature
- * @param binary_t& asn1der
+ * @param[in] signature - (const binary_t&) Concatenated R || S signature.
+ * @param[out] asn1der - (binary_t&)
  */
 return_t sig2der(const binary_t& signature, binary_t& asn1der);
 

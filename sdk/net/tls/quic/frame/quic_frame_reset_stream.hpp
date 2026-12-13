@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_reset_stream.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC RESET_STREAM frame codec for aborting one send direction of a stream
+ *         with an application error code and final size.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,12 @@
 namespace hotplace {
 namespace net {
 
-// RFC 9000 19.4.  RESET_STREAM Frames
+/**
+ * @brief QUIC RESET_STREAM frame.
+ * @details Communicates that the sender will send no more data on the identified stream
+ *          direction and supplies the final size and application error code.
+ * @see RFC 9000 §19.4 RESET_STREAM Frames
+ */
 class HOTPLACE_NET_API quic_frame_reset_stream : public quic_frame {
    public:
     quic_frame_reset_stream(tls_session* session);

@@ -12,9 +12,8 @@
 #include "testcase_gpt_common.hpp"
 #include "testcase_gpt_loopback_tcp_tls13_client.hpp"
 
-
 static return_t test_tls13_send_ticket_loopback_close_notify(trial_tls_server_socket& server_socket, socket_context_t* server_context, tls_session* session,
-                                                              tls_session* client_session, unsigned timeout) {
+                                                             tls_session* client_session, unsigned timeout) {
     if ((nullptr == server_context) || (nullptr == session) || (nullptr == client_session)) {
         return errorcode_t::invalid_parameter;
     }
@@ -49,7 +48,6 @@ static return_t test_tls13_send_ticket_loopback_close_notify(trial_tls_server_so
     }
     return ret;
 }
-
 
 void test_tls13_full_handshake_new_session_ticket_over_loopback_tcp() {
     // Scenario under test: a full TLS 1.3 handshake issues a ticket that is later used on a fresh loopback TCP connection.
@@ -125,39 +123,39 @@ void test_tls13_full_handshake_new_session_ticket_over_loopback_tcp() {
     {
         timescope elapsed(_test_case, "scope.hsdrv");
         while ((errorcode_t::success == server_ret) && (true == server_context_open)) {
-        auto server_session = server_context->handle.session;
-        const uint32 finished_status = session_status_server_finished | session_status_client_finished;
-        const uint32 current_status = server_session->get_session_status();
-        if (finished_status == (current_status & finished_status)) {
-            break;
-        }
-        if (true == client_connect_done.load(std::memory_order_acquire)) {
-            const return_t client_ret = static_cast<return_t>(client_connect_result.load(std::memory_order_acquire));
-            if (errorcode_t::success != client_ret) {
-                // The client result is reported after joining its thread below;
-                // do not relabel it as a server-side receive/parser failure.
+            auto server_session = server_context->handle.session;
+            const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+            const uint32 current_status = server_session->get_session_status();
+            if (finished_status == (current_status & finished_status)) {
                 break;
             }
-        }
+            if (true == client_connect_done.load(std::memory_order_acquire)) {
+                const return_t client_ret = static_cast<return_t>(client_connect_result.load(std::memory_order_acquire));
+                if (errorcode_t::success != client_ret) {
+                    // The client result is reported after joining its thread below;
+                    // do not relabel it as a server-side receive/parser failure.
+                    break;
+                }
+            }
 
-        server_ret = wait_socket(server_context->fd, 5000, SOCK_WAIT_READABLE);
-        if (errorcode_t::success != server_ret) {
-            break;
-        }
+            server_ret = wait_socket(server_context->fd, 5000, SOCK_WAIT_READABLE);
+            if (errorcode_t::success != server_ret) {
+                break;
+            }
 
-        byte_t buffer[16384] = {};
-        size_t received = 0;
-        server_ret = listener.read(server_context, 0, (char*)buffer, sizeof(buffer), &received);
-        if ((errorcode_t::success != server_ret) && (errorcode_t::more_data != server_ret)) {
-            break;
-        }
-        if (0 == received) {
-            server_ret = errorcode_t::closed;
-            break;
-        }
+            byte_t buffer[16384] = {};
+            size_t received = 0;
+            server_ret = listener.read(server_context, 0, (char*)buffer, sizeof(buffer), &received);
+            if ((errorcode_t::success != server_ret) && (errorcode_t::more_data != server_ret)) {
+                break;
+            }
+            if (0 == received) {
+                server_ret = errorcode_t::closed;
+                break;
+            }
 
-        size_t available = received;
-        server_ret = server_socket.read(server_context, read_bio_write, (char*)buffer, received, &available);
+            size_t available = received;
+            server_ret = server_socket.read(server_context, read_bio_write, (char*)buffer, received, &available);
         }
     }
 
@@ -268,37 +266,37 @@ void test_tls13_full_handshake_new_session_ticket_over_loopback_tcp() {
         {
             timescope elapsed(_test_case, "scope.rhs");
             while ((errorcode_t::success == resumed_server_ret) && resumed_server_context_open) {
-            auto resumed_server_session = resumed_server_context->handle.session;
-            const uint32 finished_status = session_status_server_finished | session_status_client_finished;
-            const uint32 current_status = resumed_server_session->get_session_status();
-            if (finished_status == (current_status & finished_status)) {
-                break;
-            }
-            if (true == resumed_client_connect_done.load(std::memory_order_acquire)) {
-                const return_t resumed_client_ret = static_cast<return_t>(resumed_client_connect_result.load(std::memory_order_acquire));
-                if (errorcode_t::success != resumed_client_ret) {
+                auto resumed_server_session = resumed_server_context->handle.session;
+                const uint32 finished_status = session_status_server_finished | session_status_client_finished;
+                const uint32 current_status = resumed_server_session->get_session_status();
+                if (finished_status == (current_status & finished_status)) {
                     break;
                 }
-            }
+                if (true == resumed_client_connect_done.load(std::memory_order_acquire)) {
+                    const return_t resumed_client_ret = static_cast<return_t>(resumed_client_connect_result.load(std::memory_order_acquire));
+                    if (errorcode_t::success != resumed_client_ret) {
+                        break;
+                    }
+                }
 
-            resumed_server_ret = wait_socket(resumed_server_context->fd, 5000, SOCK_WAIT_READABLE);
-            if (errorcode_t::success != resumed_server_ret) {
-                break;
-            }
+                resumed_server_ret = wait_socket(resumed_server_context->fd, 5000, SOCK_WAIT_READABLE);
+                if (errorcode_t::success != resumed_server_ret) {
+                    break;
+                }
 
-            byte_t resumed_buffer[16384] = {};
-            size_t resumed_received = 0;
-            resumed_server_ret = listener.read(resumed_server_context, 0, (char*)resumed_buffer, sizeof(resumed_buffer), &resumed_received);
-            if ((errorcode_t::success != resumed_server_ret) && (errorcode_t::more_data != resumed_server_ret)) {
-                break;
-            }
-            if (0 == resumed_received) {
-                resumed_server_ret = errorcode_t::closed;
-                break;
-            }
+                byte_t resumed_buffer[16384] = {};
+                size_t resumed_received = 0;
+                resumed_server_ret = listener.read(resumed_server_context, 0, (char*)resumed_buffer, sizeof(resumed_buffer), &resumed_received);
+                if ((errorcode_t::success != resumed_server_ret) && (errorcode_t::more_data != resumed_server_ret)) {
+                    break;
+                }
+                if (0 == resumed_received) {
+                    resumed_server_ret = errorcode_t::closed;
+                    break;
+                }
 
-            size_t resumed_available = resumed_received;
-            resumed_server_ret = server_socket.read(resumed_server_context, read_bio_write, (char*)resumed_buffer, resumed_received, &resumed_available);
+                size_t resumed_available = resumed_received;
+                resumed_server_ret = server_socket.read(resumed_server_context, read_bio_write, (char*)resumed_buffer, resumed_received, &resumed_available);
             }
         }
 
@@ -529,12 +527,13 @@ void test_tls13_full_handshake_new_session_ticket_over_loopback_tcp() {
                 const uint64 server_record_before_rejected_exchange = resumed_client_session->get_recordno(from_server);
                 {
                     timescope elapsed(_test_case, "scope.preq3");
-                    pha_ret = server_socket.request_post_handshake_auth(resumed_server_context, rejected_context, [](tls_handshake_certificate_request* request) -> return_t {
-                    auto algorithms = new tls_extension_signature_algorithms(request);
-                    algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
-                    request->get_extensions().add(algorithms);
-                    return errorcode_t::success;
-                    });
+                    pha_ret =
+                        server_socket.request_post_handshake_auth(resumed_server_context, rejected_context, [](tls_handshake_certificate_request* request) -> return_t {
+                            auto algorithms = new tls_extension_signature_algorithms(request);
+                            algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+                            request->get_extensions().add(algorithms);
+                            return errorcode_t::success;
+                        });
                 }
                 _test_case.test(pha_ret, function_name, "send a third PHA request for the fatal protocol-error path");
                 if (errorcode_t::success == pha_ret) {
@@ -597,7 +596,8 @@ void test_tls13_full_handshake_new_session_ticket_over_loopback_tcp() {
     }
 
     if (errorcode_t::success == client_ret) {
-        return_t close_notify_ret = test_tls13_send_ticket_loopback_close_notify(server_socket, server_context, server_context ? server_context->handle.session : nullptr, client.get_session(), 5000);
+        return_t close_notify_ret = test_tls13_send_ticket_loopback_close_notify(server_socket, server_context, server_context ? server_context->handle.session : nullptr,
+                                                                                 client.get_session(), 5000);
         _test_case.test(close_notify_ret, function_name, "send the peer close_notify before closing the initial ticket connection");
         timescope elapsed(_test_case, "scope.ccls");
         client.close();

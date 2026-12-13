@@ -1,7 +1,7 @@
 # ASN.1 Constraint → Set Model
 
-> **Review baseline:** Revision 1132
-> **Source base : Revision 1132**
+> **Review baseline:** Revision 1149
+> **Source base : Revision 1149**
 
 ## Review thesis
 
@@ -105,7 +105,7 @@ The model should therefore not be interpreted as a claim that all ASN.1 constrai
 
 ## Current state
 
-At Revision 1132, the relationship remains explicit: `asn1_constraint_evaluator<T>` builds a `t_set_runtime<T>` result set, which selects `string_set` for `std::string` and `t_range_set<t_range_value<T>>` for integral/floating-point domains. The facade exposes membership, range insertion/removal, union, intersection, difference (`erase_from`), inversion (`ALL EXCEPT`), and string-specific `FROM`/regex operations. The generic set tests and ASN.1 constraint tests exercise the two sides separately; the latter covers single values, unions, ranges, intersections, EXCEPT/ALL EXCEPT, SIZE, FROM, and nested constructed values. This is evidence for selected operations, not exhaustive ASN.1 constraint conformance.
+At Revision 1149, the relationship remains explicit: `asn1_constraint_evaluator<T>` builds a `t_set_runtime<T>` result set, which selects `string_set` for `std::string` and `t_range_set<t_range_value<T>>` for integral/floating-point domains. The facade exposes membership, range insertion/removal, union, intersection, difference (`erase_from`), inversion (`ALL EXCEPT`), and string-specific `FROM`/regex operations. The generic set tests and ASN.1 constraint tests exercise the two sides separately; the latter covers single values, unions, ranges, intersections, EXCEPT/ALL EXCEPT, SIZE, FROM, and nested constructed values. This is evidence for selected operations, not exhaustive ASN.1 constraint conformance.
 
 ### Related source / documents
 
@@ -123,4 +123,4 @@ At Revision 1132, the relationship remains explicit: `asn1_constraint_evaluator<
 
 **GPT Review**
 
-Reviewed against the hotplace source/documentation state through **Revision 1132**.
+Reviewed against the hotplace source/documentation state through **Revision 1149**.

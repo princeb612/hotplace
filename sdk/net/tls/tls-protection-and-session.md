@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -127,6 +127,38 @@ The source has separate boundaries for calculating material, validating Finished
 
 This is why “secret derived,” “peer Finished verified,” and “directional protection active” should be treated as three different claims when tracing a handshake. They occur in related but not interchangeable source paths.
 - **QUIC use:** Initial keys derive from the QUIC version's fixed Initial salt and destination connection ID before TLS handshake traffic secrets exist. Handshake/Application keys, IVs, and header-protection keys derive from TLS 1.3 traffic secrets using QUIC-specific labels, then are selected by direction and packet-number space. These are not TLS record keys in a different framing wrapper.
+
+### PSK selection and provisional secret lifetime
+
+The PSK path crosses session storage, extension processing, transcript hashing, and protection calculations. Keep the credential records separate from the provisional key-schedule state:
+
+- Resumption tickets carry per-ticket suite/hash, lifetime, age, SNI/ALPN, and early-data metadata.
+- Ordinary external PSKs carry application-configured identity/hash and scope.
+- RFC 9258 imported PSKs carry an ImportedIdentity and target protocol/KDF metadata; the importer derives the IPSK before it is provisioned into the session.
+- The binder label follows the credential class: res binder, ext binder, or imp binder.
+
+~~~text
+credential store -> ClientHello identity/binder offer
+                           |
+                           v
+                  server candidate lookup
+                           |
+                           v
+                    binder verification
+                      /          \
+                   valid         rejected
+                    |               |
+                    v               v
+             selected PSK       erase provisional
+             + schedule         Early Secret and
+                                binder diagnostics
+                                    |
+                                    v
+                            retry matching credential
+                            or fail the handshake
+~~~
+
+A candidate may fail after an Early Secret or binder intermediate has already been calculated. The failure/rollback path therefore securely clears those provisional values before another credential is attempted or the session is reset. This is distinct from clearing stored credentials: the PSK stores clear their own bytes on replacement/removal/destruction, while extension snapshots and local calculation buffers have shorter, independently guarded lifetimes.
 
 ### TLS 1.3 KeyUpdate and per-direction traffic-secret generations
 

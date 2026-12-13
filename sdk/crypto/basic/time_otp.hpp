@@ -23,12 +23,12 @@ class HOTPLACE_CRYPTO_API time_otp {
     ~time_otp();
     /**
      * @brief open
-     * @param otp_context_t** handle [out]
-     * @param unsigned int digit_length [in]
-     * @param time_t interval [in] 0 is ignored
-     * @param hash_algorithm_t algorithm [in]
-     * @param const byte_t* key_data [in]
-     * @param size_t key_size [in]
+     * @param[out] handle - (otp_context_t**)
+     * @param[in] digit_length - (unsigned int)
+     * @param[in] interval - (time_t) 0 is ignored
+     * @param[in] algorithm - (hash_algorithm_t)
+     * @param[in] key_data - (const byte_t*)
+     * @param[in] key_size - (size_t)
      * @return error code (see error.hpp)
      * @example
      *        otp.open(&handle, 8, 30, HASH_ALGORITHM_SHA_512, key, keysize);
@@ -37,15 +37,15 @@ class HOTPLACE_CRYPTO_API time_otp {
     static return_t open(otp_context_t** handle, unsigned int digit_length, time_t interval, hash_algorithm_t algorithm, const byte_t* key_data, size_t key_size);
     /**
      * @brief close
-     * @param otp_context_t* handle [in]
+     * @param[in] handle - (otp_context_t*)
      * @return error code (see error.hpp)
      */
     static return_t close(otp_context_t* handle);
     /**
      * @brief close
-     * @param otp_context_t* handle [in]
-     * @param time64_t time [in]
-     * @param uint32& code [out]
+     * @param[in] handle - (otp_context_t*)
+     * @param[in] time - (time64_t)
+     * @param[out] code - (uint32&)
      * @return error code (see error.hpp)
      * @example
      *        otp.get(handle, time, code);
@@ -53,9 +53,9 @@ class HOTPLACE_CRYPTO_API time_otp {
     static return_t get(otp_context_t* handle, time64_t time, uint32& code);
     /**
      * @brief close
-     * @param otp_context_t* handle [in]
-     * @param time64_t time [in]
-     * @param uint32 code [in]
+     * @param[in] handle - (otp_context_t*)
+     * @param[in] time - (time64_t)
+     * @param[in] code - (uint32)
      * @return error code (see error.hpp)
      */
     static return_t verify(otp_context_t* handle, time64_t time, uint32 code);

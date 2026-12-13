@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_key_share.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   TLS 1.3 key_share extension codecs for client offers, server selections,
+ *         and HelloRetryRequest selected-group processing.
  *
  * Revision History
  * Date         Name                Description
@@ -50,6 +51,10 @@ class HOTPLACE_NET_API tls_extension_key_share : public tls_extension {
  * Reads and imports the client's KeyShareEntry list, preserving the offered
  * groups in the protection context. After HelloRetryRequest, serialization
  * clears the previous client share and emits the requested retry group.
+ * @example
+ *          tls_extension_client_key_share key_share(client_hello);
+ *          key_share.add("X25519");
+ *          key_share.add("secp256r1");
  */
 class HOTPLACE_NET_API tls_extension_client_key_share : public tls_extension_key_share {
    public:
@@ -74,6 +79,9 @@ class HOTPLACE_NET_API tls_extension_client_key_share : public tls_extension_key
  * Generates the server share for a group compatible with the client's offer,
  * or parses the selected group and peer share from ServerHello. The
  * add_keyshare() helper prepares the server-side ephemeral key material.
+ * @example
+ *          tls_extension_server_key_share server_share(server_hello);
+ *          server_share.add_keyshare();
  */
 class HOTPLACE_NET_API tls_extension_server_key_share : public tls_extension_key_share {
    public:
@@ -85,6 +93,7 @@ class HOTPLACE_NET_API tls_extension_server_key_share : public tls_extension_key
      * If (EC)DHE key establishment is in use, then the ServerHello contains a "key_share" extension with the server's ephemeral Diffie-Hellman share;
      * the server's share MUST be in the same group as one of the client's shares.
      */
+    /** @brief Generate the server key share for the negotiated compatible group. */
     return_t add_keyshare();
     virtual void clear();
 

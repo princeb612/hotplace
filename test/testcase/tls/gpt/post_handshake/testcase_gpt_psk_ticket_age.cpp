@@ -357,9 +357,53 @@ static void test_tls13_client_psk_writer_ticket_lifetime() {
                   "reject a PSK ticket one millisecond beyond the seven-day cap even when the advertised lifetime is longer");
 }
 
+static void test_tls13_psk_ticket_age_add_wrap() {
+    // Scenario under test: ticket_age_add obfuscation wraps modulo 2^32.
+    // Action: serialize a ticket whose age_add is close to UINT32_MAX.
+    // Expected: the wire value wraps, and subtracting age_add recovers the millisecond age.
+    _test_case.begin("TLS 1.3 PSK ticket age_add wraps modulo 2^32");
+
+    constexpr uint32 ticket_age_add = 0xfffffff0;
+    const binary_t ticket = {0xaa, 0xbb, 0xcc};
+    const binary_t resumption_psk(32, 0x11);
+
+    tls_session session;
+    session.set_type(session_type_t::tls);
+    auto& protection = session.get_tls_protection();
+    protection.set_tls_version(tls1_3);
+    protection.set_cipher_suite(0x1301);
+    protection.get_secrets().assign(tls_secret_t::new_session_ticket, ticket);
+    protection.get_secrets().assign(tls_secret_t::resumption_early, resumption_psk);
+
+    uint64 now_ms = static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    auto& ticket_kv = session.get_session_info(from_server).get_keyvalue();
+    ticket_kv.set(session_ticket_lifetime, 3600);
+    ticket_kv.set(session_ticket_age_add, ticket_age_add);
+    ticket_kv.set(session_ticket_timestamp, now_ms - 1000);
+
+    tls_handshake_client_hello client_hello(&session);
+    tls_extension_client_psk extension(&client_hello);
+    binary_t wire;
+    return_t ret = extension.write(from_client, wire);
+    _test_case.test(ret, __FUNCTION__, "serialize a PSK identity with a wrapping ticket_age_add");
+    if (errorcode_t::success == ret) {
+        constexpr size_t ticket_age_offset = 11;  // extension header + vector lengths + 3-byte identity
+        _test_case.assert(wire.size() >= ticket_age_offset + sizeof(uint32), __FUNCTION__, "include the obfuscated ticket age");
+        if (wire.size() >= ticket_age_offset + sizeof(uint32)) {
+            uint32 obfuscated_ticket_age = (static_cast<uint32>(wire[ticket_age_offset]) << 24) | (static_cast<uint32>(wire[ticket_age_offset + 1]) << 16) |
+                                           (static_cast<uint32>(wire[ticket_age_offset + 2]) << 8) | static_cast<uint32>(wire[ticket_age_offset + 3]);
+            uint32 decoded_ticket_age = obfuscated_ticket_age - ticket_age_add;
+            _test_case.assert(obfuscated_ticket_age < 60000, __FUNCTION__, "wrap the encoded age instead of saturating or widening it");
+            _test_case.assert((decoded_ticket_age >= 1000) && (decoded_ticket_age < 60000), __FUNCTION__,
+                              "recover the ticket age in milliseconds with modulo-2^32 subtraction");
+        }
+    }
+}
+
 void testcase_gpt_psk_ticket_age() {
     test_tls13_psk_ticket_age_limit();
     test_tls13_psk_expired_clienthello_fallback();
     test_tls13_client_ticket_age_fallback();
     test_tls13_client_psk_writer_ticket_lifetime();
+    test_tls13_psk_ticket_age_add_wrap();
 }

@@ -2,8 +2,8 @@
 /**
  * @file   trial_tls_client_socket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
- *      insecure simple implementation to understand TLS
+ * @desc   Trial TLS stream client with ticket resumption, serialized send/close,
+ *         and explicit TLS 1.3 post-handshake authentication helpers.
  *
  * Revision History
  * Date         Name                Description
@@ -26,14 +26,21 @@ namespace net {
  * initialize a fresh connection from a source session's resumption state.
  * The explicit PHA methods send either an authenticated Certificate response
  * or an empty Certificate decline; close() serializes shutdown with sends.
- * @sample
- *          trial_tls_client_socket cli;
- *          ret = cli.connect(addr, port, tmo);
+ * @example
+ *          trial_tls_client_socket client(tls1_3);
+ *          char buffer[4096] = {};
+ *          size_t sent = 0, received = 0;
+ *          return_t ret = client.connect(host, port, timeout);
  *          if (errorcode_t::success == ret) {
- *              ret = cli.send(msg.c_str(), msg.size(), &cbsent);
+ *              ret = client.send(message, message_size, &sent);
  *              if (errorcode_t::success == ret) {
- *                  cli.read(buf, bufsize, &cbread);
+ *                  ret = client.read(buffer, sizeof(buffer), &received);
+ *                  while (errorcode_t::more_data == ret) {
+ *                      // consume(buffer, received);
+ *                      ret = client.more(buffer, sizeof(buffer), &received);
+ *                  }
  *              }
+ *              client.close();
  *          }
  */
 class HOTPLACE_NET_API trial_tls_client_socket : public secure_client_socket {
@@ -43,11 +50,15 @@ class HOTPLACE_NET_API trial_tls_client_socket : public secure_client_socket {
     trial_tls_client_socket(const tls_session& resumption_source, tls_version_t spec = tls1_3);
     virtual ~trial_tls_client_socket();
 
+    /** @brief Serialize application sends with TLS record protection. */
     virtual return_t send(const char* ptr_data, size_t size_data, size_t* cbsent);
     // Send a protected TLS 1.3 authenticated post-handshake Certificate response.
+    /** @brief Send a protected TLS 1.3 authenticated PHA Certificate response. */
     return_t authenticate_post_handshake_auth(const binary_t& request_context);
     // Send an empty TLS 1.3 PHA Certificate response when declining client authentication.
+    /** @brief Send an empty TLS 1.3 PHA Certificate response to decline authentication. */
     return_t decline_post_handshake_auth(const binary_t& request_context);
+    /** @brief Serialize transport shutdown with pending sends and close the session. */
     virtual return_t close() override;
 
     virtual int socket_type() const;

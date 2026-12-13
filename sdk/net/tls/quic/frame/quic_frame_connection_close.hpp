@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_connection_close.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC CONNECTION_CLOSE frame codec for terminating a connection with
+ *         a transport or application error code and optional reason phrase.
  *
  * Revision History
  * Date         Name                Description
@@ -22,6 +23,12 @@ namespace net {
 // RFC 9000 19.18. PATH_RESPONSE Frames
 
 // RFC 9000 19.19.  CONNECTION_CLOSE Frames
+/**
+ * @brief QUIC CONNECTION_CLOSE frame.
+ * @details Represents connection termination at the QUIC transport or application layer.
+ *          The wire format distinguishes transport errors from application errors and
+ *          carries the triggering frame type for transport-level closure.
+ */
 class HOTPLACE_NET_API quic_frame_connection_close : public quic_frame {
    public:
     quic_frame_connection_close(tls_session* session);

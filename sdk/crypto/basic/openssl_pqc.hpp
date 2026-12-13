@@ -43,34 +43,34 @@ class HOTPLACE_CRYPTO_API openssl_pqc {
 
     /**
      * @brief emcode
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param const EVP_PKEY* pkey [in]
-     * @param binary_t& keydata [out]
-     * @param key_encoding_t encoding [in]
-     * @param const char* passphrase [inopt]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] keydata - (binary_t&)
+     * @param[in] encoding - (key_encoding_t)
+     * @param[in] passphrase - (const char* optional)
      */
     static return_t encode(OSSL_LIB_CTX* libctx, const EVP_PKEY* pkey, binary_t& keydata, key_encoding_t encoding, const char* passphrase = nullptr);
     /**
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param EVP_PKEY** pkey [out]
-     * @param const binary_t& keydata [in]
-     * @param key_encoding_t encoding [in]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[out] pkey - (EVP_PKEY**)
+     * @param[in] keydata - (const binary_t&)
+     * @param[in] encoding - (key_encoding_t)
      *          key_encoding_priv_pem
      *          key_encoding_encrypted_priv_pem
      *          key_encoding_pub_pem
      *          key_encoding_priv_der
      *          key_encoding_encrypted_priv_der
      *          key_encoding_pub_der
-     * @param const char* passphrase [inopt]
+     * @param[in] passphrase - (const char* optional)
      */
     static return_t decode(OSSL_LIB_CTX* libctx, EVP_PKEY** pkey, const binary_t& keydata, key_encoding_t encoding, const char* passphrase = nullptr);
     static return_t decode(OSSL_LIB_CTX* libctx, EVP_PKEY** pkey, const byte_t* keystream, size_t keysize, key_encoding_t encoding, const char* passphrase = nullptr);
     /**
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param const char* name [in]
-     * @param EVP_PKEY** pkey [out]
-     * @param const binary_t& keydata [in]
-     * @param key_encoding_t encoding [in]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[in] name - (const char*)
+     * @param[out] pkey - (EVP_PKEY**)
+     * @param[in] keydata - (const binary_t&)
+     * @param[in] encoding - (key_encoding_t)
      *          key_encoding_priv_pem
      *          key_encoding_encrypted_priv_pem
      *          key_encoding_pub_pem
@@ -79,44 +79,44 @@ class HOTPLACE_CRYPTO_API openssl_pqc {
      *          key_encoding_pub_der
      *          key_encoding_priv_raw
      *          key_encoding_pub_raw
-     * @param const char* passphrase [inopt]
+     * @param[in] passphrase - (const char* optional)
      */
     static return_t decode(OSSL_LIB_CTX* libctx, const char* name, EVP_PKEY** pkey, const binary_t& keydata, key_encoding_t encoding, const char* passphrase = nullptr);
     static return_t decode(OSSL_LIB_CTX* libctx, const char* name, EVP_PKEY** pkey, const byte_t* keystream, size_t keysize, key_encoding_t encoding,
                            const char* passphrase = nullptr);
     /**
      * @brief encaps
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param const EVP_PKEY* pkey [in] public key
-     * @param binary_t& keycapsule [out]
-     * @param binary_t& sharedsecret [out]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[in] pkey - (const EVP_PKEY*) public key
+     * @param[out] keycapsule - (binary_t&)
+     * @param[out] sharedsecret - (binary_t&)
      */
     static return_t encapsule(OSSL_LIB_CTX* libctx, const EVP_PKEY* pkey, binary_t& keycapsule, binary_t& sharedsecret);
     /**
      * @brief decaps
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param const EVP_PKEY* pkey [in] private key
-     * @param const binary_t& keycapsule [in] see encapsule
-     * @param binary_t& sharedsecret [out]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[in] pkey - (const EVP_PKEY*) private key
+     * @param[in] keycapsule - (const binary_t&) see encapsule
+     * @param[out] sharedsecret - (binary_t&)
      */
     static return_t decapsule(OSSL_LIB_CTX* libctx, const EVP_PKEY* pkey, const binary_t& keycapsule, binary_t& sharedsecret);
     static return_t decapsule(OSSL_LIB_CTX* libctx, const EVP_PKEY* pkey, const byte_t* capsulekeystream, size_t capsulekeysize, binary_t& sharedsecret);
     /**
      * @brief sign
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param EVP_PKEY* pkey [in]
-     * @param const byte_t* stream [in]
-     * @param size_t size [in]
-     * @param binary_t& signature [out]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[in] pkey - (EVP_PKEY*)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[out] signature - (binary_t&)
      */
     static return_t sign(OSSL_LIB_CTX* libctx, EVP_PKEY* pkey, const byte_t* stream, size_t size, binary_t& signature);
     /**
      * @brief verify
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param EVP_PKEY* pkey [in]
-     * @param const byte_t* stream [in]
-     * @param size_t size [in]
-     * @param const binary_t& signature [in]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[in] pkey - (EVP_PKEY*)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
+     * @param[in] signature - (const binary_t&)
      */
     static return_t verify(OSSL_LIB_CTX* libctx, EVP_PKEY* pkey, const byte_t* stream, size_t size, const binary_t& signature);
 };

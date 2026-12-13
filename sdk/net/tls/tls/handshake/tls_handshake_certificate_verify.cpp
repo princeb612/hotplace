@@ -42,6 +42,34 @@ return_t tls_handshake_certificate_verify::do_preprocess(tls_direction_t dir, tl
         auto session = get_session();
         auto& protection = session->get_tls_protection();
         auto session_status = session->get_session_status();
+
+        // TLS 1.2 CertificateVerify is sent only by a client. Reject the
+        // opposite direction before evaluating certificate prerequisites.
+        if (protection.is_kindof_tls1_2() && (from_server == dir)) {
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            }
+            __leave2_trace(ret);
+        }
+
+        // A server CertificateVerify cannot precede ServerHello in TLS 1.3.
+        // Treat a peer message as a protocol violation, but reject a local
+        // serialization request without changing the session or queuing an alert.
+        if (protection.is_kindof_tls1_3() && (from_server == dir) && (0 == (session_status_server_hello & session_status))) {
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            }
+            __leave2_trace(ret);
+        }
+
         if (protection.is_kindof_tls1_3() && (from_client == dir) && (0 == (session_status_client_finished & session_status)) &&
             (0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request)) &&
             (0 == session->get_keyvalue().get(session_tls13_main_handshake_client_certificate_present))) {
@@ -55,6 +83,21 @@ return_t tls_handshake_certificate_verify::do_preprocess(tls_direction_t dir, tl
             ret = errorcode_t::handshake_failure;
             __leave2_trace(ret);
         }
+        // In TLS 1.2 client authentication, CertificateVerify follows ClientKeyExchange.
+        // Reject a peer message as a protocol violation and reject local serialization
+        // before attempting signature generation when that prerequisite is absent.
+        if (protection.is_kindof_tls1_2() && (from_client == dir) && (0 != (session_status_client_cert & session_status)) &&
+            (0 == (session_status_client_key_exchange & session_status))) {
+            if (tls_io_operation_t::write == opdir) {
+                ret = errorcode_t::invalid_parameter;
+            } else {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+            }
+            __leave2_trace(ret);
+        }
+
         uint32 session_status_prerequisite = 0;
         if (from_client == dir) {
             session_status_prerequisite = session_status_client_cert;

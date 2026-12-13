@@ -2,7 +2,8 @@
 /**
  * @file   dtls_handshake_fragmented.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Specialized handshake writer for one DTLS handshake fragment produced
+ *         by the DTLS record publisher.
  *
  */
 
@@ -30,9 +31,12 @@ class HOTPLACE_NET_API dtls_handshake_fragmented : public tls_handshake {
 
     virtual return_t write(tls_direction_t dir, binary_t& bin);
 
+    /** @brief Set the serialized bytes for this handshake fragment. */
     void set_fragment(const binary_t& frag);
+    /** @brief Move serialized bytes into this handshake fragment. */
     void set_fragment(binary_t&& frag);
 
+    /** @brief Prepare fragment metadata and payload from a received DTLS handshake fragment. */
     return_t prepare_fragment(const byte_t* stream, uint32 size, uint16 seq, uint32 fragment_offset, uint32 fragment_length);
 
    protected:

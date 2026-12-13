@@ -2,7 +2,7 @@
 /**
  * @file   naive_tcp_client_socket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Plain TCP client socket using the platform stream-socket API.
  *
  * Revision History
  * Date         Name                Description
@@ -17,24 +17,23 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   TCP client socket
- * @sample
+ * @brief   Plain TCP client socket.
+ * @details Provides a connected SOCK_STREAM transport without TLS record protection.
+ *          Use send() and read()/more() for application data, then close the socket.
+ * @example
  *          auto cli = new naive_tcp_client_socket;
- *          ret = cli->connect(option.address.c_str(), option.port, 1);
- *          if (errorcode_t::success == test) {
- *              size_t cbsent = 0;
- *              auto test = cli->send(option.message.c_str(), option.message.size(), &cbsent);
- *              if (errorcode_t::success == test) {
- *                  size_t cbread = 0;
- *                  test = cli->read(buffer, option.bufsize, &cbread);
- *                  if ((errorcode_t::success == test) || (errorcode_t::more_data == test)) {
- *                      // do_something(buffer, cbread);
- *                      while (errorcode_t::more_data == test) {
- *                          test = cli->more(buffer, option.bufsize, &cbread);
- *                          if (errorcode_t::more_data == test) {
- *                              // do_something(buffer, cbread);
- *                          }
- *                      }
+ *          char buffer[4096] = {};
+ *          size_t cbsent = 0, cbread = 0;
+ *          return_t ret = cli->connect(host, port, 1);
+ *          if (errorcode_t::success == ret) {
+ *              ret = cli->send(message, message_size, &cbsent);
+ *              if (errorcode_t::success == ret) {
+ *                  ret = cli->read(buffer, sizeof(buffer), &cbread);
+ *                  // Process each returned chunk. Continue only while more_data is reported.
+ *                  while ((errorcode_t::success == ret) || (errorcode_t::more_data == ret)) {
+ *                      // consume(buffer, cbread);
+ *                      if (errorcode_t::more_data != ret) break;
+ *                      ret = cli->more(buffer, sizeof(buffer), &cbread);
  *                  }
  *              }
  *              cli->close();
@@ -47,12 +46,11 @@ class HOTPLACE_NET_API naive_tcp_client_socket : public client_socket {
     virtual ~naive_tcp_client_socket();
 
     /**
-     * connect
-     * IP4, IP6
+     * @brief Connect to an IPv4 or IPv6 TCP endpoint.
      */
     virtual return_t connect(const char* address, uint16 port, uint32 timeout);
     /**
-     * close
+     * @brief Close the connected TCP socket.
      */
     virtual return_t close();
 

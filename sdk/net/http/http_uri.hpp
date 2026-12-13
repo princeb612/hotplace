@@ -2,7 +2,7 @@
 /**
  * @file   http_uri.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Parsed HTTP request-target URI with path and query-string accessors.
  *
  * Revision History
  * Date         Name                Description
@@ -20,6 +20,16 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Parsed HTTP URI and query parameters.
+ * @details open() separates the URI path from its query string. Query values can
+ *          be retrieved individually or accessed as a key/value collection.
+ * @example
+ *          http_uri uri;
+ *          uri.open("/search?q=hotplace&page=2");
+ *          std::string query;
+ *          uri.query("q", query);
+ */
 class HOTPLACE_NET_API http_uri {
    public:
     http_uri();
@@ -27,8 +37,8 @@ class HOTPLACE_NET_API http_uri {
     ~http_uri();
 
     /**
-     * @brief open
-     * @param const std::string& uri [in]
+     * @brief Parse a request-target URI into its path and query components.
+     * @param[in] uri - (const std::string&)
      * @return error code (see error.hpp)
      */
     return_t open(const std::string& uri);
@@ -38,7 +48,9 @@ class HOTPLACE_NET_API http_uri {
      */
     void close();
 
+    /** @brief Replace the query string and refresh the parsed query parameters. */
     return_t set_query(const char* query);
+    /** @brief Replace the query string from a std::string. */
     return_t set_query(const std::string& query);
 
     /**
@@ -49,8 +61,8 @@ class HOTPLACE_NET_API http_uri {
     const char* get_query() const;
     /**
      * @brief   read a param
-     * @param   const std::string& key [in]
-     * @param   std::string& value [out]
+     * @param[in] key - (const std::string&)
+     * @param[out] value - (std::string&)
      * @return  error code (see error.hpp)
      */
     return_t query(const std::string& key, std::string& value) const;
@@ -60,10 +72,10 @@ class HOTPLACE_NET_API http_uri {
      */
     size_t countof_query() const;
 
-    /*
-     * @brief   conversion
-     * @param   const std::string& value [in]
-     * @param   skey_value& kv [out]
+    /**
+     * @brief   Convert a query string into key/value entries.
+     * @param[in] value - (const std::string&)
+     * @param[out] kv - (skey_value&)
      * @return  error code (see error.hpp)
      * @sample
      *          const char* input = "/resource?client_id=s6BhdRkqt3";

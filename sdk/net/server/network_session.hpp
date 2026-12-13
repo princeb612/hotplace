@@ -2,8 +2,8 @@
 /**
  * @file   network_session.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
- *          OVERLAPPED
+ * @desc   Per-client network state joining socket metadata, raw/composed streams,
+ *         protocol session data, and reference-counted lifetime management.
  *
  * Revision History
  * Date         Name                Description
@@ -21,7 +21,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief session data
+ * @brief Application/session metadata associated with one network_session.
+ * @details Stores key/value state shared by protocol handlers during the lifetime of
+ *          the client session.
  */
 class HOTPLACE_NET_API network_session_data : public skey_value {
    public:
@@ -30,7 +32,18 @@ class HOTPLACE_NET_API network_session_data : public skey_value {
 };
 
 /**
- * @brief session
+ * @brief Per-client network session.
+ * @details A stream session owns the accepted socket context and its raw/composed byte
+ *          queues. Datagram sessions are associated with a peer address; DTLS cookie
+ *          sessions are keyed by peer address after cookie validation. QUIC session
+ *          lookup is maintained separately by network_session_manager.
+ * @example
+ *          network_session* session = nullptr;
+ *          session_manager.connected(event_socket, &peer, server_socket, socket_context, &session);
+ *          if (session) {
+ *              session->send(reply.data(), reply.size());
+ *              session->release();
+ *          }
  */
 class HOTPLACE_NET_API network_session {
     friend class network_server;
@@ -38,8 +51,8 @@ class HOTPLACE_NET_API network_session {
    public:
     /**
      * @brief   constructor
-     * @param   server_socket* svr_socket [in]
-     * @param   const sockaddr_storage_t* addr [inopt]
+     * @param[in] svr_socket - (server_socket*)
+     * @param[in] addr - (const sockaddr_storage_t* optional)
      * @remarks
      *          // dgram_session is bound to listenfd
      *          session_manager.get_dgram_session(&dgram_session, listenfd, ...);
@@ -53,41 +66,43 @@ class HOTPLACE_NET_API network_session {
 
     /**
      * @brief   connect handler
-     * @param   handle_t event_socket [IN]
-     * @param   sockaddr_storage_t* sockaddr [IN]
-     * @param   socket_context_t* socket_handle [IN]
+     * @param[in] event_socket - (handle_t)
+     * @param[in] sockaddr - (sockaddr_storage_t*)
+     * @param[in] socket_handle - (socket_context_t*)
      * @return  error code (see error.hpp)
      * @remarks copy socket and address
      */
     return_t connected(handle_t event_socket, sockaddr_storage_t* sockaddr, socket_context_t* socket_handle);
     /**
-     * @brief   UDP
+     * @brief   Bind this datagram session to the server's listening UDP socket.
      */
     return_t udp_session_open(handle_t listen_sock);
     /**
-     * @brief   dtls
+     * @brief   Initialize a DTLS peer session on the listening socket.
      */
     return_t dtls_session_open(handle_t listen_sock);
     return_t dtls_session_open(handle_t listen_sock, const binary_t& cookie);
     /**
-     * @brief   dtls
+     * @brief   Drive the DTLS handshake for this peer session.
      */
     return_t dtls_session_handshake();
     /**
-     * @brief in windows call wsarecv to read asynchronously
+     * @brief Prepare the platform-specific asynchronous receive operation.
      * @return  error code (see error.hpp)
      */
     return_t ready_to_read();
 
     /**
-     * @brief send
-     * @param const char*         data_ptr        [IN]
-     * @param size_t              size_data       [IN]
+     * @brief Queue or send application bytes through the session's server socket.
+     * @param[in] data_ptr - (const char*)
+     * @param[in] size_data - (size_t)
      * @return  error code (see error.hpp)
      */
     return_t send(const char* data_ptr, size_t size_data);
     return_t send(const byte_t* data_ptr, size_t size_data);
+    /** @brief Send a datagram to the supplied peer address. */
     return_t sendto(const char* data_ptr, size_t size_data, sockaddr_storage_t* addr);
+    /** @brief Send a datagram byte range to the supplied peer address. */
     return_t sendto(const byte_t* data_ptr, size_t size_data, sockaddr_storage_t* addr);
 
     /**
@@ -105,10 +120,12 @@ class HOTPLACE_NET_API network_session {
     /**
      * @brief return raw-stream
      */
+    /** @brief Access the raw stream populated by the transport producer. */
     network_stream* getstream();
     /**
      * @brief return composed-stream
      */
+    /** @brief Access the protocol-composed stream consumed by application handlers. */
     network_stream* getrequest();
 
     /**
@@ -117,7 +134,7 @@ class HOTPLACE_NET_API network_session {
     int get_priority() const;
     /**
      * @brief elevate priority
-     * @param   int priority        [IN]
+     * @param[in] priority - (int)
      */
     void set_priority(int priority);
 
@@ -128,18 +145,20 @@ class HOTPLACE_NET_API network_session {
     virtual int release();
     /**
      * @brief produce, push into stream
-     * @param   t_mlfq<network_session>*    q               [IN]
-     * @param   byte_t*                     buf_read        [IN]
-     * @param   size_t                      size_buf_read   [IN]
-     * @param   const sockaddr_storage_t*   addr            [inopt]
+     * @param[in] q - (t_mlfq<network_session>*)
+     * @param[in] buf_read - (byte_t*)
+     * @param[in] size_buf_read - (size_t)
+     * @param[in] addr - (const sockaddr_storage_t* optional)
      * @remarks
      */
+    /** @brief Queue received transport bytes for protocol processing. */
     return_t produce(t_mlfq<network_session>* q, byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr = nullptr);
     /**
      * @brief consume from stream and put into request, then read stream buffer list from request
-     * @param   network_protocol_group* protocol_group              [IN]
-     * @param   network_stream_data**   ptr_network_stream_buffer   [OUT] see network_stream::consume
+     * @param[in] protocol_group - (network_protocol_group*)
+     * @param[out] ptr_network_stream_buffer - (network_stream_data**) see network_stream::consume
      */
+    /** @brief Run protocol interpreters over queued bytes and return completed message data. */
     return_t consume(network_protocol_group* protocol_group, network_stream_data** ptr_network_stream_buffer);
 
     server_socket* get_server_socket();
@@ -165,7 +184,10 @@ class HOTPLACE_NET_API network_session {
 };
 
 /**
- * @brief network_session container
+ * @brief Manager for stream, UDP, DTLS-cookie, and QUIC network sessions.
+ * @details Maintains separate lookup maps for connected sockets and datagram peers.
+ *          Methods returning a network_session** provide a referenced object that the
+ *          caller must release.
  */
 class HOTPLACE_NET_API network_session_manager {
    public:
@@ -177,19 +199,19 @@ class HOTPLACE_NET_API network_session_manager {
 
     /**
      * @brief   [TCP/TLS] new network_session
-     * @param   handle_t            event_socket      [IN]
-     * @param   sockaddr_storage_t* sockaddr        [IN]
-     * @param   server_socket*      svr_socket      [IN]
-     * @param   socket_context_t*      socket_handle      [IN]
-     * @param   network_session**   ptr_session_object  [OUT] use release to free
+     * @param[in] event_socket - (handle_t)
+     * @param[in] sockaddr - (sockaddr_storage_t*)
+     * @param[in] svr_socket - (server_socket*)
+     * @param[in] socket_handle - (socket_context_t*)
+     * @param[out] ptr_session_object - (network_session**) use release to free
      * @return  error code (see error.hpp)
      */
     return_t connected(handle_t event_socket, sockaddr_storage_t* sockaddr, server_socket* svr_socket, socket_context_t* socket_handle,
                        network_session** ptr_session_object);
     /**
      * @brief   [TCP/TLS] find a network session
-     * @param   handle_t            event_socket          [IN]
-     * @param   network_session**   ptr_session_object  [OUT] referenced, call release
+     * @param[in] event_socket - (handle_t)
+     * @param[out] ptr_session_object - (network_session**) referenced, call release
      * @return  error code (see error.hpp)
      * @example
      *          network_session* session = session_manager.find (event_socket);
@@ -213,8 +235,8 @@ class HOTPLACE_NET_API network_session_manager {
     network_session* operator[](handle_t event_socket);
     /**
      * @brief   [TCP/TLS] remove from session list
-     * @param   handle_t            event_socket          [IN]
-     * @param   network_session**   ptr_session_object  [OUT]
+     * @param[in] event_socket - (handle_t)
+     * @param[out] ptr_session_object - (network_session**)
      * @return  error code (see error.hpp)
      */
     return_t ready_to_close(handle_t event_socket, network_session** ptr_session_object);
@@ -242,6 +264,7 @@ class HOTPLACE_NET_API network_session_manager {
      */
     // return_t dgram_find(const sockaddr_storage_t* sockaddr, network_session** ptr_session_object);
 
+    /** @brief Find or create the QUIC session associated with the listening socket context. */
     return_t get_quic_session(network_session** ptr_session_object, handle_t listen_sock, server_socket* svr_socket, socket_context_t* socket_handle);
 
    protected:

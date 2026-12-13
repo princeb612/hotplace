@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_supported_versions.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Role-specific TLS supported_versions extension codecs for the client's
+ *         version vector and the server's selected protocol version.
  *
  * Revision History
  * Date         Name                Description
@@ -36,13 +37,18 @@ class HOTPLACE_NET_API tls_extension_supported_versions : public tls_extension {
  * Maintains the ordered list of protocol versions, parses the client's
  * one-byte-length-prefixed vector, and publishes the received offer to the
  * session protection context for version negotiation.
+ * @example
+ *          tls_extension_client_supported_versions versions(client_hello);
+ *          versions.add(tls1_3).add(tls1_2);
  */
 class HOTPLACE_NET_API tls_extension_client_supported_versions : public tls_extension_supported_versions {
    public:
     tls_extension_client_supported_versions(tls_handshake* handshake);
     virtual ~tls_extension_client_supported_versions();
 
+    /** @brief Append a protocol version to the ClientHello offer. */
     tls_extension_client_supported_versions& add(tls_version_t code);
+    /** @brief Return the ordered protocol-version offer. */
     const std::list<tls_version_t>& get_versions() const;
 
    protected:
@@ -66,7 +72,9 @@ class HOTPLACE_NET_API tls_extension_server_supported_versions : public tls_exte
     tls_extension_server_supported_versions(tls_handshake* handshake);
     virtual ~tls_extension_server_supported_versions();
 
+    /** @brief Return the version selected by the server. */
     tls_version_t get_version();
+    /** @brief Set the selected server protocol version. */
     tls_extension_server_supported_versions& set(tls_version_t code);
 
    protected:

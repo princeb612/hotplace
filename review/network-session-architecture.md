@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1132
-- Source base : Revision 1132
+- Source revision: 1149
+- Source base : Revision 1149
 - Review question: how does the session boundary separate network lifecycle from protocol-specific wire construction and reconstruction?
 
 ## 1. Perspective
@@ -159,6 +159,8 @@ At this layer, concepts such as the following are interpreted:
 - handshake
 - application data
 
+The protocol registry also has a current lifetime defect worth keeping visible during source review. `network_protocol_group::remove()` finds an entry by protocol ID and releases the stored reference, but does not erase the map entry. Since `network_server::remove_protocol()` delegates to it, removal is not a safe unregister operation in this source state; `clear()` is the path that releases the registered references and empties the map. This is an implementation caveat, not the intended registry contract.
+
 The responsibilities can therefore be summarized as:
 
 ```text
@@ -300,7 +302,7 @@ Putting the preceding pieces together gives an approximate architecture:
                          producer/consumer
 ```
 
-The actual implementation has more detailed relationships than this diagram, but these are the core connections worth retaining when reconstructing the architecture. At Revision 1132, `network_session_manager` tracks stream sessions by transport identity and datagram sessions by peer/address; a QUIC-session map/accessor is declared but the QUIC accessor has no implementation.
+The actual implementation has more detailed relationships than this diagram, but these are the core connections worth retaining when reconstructing the architecture. At Revision 1149, `network_session_manager` actively tracks stream/listener sessions in `_session_map` and DTLS peer sessions in `_dgram_session_map`. The header declares a `quic_session_map_t` type and `get_quic_session()` method, but it has no QUIC map member and the method has no definition in `network_session_manager.cpp`.
 
 ---
 
@@ -426,7 +428,7 @@ TLS handshake / application / transport state
                QUIC packet
 ```
 
-The architectural point is not that DTLS and QUIC share one publisher class. It is that the protocol boundary provides a place where semantic protocol state is materialized into wire units without making the lower network foundation responsible for protocol-specific layout. This wire-construction path must not be mistaken for completed QUIC session integration: `network_session_manager::get_quic_session()` is declared but has no implementation in Revision 1132, and `network_server` currently routes datagram events through the generic datagram-session path. The HTTP server builder can select `service_http3` and open a QUIC listener, but `http_server::consume()` currently dispatches HTTP/1.1 and HTTP/2 only; it does not parse or dispatch HTTP/3 requests. Thus QUIC listener startup is not completed HTTP/3 server integration. This publisher boundary exists independently of whether the common `network_server` has a complete transport-specific session path for that protocol.
+The architectural point is not that DTLS and QUIC share one publisher class. It is that the protocol boundary provides a place where semantic protocol state is materialized into wire units without making the lower network foundation responsible for protocol-specific layout. This wire-construction path must not be mistaken for completed QUIC session integration: `network_session_manager::get_quic_session()` is declared but has no implementation in Revision 1149, and `network_server` currently routes datagram events through the generic datagram-session path. The HTTP server builder can select `service_http3` and open a QUIC listener, but `http_server::consume()` currently dispatches HTTP/1.1 and HTTP/2 only; it does not parse or dispatch HTTP/3 requests. Thus QUIC listener startup is not completed HTTP/3 server integration. This publisher boundary exists independently of whether the common `network_server` has a complete transport-specific session path for that protocol.
 
 ---
 
@@ -549,7 +551,7 @@ network stream
 protocol semantics
 ```
 
-Server-side accept handling and event producer/consumer roles connect the session lifecycle to I/O processing. At Revision 1132, the common `network_server` path covers TCP/UDP and the TLS/DTLS session model. The UDP event path obtains generic datagram sessions through `get_dgram_session()`; `network_session_manager::get_quic_session()` is declared but has no implementation and is not used by `network_server`. QUIC packet/session machinery exists separately, but full QUIC-specific session integration is not complete.
+Server-side accept handling and event producer/consumer roles connect the session lifecycle to I/O processing. At Revision 1149, the common `network_server` path covers TCP/UDP and the TLS/DTLS session model. The UDP event path obtains generic datagram sessions through `get_dgram_session()`; `network_session_manager::get_quic_session()` is declared but has no implementation and is not used by `network_server`. QUIC packet/session machinery exists separately, but full QUIC-specific session integration is not complete.
 
 The HTTP/3 boundary is similarly split: `http_server_builder` can start an H3/QUIC listener, but `http_server::consume()` still dispatches HTTP/1.1 and HTTP/2 only. Listener configuration should not be confused with an end-to-end HTTP/3 server path.
 

@@ -86,7 +86,7 @@ class HOTPLACE_BASE_API test_case {
 
     /**
      * @brief   test group
-     * @param   const char* case_name [in]
+     * @param[in] case_name - (const char*)
      * @desc    reset stopwatch
      */
     void begin(const char* case_name, ...);
@@ -106,9 +106,9 @@ class HOTPLACE_BASE_API test_case {
     void resume_time();
     /**
      * @brief   test
-     * @param   bool expect [in]
-     * @param   const char* test_function [in]
-     * @param   const char* message [inopt]
+     * @param[in] expect - (bool)
+     * @param[in] test_function - (const char*)
+     * @param[in] message - (const char* optional)
      * @desc    check result and time
      * @remarks
      */
@@ -121,9 +121,9 @@ class HOTPLACE_BASE_API test_case {
     void vnassert(bool expect, const char* test_function, const char* message, va_list ap);
     /**
      * @brief   test
-     * @param   return_t result [in]
-     * @param   const char* test_function [in]
-     * @param   const char* message [inopt]
+     * @param[in] result - (return_t)
+     * @param[in] test_function - (const char*)
+     * @param[in] message - (const char* optional)
      * @desc    check result and time
      */
     void test(return_t result, const char* test_function, const char* message, ...);
@@ -135,7 +135,7 @@ class HOTPLACE_BASE_API test_case {
     void vntest(return_t result, const char* test_function, const char* message, va_list ap);
     /**
      * @brief   report
-     * @param   uint32 top_count [inopt] oder by test-time, and list top
+     * @param[in] top_count - (uint32 optional) oder by test-time, and list top
      */
     void report(uint32 top_count = -1);
     void report_timescope(basic_stream& stream);

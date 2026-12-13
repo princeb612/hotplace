@@ -88,8 +88,8 @@ class HOTPLACE_IO_API parse_tree {
 
     /**
      * @brief   print
-     * @param   int mode [in] 0 re-trace, 1 graph, otherwise re-trace
-     * @param   basic_stream& dbs [out]
+     * @param[in] mode - (int) 0 re-trace, 1 graph, otherwise re-trace
+     * @param[out] bs - (basic_stream&) Receives the rendered parse tree.
      */
     void print(int mode, basic_stream& bs) const;
 

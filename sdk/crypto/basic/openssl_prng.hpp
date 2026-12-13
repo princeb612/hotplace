@@ -36,8 +36,8 @@ class HOTPLACE_CRYPTO_API openssl_prng {
     static int64 rand64();
     /**
      * @brief fill buffer with random-generated n-bytes data
-     * @param unsigned char* buf [out] not nullptr
-     * @param size_t size [in] size > 0
+     * @param[out] buf - (unsigned char*) not nullptr
+     * @param[in] size - (size_t) size > 0
      * @return error code (see error.hpp)
      */
     static return_t random(unsigned char* buf, size_t size);
@@ -46,9 +46,9 @@ class HOTPLACE_CRYPTO_API openssl_prng {
 
     /**
      * @brief   nonce, token
-     * @param   size_t size [in] size of byte stream
-     * @param   encoding_t expr [in]
-     * @param   bool usetime [inopt] default false. if true, prefix time
+     * @param[in] size - (size_t) size of byte stream
+     * @param[in] expr - (encoding_t)
+     * @param[in] usetime - (bool optional) default false. if true, prefix time
      */
     static std::string rand(size_t size, encoding_t expr, bool usetime = false);
 

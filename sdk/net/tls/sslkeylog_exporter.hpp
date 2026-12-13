@@ -42,7 +42,7 @@ class HOTPLACE_NET_API sslkeylog_exporter {
 
     /**
      * @brief Register the callback used for formatted key-log lines.
-     * @param func Callback receiving one complete, null-terminated line.
+     * @param[in] func - (std::function<void(const char*)>) Callback receiving one complete, null-terminated line.
      * @return This exporter, allowing call chaining.
      */
     sslkeylog_exporter& set(std::function<void(const char*)> func);

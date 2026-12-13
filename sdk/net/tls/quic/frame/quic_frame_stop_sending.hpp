@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_stop_sending.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC STOP_SENDING frame codec for requesting that the peer stop sending
+ *         on the identified stream direction.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,12 @@
 namespace hotplace {
 namespace net {
 
-// RFC 9000 19.5.  STOP_SENDING Frames
+/**
+ * @brief QUIC STOP_SENDING frame.
+ * @details Requests that the peer abort its sending direction for the identified stream
+ *          and reports the application error code associated with the request.
+ * @see RFC 9000 §19.5 STOP_SENDING Frames
+ */
 class HOTPLACE_NET_API quic_frame_stop_sending : public quic_frame {
    public:
     quic_frame_stop_sending(tls_session* session);

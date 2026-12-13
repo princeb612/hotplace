@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_psk_handshake_flight.cpp
  * @author GPT
- * @desc   TLS 1.3 PSK-selected server-flight omission of Certificate and CertificateVerify.
+ * @desc   TLS 1.3 PSK and RFC 9973 handshake-flight composition, including certificate-authenticated external-PSK paths.
  */
 
 #include <algorithm>
@@ -277,6 +277,9 @@ static void test_tls13_composer_type33_clienthello2_uses_original_psk_snapshot()
 }
 
 static void test_tls13_composer_rejects_half_client_identity_before_flight() {
+    // Scenario: a type-33 client has a certificate but its private key is missing when the response flight is due.
+    // Action: complete the simulated server flight and invoke the production client handshake composer.
+    // Expected: fail preflight with bad_request before emitting a client Certificate or Finished.
     _test_case.begin("TLS 1.3 type-33 composer rejects a half-configured client identity before the response flight");
 
     tls_session client;
@@ -335,6 +338,9 @@ static void test_tls13_composer_rejects_half_client_identity_before_flight() {
 }
 
 static void test_tls13_composer_type33_opt_in_requires_external_psk() {
+    // Scenario: an application opts into RFC 9973 type 33 but has only a ticket PSK or no original PSK snapshot.
+    // Action: construct initial, HRR-retry, and TLS 1.2 ClientHello messages under the opt-in setting.
+    // Expected: reject missing external-PSK credentials with bad_request and reject the TLS 1.2 profile as unsupported.
     _test_case.begin("TLS 1.3 composer rejects RFC 9973 opt-in without an external PSK");
 
     tls_session client;
@@ -501,6 +507,9 @@ static void test_tls13_psk_server_flight_omits_certificate_authentication() {
 }
 
 static void test_tls13_external_psk_certificate_flight(bool cert_with_extern_psk, bool request_client_auth = false, bool client_identity = false) {
+    // Scenario: TLS 1.3 external-PSK authentication is negotiated with or without the RFC 9973 certificate profile.
+    // Action: compose and parse the complete server/client flight, optionally requesting client authentication.
+    // Expected: ordinary external PSK remains PSK-only; type 33 adds server Certificate/CertificateVerify and optional client response.
     _test_case.begin(request_client_auth ? (cert_with_extern_psk ? "TLS 1.3 type-33 server flight emits main-handshake CertificateRequest"
                                                                  : "TLS 1.3 ordinary external PSK refuses main-handshake CertificateRequest")
                                          : (cert_with_extern_psk ? "TLS 1.3 RFC 9973 external PSK server flight includes Certificate and CertificateVerify"

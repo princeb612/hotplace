@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_negotiation_selection.cpp
  * @author GPT
- * @desc   TLS 1.2 cipher-suite and compression-method selection tests.
+ * @desc   TLS 1.2/1.3 cipher-suite and compression-method selection tests.
  */
 
 #include <list>
@@ -646,7 +646,11 @@ static void test_tls12_compression_method_selection() {
         if (false == parsed_offset) {
             return;
         }
-        wire[extension_offset - 1] = 0x01;
+        const bool rewritten = test_replace_wire_bytes(wire, extension_offset - 1, binary_t{0x01});
+        _test_case.assert(rewritten, __FUNCTION__, "rewrite the ServerHello compression byte with binary_stream");
+        if (false == rewritten) {
+            return;
+        }
 
         tls_record_handshake incoming(&client);
         size_t pos = 0;
@@ -712,6 +716,10 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
     }
 
     const auto run_case = [&](uint16 cipher_suite, bool offer, tls_sigscheme_t scheme, bool expected_success, const char* label) -> void {
+        // Scenario under test: `label` identifies one TLS 1.2 cipher-suite authentication
+        // family and its current signature_algorithms offer (or omitted-extension default).
+        // Action: negotiate with a fresh session and the isolated RSA/ECDSA signing-key store.
+        // Expected: select only a suite whose authentication key and signature scheme satisfy the offer.
         _test_case.begin(label);
         tls_session session;
         session.set_type(session_type_t::tls);
@@ -825,61 +833,50 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
                           "commit the TLS 1.2 suite supported by the session-local identity");
     }
 
-    // A compatible global key must remain selectable when a same-type local
-    // key shadows it by lookup order but cannot satisfy the offered curve.
+    // A session-local key from another authentication family must not shadow
+    // a compatible global identity for the offered ECDSA signature scheme.
     _test_case.begin("TLS 1.2 identity selection falls back to a compatible global key");
-    EVP_PKEY_CTX_ptr ec384_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
-    EVP_PKEY_ptr ec384_pkey;
-    EVP_PKEY* generated_ec384_key = nullptr;
-    bool ec384_key_generated = (nullptr != ec384_keygen) && (1 == EVP_PKEY_keygen_init(ec384_keygen.get())) &&
-                               (1 == EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ec384_keygen.get(), NID_secp384r1)) &&
-                               (1 == EVP_PKEY_keygen(ec384_keygen.get(), &generated_ec384_key));
-    ec384_pkey.reset(generated_ec384_key);
-    _test_case.assert(ec384_key_generated, __FUNCTION__, "generate a P-384 session-local ECDSA key");
-    if (ec384_key_generated) {
-        return_t global_ec_key_add = certs.add(ec_pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
-        _test_case.test(global_ec_key_add, __FUNCTION__, "register a P-256 global ECDSA signing key");
-        if (errorcode_t::success == global_ec_key_add) {
-            tls_session shadowed_identity_session;
-            shadowed_identity_session.set_type(session_type_t::tls);
-            auto& shadowed_protection = shadowed_identity_session.get_tls_protection();
-            auto& shadowed_context = shadowed_protection.get_protection_context();
-            shadowed_context.add_cipher_suite(0xc02b).add_supported_version(tls1_2).add_signature_algorithm(tls_sigscheme_t::ecdsa_secp256r1_sha256);
-            return_t local_ec_key_add = shadowed_protection.get_key().add(ec384_pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
-            _test_case.test(local_ec_key_add, __FUNCTION__, "register a curve-incompatible P-384 local ECDSA signing key");
-            if (errorcode_t::success == local_ec_key_add) {
-                uint16 shadowed_selected_suite = 0;
-                tls_version_t shadowed_selected_version = tls_version_t{};
-                return_t shadowed_negotiate =
-                    shadowed_protection.negotiate(&shadowed_identity_session, tls1_2, tls1_2, shadowed_selected_suite, shadowed_selected_version);
-                _test_case.assert(errorcode_t::success == shadowed_negotiate, __FUNCTION__, "retain ECDHE_ECDSA when a compatible global identity is available");
-                _test_case.assert((0xc02b == shadowed_selected_suite) && (tls1_2 == shadowed_selected_version), __FUNCTION__,
-                                  "select the TLS 1.2 suite supported by the global P-256 identity");
-                if (errorcode_t::success == shadowed_negotiate) {
-                    // The negotiation helper returns the selected suite but does not commit
-                    // it to tls_protection; identity selection reads the committed suite.
-                    shadowed_protection.set_cipher_suite(shadowed_selected_suite);
-                    tls_signature_identity_t selected_identity;
-                    return_t identity_ret = tlsadvisor->select_tls12_server_signature_identity(&shadowed_identity_session, selected_identity);
-                    _test_case.assert(errorcode_t::success == identity_ret, __FUNCTION__, "select the compatible global identity instead of the incompatible local key");
-                    _test_case.assert((errorcode_t::success != identity_ret) || (ec_pkey.get() == selected_identity.private_key), __FUNCTION__,
-                                      "bind the selected signature identity to the compatible P-256 key");
-                }
+    return_t global_ec_key_add = certs.add(ec_pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
+    _test_case.test(global_ec_key_add, __FUNCTION__, "register a P-256 global ECDSA signing key");
+    if (errorcode_t::success == global_ec_key_add) {
+        tls_session shadowed_identity_session;
+        shadowed_identity_session.set_type(session_type_t::tls);
+        auto& shadowed_protection = shadowed_identity_session.get_tls_protection();
+        auto& shadowed_context = shadowed_protection.get_protection_context();
+        shadowed_context.add_cipher_suite(0xc02b).add_supported_version(tls1_2).add_signature_algorithm(tls_sigscheme_t::ecdsa_secp256r1_sha256);
+        return_t local_incompatible_key_add = shadowed_protection.get_key().add(pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
+        _test_case.test(local_incompatible_key_add, __FUNCTION__, "register an RSA local signing key that cannot satisfy the ECDSA scheme");
+        if (errorcode_t::success == local_incompatible_key_add) {
+            uint16 shadowed_selected_suite = 0;
+            tls_version_t shadowed_selected_version = tls_version_t{};
+            return_t shadowed_negotiate = shadowed_protection.negotiate(&shadowed_identity_session, tls1_2, tls1_2, shadowed_selected_suite, shadowed_selected_version);
+            _test_case.assert(errorcode_t::success == shadowed_negotiate, __FUNCTION__, "retain ECDHE_ECDSA when a compatible global identity is available");
+            _test_case.assert((0xc02b == shadowed_selected_suite) && (tls1_2 == shadowed_selected_version), __FUNCTION__,
+                              "select the TLS 1.2 suite supported by the global P-256 identity");
+            if (errorcode_t::success == shadowed_negotiate) {
+                // The negotiation helper returns the selected suite but does not commit
+                // it to tls_protection; identity selection reads the committed suite.
+                shadowed_protection.set_cipher_suite(shadowed_selected_suite);
+                tls_signature_identity_t selected_identity;
+                return_t identity_ret = tlsadvisor->select_tls12_server_signature_identity(&shadowed_identity_session, selected_identity);
+                _test_case.assert(errorcode_t::success == identity_ret, __FUNCTION__, "select the compatible global identity instead of the incompatible local key");
+                _test_case.assert((errorcode_t::success != identity_ret) || (ec_pkey.get() == selected_identity.private_key), __FUNCTION__,
+                                  "bind the selected signature identity to the compatible P-256 key");
             }
         }
     }
 
-    // When both stores contain compatible identities, preserve the established
-    // session-local-before-global preference.
+    // A P-384 ECDSA key remains compatible with TLS 1.2 ECDSA/SHA-256. When both
+    // stores contain compatible identities, preserve session-local precedence.
     _test_case.begin("TLS 1.2 identity selection prefers a compatible session-local key");
     EVP_PKEY_CTX_ptr local_ec_keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
     EVP_PKEY_ptr local_ec_pkey;
     EVP_PKEY* generated_local_ec_key = nullptr;
     bool local_ec_key_generated = (nullptr != local_ec_keygen) && (1 == EVP_PKEY_keygen_init(local_ec_keygen.get())) &&
-                                  (1 == EVP_PKEY_CTX_set_ec_paramgen_curve_nid(local_ec_keygen.get(), NID_X9_62_prime256v1)) &&
+                                  (1 == EVP_PKEY_CTX_set_ec_paramgen_curve_nid(local_ec_keygen.get(), NID_secp384r1)) &&
                                   (1 == EVP_PKEY_keygen(local_ec_keygen.get(), &generated_local_ec_key));
     local_ec_pkey.reset(generated_local_ec_key);
-    _test_case.assert(local_ec_key_generated, __FUNCTION__, "generate a distinct session-local P-256 ECDSA signing key");
+    _test_case.assert(local_ec_key_generated, __FUNCTION__, "generate a session-local P-384 ECDSA signing key");
     if (local_ec_key_generated) {
         tls_session local_preferred_session;
         local_preferred_session.set_type(session_type_t::tls);
@@ -888,13 +885,13 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
         local_preferred_context.add_cipher_suite(0xc02b).add_supported_version(tls1_2).add_signature_algorithm(tls_sigscheme_t::ecdsa_secp256r1_sha256);
         local_preferred_protection.set_cipher_suite(0xc02b);
         return_t local_preferred_add = local_preferred_protection.get_key().add(local_ec_pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
-        _test_case.test(local_preferred_add, __FUNCTION__, "register the compatible P-256 key in the session-local identity store");
+        _test_case.test(local_preferred_add, __FUNCTION__, "register the compatible P-384 key in the session-local identity store");
         if (errorcode_t::success == local_preferred_add) {
             tls_signature_identity_t local_preferred_identity;
             return_t local_preferred_ret = tlsadvisor->select_tls12_server_signature_identity(&local_preferred_session, local_preferred_identity);
             _test_case.assert(errorcode_t::success == local_preferred_ret, __FUNCTION__, "select a compatible session-local identity");
             _test_case.assert((errorcode_t::success != local_preferred_ret) || (local_ec_pkey.get() == local_preferred_identity.private_key), __FUNCTION__,
-                              "prefer the compatible session-local key over the compatible global key");
+                              "prefer the compatible P-384 session-local key over the global P-256 key");
         }
     }
 
@@ -942,6 +939,43 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
 void testcase_gpt_negotiation_groups();
 void testcase_gpt_negotiation_extensions();
 
+static void test_psk_hash_does_not_override_cipher_suite_preference() {
+    // Scenario under test: TLS 1.3 PSK hash mismatch does not override cipher-suite preference.
+    // Action: negotiate with a verified SHA-256 PSK and SHA-384-first client preference.
+    // Expected: preserve the client's first offered TLS 1.3 cipher suite even when its hash differs from the PSK.
+    _test_case.begin("TLS 1.3 PSK hash mismatch does not override cipher-suite preference");
+
+    auto run_case = [](bool psk_selected, uint16& selected_suite) -> return_t {
+        tls_session session;
+        auto& protection = session.get_tls_protection();
+        auto& context = protection.get_protection_context();
+
+        // The server follows the client's cipher-suite order. A PSK with a
+        // different hash is declined later when composing ServerHello.
+        context.add_cipher_suite(0x1302).add_cipher_suite(0x1301).add_supported_version(tls1_3);
+
+        const tls_cipher_suite_t* sha256_suite = tls_advisor::get_instance()->hintof_cipher_suite(0x1301);
+        if (nullptr == sha256_suite) {
+            return errorcode_t::not_found;
+        }
+        session.get_keyvalue().set(session_server_psk_selected_identity, psk_selected ? 0 : 0xffff);
+        session.get_keyvalue().set(session_client_psk_hash, static_cast<uint16>(sha256_suite->mac));
+
+        tls_version_t selected_version = tls_version_t{};
+        return protection.negotiate(&session, tls1_3, tls1_3, selected_suite, selected_version);
+    };
+
+    uint16 selected_suite = 0;
+    return_t ret = run_case(true, selected_suite);
+    _test_case.test(ret, __FUNCTION__, "negotiate with a verified SHA-256 PSK and SHA-384-first client preference");
+    _test_case.assert(0x1302 == selected_suite, __FUNCTION__, "preserve the client's first offered TLS 1.3 cipher suite even when its hash differs from the PSK");
+
+    selected_suite = 0;
+    ret = run_case(false, selected_suite);
+    _test_case.test(ret, __FUNCTION__, "negotiate without a selected PSK");
+    _test_case.assert(0x1302 == selected_suite, __FUNCTION__, "preserve ordinary client cipher-suite preference when no PSK was selected");
+}
+
 void testcase_gpt_negotiation_selection() {
     // Validate extension-offer invariants before TLS 1.2 selection policy.
     testcase_gpt_negotiation_extensions();
@@ -951,6 +985,8 @@ void testcase_gpt_negotiation_selection() {
     test_tls12_serverhello_cipher_suite_selection();
     test_tls_serverhello_scsv_only_offer_cannot_select_suite();
     test_tls12_cipher_suite_selection_checks_signature_algorithms();
+    // TLS 1.3 suite order remains independent from the hash attached to a selected PSK.
+    test_psk_hash_does_not_override_cipher_suite_preference();
 
     // Finish with TLS 1.2/1.3 supported-group eligibility and PQC negotiation.
     testcase_gpt_negotiation_groups();

@@ -88,12 +88,12 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
 
     /**
      * @brief load from buffer
-     * @param crypto_key* cryptokey [in]
-     * @param keyflag_t mode [in] see keyflag_t
-     * @param const char* buffer [in]
-     * @param size_t size [in]
-     * @param keydesc&& desc [inopt]
-     * @param int flag [inopt]
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] mode - (keyflag_t) see keyflag_t
+     * @param[in] buffer - (const char*)
+     * @param[in] size - (size_t)
+     * @param[in] desc - (keydesc&& optional)
+     * @param[in] flag - (int optional)
      * @return error code (see error.hpp)
      */
     virtual return_t load(crypto_key* cryptokey, keyflag_t mode, const char* buffer, size_t size, keydesc&& desc = keydesc(), int flag = 0);
@@ -103,10 +103,10 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
     return_t load_der(crypto_key* cryptokey, const byte_t* buffer, size_t size, keydesc&& desc = keydesc(), int flag = 0);
     /**
      * @brief write into buffer
-     * @param crypto_key* cryptokey [in]
-     * @param keyflag_t mode [in] see keyflag_t
-     * @param stream_t* stream [in]
-     * @param int flag [in] public_key | private_key
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] mode - (keyflag_t) see keyflag_t
+     * @param[in] stream - (stream_t*)
+     * @param[in] flag - (int) public_key | private_key
      * @return error code (see error.hpp)
      */
     virtual return_t write(const crypto_key* cryptokey, keyflag_t mode, stream_t* stream, int flag = 0);
@@ -118,39 +118,39 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
     return_t write_der(const X509* x509, binary_t& bin);
     /**
      * @brief load from file
-     * @param crypto_key * crypto_key [in]
-     * @param keyflag_t mode [in] see keyflag_t
-     * @param const char* file [in]
-     * @param keydesc&& desc [in]
-     * @param int flag [in] reserved
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] mode - (keyflag_t) see keyflag_t
+     * @param[in] file - (const char*)
+     * @param[in] desc - (keydesc&&)
+     * @param[in] flag - (int) reserved
      * @return error code (see error.hpp)
      */
     virtual return_t load_file(crypto_key* cryptokey, keyflag_t mode, const char* file, keydesc&& desc = keydesc(), int flag = 0);
     /**
      * @brief write to file
-     * @param crypto_key * cryptokey [in]
-     * @param keyflag_t mode [in] see keyflag_t
-     * @param const char* file [in]
-     * @param int flag [in] reserved
+     * @param[in] cryptokey - (crypto_key *)
+     * @param[in] mode - (keyflag_t) see keyflag_t
+     * @param[in] file - (const char*)
+     * @param[in] flag - (int) reserved
      * @return error code (see error.hpp)
      */
     virtual return_t write_file(const crypto_key* cryptokey, keyflag_t mode, const char* file, int flag = 0);
 
     /**
      * @brief keygen
-     * @param OSSL_LIB_CTX* libctx [inopt]
-     * @param EVP_PKEY** pkey [out]
-     * @param const char* name [in]
+     * @param[in] libctx - (OSSL_LIB_CTX* optional)
+     * @param[out] pkey - (EVP_PKEY**)
+     * @param[in] name - (const char*)
      * @return error code (see error.hpp)
      *         errorcode_t::not_supported - openssl 3.5 required
      */
     return_t pkey_keygen_byname(OSSL_LIB_CTX* libctx, EVP_PKEY** pkey, const char* name);
     /**
      * @brief encode
-     * @param OSSL_LIB_CTX* libctx [inopt]
-     * @param const EVP_PKEY* pkey [in]
-     * @param binary_t& keydata [out]
-     * @param key_encoding_t encoding [in]
+     * @param[in] libctx - (OSSL_LIB_CTX* optional)
+     * @param[in] pkey - (const EVP_PKEY*)
+     * @param[out] keydata - (binary_t&)
+     * @param[in] encoding - (key_encoding_t)
      *      pkey_encode_format
      *          key_encoding_priv_pem
      *          key_encoding_encrypted_priv_pem
@@ -161,7 +161,7 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
      *      pkey_encode_raw
      *          key_encoding_priv_raw
      *          key_encoding_pub_raw
-     * @param const char* passphrase [inopt]
+     * @param[in] passphrase - (const char* optional)
      * @return error code (see error.hpp)
      *         errorcode_t::not_supported - openssl 3.5 required
      */
@@ -170,10 +170,10 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
     return_t pkey_encode_raw(OSSL_LIB_CTX* libctx, const EVP_PKEY* pkey, binary_t& keydata, key_encoding_t encoding);
     /**
      * @brief encode
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param EVP_PKEY** pkey [out]
-     * @param const binary_t& keydata [in]
-     * @param key_encoding_t encoding [in]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[out] pkey - (EVP_PKEY**)
+     * @param[in] keydata - (const binary_t&)
+     * @param[in] encoding - (key_encoding_t)
      *      pkey_decode_format
      *          key_encoding_priv_pem
      *          key_encoding_encrypted_priv_pem
@@ -181,7 +181,7 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
      *          key_encoding_priv_der
      *          key_encoding_encrypted_priv_der
      *          key_encoding_pub_der
-     * @param const char* passphrase [inopt]
+     * @param[in] passphrase - (const char* optional)
      * @return error code (see error.hpp)
      *         errorcode_t::not_supported - openssl 3.5 required
      */
@@ -191,7 +191,7 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
     return_t pkey_decode_format(OSSL_LIB_CTX* libctx, EVP_PKEY** pkey, const byte_t* keystream, size_t keysize, key_encoding_t encoding,
                                 const char* passphrase = nullptr);
     /**
-     * @param key_encoding_t encoding [in]
+     * @param[in] encoding - (key_encoding_t)
      *      pkey_decode_raw
      *          key_encoding_priv_raw
      *          key_encoding_pub_raw
@@ -211,8 +211,8 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
 
     /**
      * @brief encode
-     * @param OSSL_LIB_CTX* libctx [in]
-     * @param EVP_PKEY* pkey [in]
+     * @param[in] libctx - (OSSL_LIB_CTX*)
+     * @param[in] pkey - (EVP_PKEY*)
      * @return error code (see error.hpp)
      *         errorcode_t::not_supported - openssl 3.5 required
      */
@@ -225,7 +225,7 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
 
     /**
      * @brief   "RSA"
-     * @param   uint32 nid [in] EVP_PKEY_RSA (NID_rsaEncryption), EVP_PKEY_RSA2 (NID_rsa)
+     * @param[in] nid - (uint32) EVP_PKEY_RSA (NID_rsaEncryption), EVP_PKEY_RSA2 (NID_rsa)
      */
     return_t add_rsa(crypto_key* cryptokey, uint32 nid, size_t bits, keydesc&& desc);
     return_t add_rsa(crypto_key* cryptokey, jwa_t alg, size_t bits, keydesc&& desc);
@@ -311,20 +311,20 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
 
     /**
      * @brief   generate EC/OKP
-     * @param   crypto_key* cryptokey [in]
-     * @param   uint32 nid [in]
-     * @param   keydesc&& desc [in]
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] nid - (uint32)
+     * @param[in] desc - (keydesc&&)
      */
     return_t add_ec2(crypto_key* cryptokey, uint32 nid, keydesc&& desc);
     return_t add_ec2(crypto_key* cryptokey, const char* curve, keydesc&& desc);
     /**
      * @brief   ECC/OKP
-     * @param   crypto_key* cryptokey [in]
-     * @param   uint32 nid [in]
-     * @param   const binary_t& x [in]
-     * @param   const binary_t& y [in]
-     * @param   const binary_t& d [in]
-     * @param   keydesc&& desc [in]
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] nid - (uint32)
+     * @param[in] x - (const binary_t&)
+     * @param[in] y - (const binary_t&)
+     * @param[in] d - (const binary_t&)
+     * @param[in] desc - (keydesc&&)
      */
     return_t add_ec2(crypto_key* cryptokey, uint32 nid, const binary_t& x, const binary_t& y, const binary_t& d, keydesc&& desc);
     return_t add_ec2(crypto_key* cryptokey, uint32 nid, encoding_t encoding, const char* x, const char* y, const char* d, keydesc&& desc);
@@ -341,28 +341,39 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
 
     /**
      * @brief   load ECC
-     * @param   crypto_key* cryptokey [in]
-     * @param   uint32 nid [in]
-     * @param   const binary_t& x [in]
-     * @param   const binary_t& y [in]
-     * @param   const binary_t& d [in]
-     * @param   keydesc&& desc [in]
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] nid - (uint32)
+     * @param[in] desc - (keydesc&&)
      */
     return_t add_ec(crypto_key* cryptokey, uint32 nid, keydesc&& desc);
-
+    /**
+     * @brief Add an EC key from its public and optional private coordinates.
+     * @param[in] cryptokey - (crypto_key*) Destination key object.
+     * @param[in] nid - (uint32) OpenSSL curve identifier.
+     * @param[in] x - (const binary_t&) Public X coordinate.
+     * @param[in] y - (const binary_t&) Public Y coordinate.
+     * @param[in] d - (const binary_t&) Optional private scalar.
+     * @param[in] desc - (keydesc&&) Key metadata.
+     * @return error code (see error.hpp).
+     */
     return_t add_ec(crypto_key* cryptokey, uint32 nid, const binary_t& x, const binary_t& y, const binary_t& d, keydesc&& desc);
     /**
      * @brief   load OKP
-     * @param   crypto_key* cryptokey [in]
-     * @param   uint32 nid [in]
-     * @param   const binary_t& x [in]
-     * @param   const binary_t& y [in]
-     * @param   const binary_t& d [in]
-     * @param   keydesc&& desc [in]
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] nid - (uint32)
+     * @param[in] desc - (keydesc&&)
      */
     return_t add_okp(crypto_key* cryptokey, uint32 nid, keydesc&& desc);
     return_t add_okp(crypto_key* cryptokey, const char* curve, keydesc&& desc);
-
+    /**
+     * @brief Add an OKP key from its public and private key material.
+     * @param[in] cryptokey - (crypto_key*) Destination key object.
+     * @param[in] nid - (uint32) OpenSSL curve identifier.
+     * @param[in] x - (const binary_t&) Public key bytes.
+     * @param[in] d - (const binary_t&) Private key bytes.
+     * @param[in] desc - (keydesc&&) Key metadata.
+     * @return error code (see error.hpp).
+     */
     return_t add_okp(crypto_key* cryptokey, uint32 nid, const binary_t& x, const binary_t& d, keydesc&& desc);
     return_t add_okp(crypto_key* cryptokey, const char* curve, const binary_t& x, const binary_t& d, keydesc&& desc);
     return_t add_okp(crypto_key* cryptokey, uint32 nid, const byte_t* x, size_t xsize, const byte_t* d, size_t dsize, keydesc&& desc);
@@ -453,11 +464,11 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
 
     /**
      * @brief   OKP
-     * @param   crypto_key* cryptokey [in]
-     * @param   uint32 nid            [in] NID_X25519, NID_X448, NID_ED25519, NID_ED448
-     * @param   const char* x         [in] "X25519", "X448", "Ed25519", "Ed448"
-     * @param   const char* d         [in]
-     * @param   keydesc&& desc   [in]
+     * @param[in] cryptokey - (crypto_key*)
+     * @param[in] nid - (uint32) NID_X25519, NID_X448, NID_ED25519, NID_ED448
+     * @param[in] x - (const char*) "X25519", "X448", "Ed25519", "Ed448"
+     * @param[in] d - (const char*)
+     * @param[in] desc - (keydesc&&)
      */
     return_t add_okp(crypto_key* cryptokey, uint32 nid, encoding_t encoding, const char* x, const char* d, keydesc&& desc);
     return_t add_okp_b64(crypto_key* cryptokey, uint32 nid, const char* x, const char* d, keydesc&& desc);
@@ -559,12 +570,12 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
 
     /*
      * @brief   ML-KEM, ML-DSA, SLH-DSA
-     * @param   uint32 nid [in]
+     * @param[in] nid - (uint32)
      *              NID_ML_KEM_512, NID_ML_KEM_768, NID_ML_KEM_1024
      *              NID_ML_DSA_44, NID_ML_DSA_65, NID_ML_DSA_87
      *              NID_SLH_DSA_SHA2_128s, NID_SLH_DSA_SHA2_128f, NID_SLH_DSA_SHA2_192s, NID_SLH_DSA_SHA2_192f, NID_SLH_DSA_SHA2_256s, NID_SLH_DSA_SHA2_256f
      *              NID_SLH_DSA_SHAKE_128s, NID_SLH_DSA_SHAKE_128f, NID_SLH_DSA_SHAKE_192s, NID_SLH_DSA_SHAKE_192f, NID_SLH_DSA_SHAKE_256s, NID_SLH_DSA_SHAKE_256f
-     * @param   const char* name [in]
+     * @param[in] name - (const char*)
      *              ML-KEM-512, ML-KEM-768, ML-KEM-1024
      *              ML-DSA-44, ML-DSA-65, ML-DSA-87
      *              SLH-DSA-SHA2-128s, SLH-DSA-SHA2-128f, SLH-DSA-SHA2-192s, SLH-DSA-SHA2-192f, SLH-DSA-SHA2-256s, SLH-DSA-SHA2-256f
@@ -574,7 +585,7 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
      *              encoding_base64url
      *              encoding_base16
      *              encoding_base16rfc
-     * @param   key_encoding_t encoding [in]
+     * @param[in] encoding - (key_encoding_t)
      *              key_encoding_priv_pem
      *              key_encoding_encrypted_priv_pem
      *              key_encoding_pub_pem
@@ -583,7 +594,7 @@ class HOTPLACE_CRYPTO_API crypto_keychain {
      *              key_encoding_pub_der
      *              key_encoding_priv_raw
      *              key_encoding_pub_raw
-     * @param   const binary_t& key [in] ML-KEM, ML-DSA, SLH-DSA public key or private key
+     * @param[in] key - (const binary_t&) ML-KEM, ML-DSA, SLH-DSA public key or private key
      * @remarks openssl-3.5 required
      *          ML-KEM, ML-DSA, SLH-DSA share same function body (except only kty)
      */

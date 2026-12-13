@@ -62,9 +62,9 @@ class HOTPLACE_CRYPTO_API crypto_keygen {
    public:
     /**
      * @brief   key generator
-     * @param   crypto_key* key [in]
-     * @param   const std::string& kty [in] rsaEncryption, RSASSA-PSS, X25519, Ed25519, P-256, P-384, P-521, DSA, ffdhe2048, ...
-     * @param   encoding_t encoding [inopt] default encoding_base16
+     * @param[in] key - (crypto_key*)
+     * @param[in] kty - (const std::string&) rsaEncryption, RSASSA-PSS, X25519, Ed25519, P-256, P-384, P-521, DSA, ffdhe2048, ...
+     * @param[in] encoding - (encoding_t optional) default encoding_base16
      */
     crypto_keygen(crypto_key* key, const std::string& kty, encoding_t encoding = {});
 
@@ -104,7 +104,7 @@ class HOTPLACE_CRYPTO_API crypto_keygen {
     static return_t add_oct(crypto_key* cryptokey, size_t size, keydesc&& desc);
     static return_t add_oct(crypto_key* cryptokey, const byte_t* k, size_t size, keydesc&& desc);
     /**
-     * @param   uint32 nid [in] "rsaEncryption" EVP_PKEY_RSA (NID_rsaEncryption)
+     * @param[in] nid - (uint32) "rsaEncryption" EVP_PKEY_RSA (NID_rsaEncryption)
      * @remarks
      *          RSA2 not supported
      *              "RSA" EVP_PKEY_RSA2 (NID_rsa)
@@ -114,7 +114,7 @@ class HOTPLACE_CRYPTO_API crypto_keygen {
     static return_t add_rsa(crypto_key* cryptokey, uint32 nid, const binary_t& n, const binary_t& e, const binary_t& d, const binary_t& p, const binary_t& q,
                             const binary_t& dp, const binary_t& dq, const binary_t& qi, keydesc&& desc);
     /**
-     * @param   uint32 nid [in] "RSASSA-PSS"    EVP_PKEY_RSA_PSS (NID_rsassaPss)
+     * @param[in] nid - (uint32) "RSASSA-PSS"    EVP_PKEY_RSA_PSS (NID_rsassaPss)
      */
     static return_t add_rsapss(crypto_key* cryptokey, uint32 nid, const binary_t& n, const binary_t& e, const binary_t& d, keydesc&& desc);
     /**

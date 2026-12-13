@@ -62,10 +62,10 @@ class HOTPLACE_BASE_API signalwait_threads {
 
     /**
      * @brief call before create method.
-     * @param   size_t                      max_concurrent  [IN] limit
-     * @param   signalwait_thread_routine   thread_routine  [IN] thread.handler
-     * @param   signalwait_thread_routine   signal_callback [IN] stop thread
-     * @param   void*                       thread_param    [IN] parameter
+     * @param[in] max_concurrent - (size_t) limit
+     * @param[in] thread_routine - (signalwait_thread_routine) thread.handler
+     * @param[in] signal_callback - (signalwait_thread_routine) stop thread
+     * @param[in] thread_param - (void*) parameter
      * @return error code (see error.hpp)
      * @remarks if a threads running, it fails.
      */
@@ -83,7 +83,7 @@ class HOTPLACE_BASE_API signalwait_threads {
     void join();
     /**
      * @brief stop all
-     * @param   int     reserved    [INOPT] 0
+     * @param[in] reserved - (int optional) 0
      */
     void signal_and_wait_all(int reserved = 0);
     /**
@@ -128,7 +128,7 @@ class HOTPLACE_BASE_API signalwait_threads {
     return_t thread_routine_implementation(void* param);
     /**
      * @brief join
-     * @param threadid_t tid
+     * @param[out] tid - (threadid_t) Receives the created worker thread identifier.
      * @return error code (see error.hpp)
      */
     return_t ready_to_join(threadid_t tid);

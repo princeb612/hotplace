@@ -381,8 +381,163 @@ static void test_tls13_new_session_ticket_finished_order() {
     }
 }
 
+static void test_tls_lightweight_session_secret_allowlist() {
+    // Scenario under test: lightweight sessions retain only post-handshake state required by their protocol.
+    // Action: complete both Finished statuses for TLS, TLS 1.2, DTLS 1.3, and QUIC sessions.
+    // Expected: remove transient secrets while preserving active record/packet protection, ticket, exporter, and transport state.
+    _test_case.begin("Lightweight TLS session secret allowlist");
+
+    {
+        tls_session full_session;
+        full_session.set_type(session_type_t::tls);
+        auto& secrets = full_session.get_tls_protection().get_secrets();
+        secrets.assign(tls_secret_t::early_secret, binary_t(32, 0x11));
+        full_session.get_tls_protection().set_tls_version(tls1_3);
+        full_session.update_session_statuses(session_status_server_finished | session_status_client_finished);
+        _test_case.assert(32 == secrets.get(tls_secret_t::early_secret).size(), __FUNCTION__, "keep all calculation history when lightweight mode is disabled");
+    }
+
+    {
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_3);
+        protection.set_cipher_suite(0x1301);
+        session.get_keyvalue().set(session_conf_lightweight_session, 1);
+        auto& secrets = protection.get_secrets();
+        secrets.assign(tls_secret_t::c_ap_traffic, binary_t(32, 0x21));
+        secrets.assign(tls_secret_t::s_ap_traffic, binary_t(32, 0x22));
+        secrets.assign(tls_secret_t::application_client_key, binary_t(16, 0x23));
+        secrets.assign(tls_secret_t::application_client_iv, binary_t(12, 0x24));
+        secrets.assign(tls_secret_t::application_server_key, binary_t(16, 0x25));
+        secrets.assign(tls_secret_t::application_server_iv, binary_t(12, 0x26));
+        secrets.assign(tls_secret_t::exp_master, binary_t(32, 0x27));
+        secrets.assign(tls_secret_t::res_master, binary_t(32, 0x28));
+        secrets.assign(tls_secret_t::alpn, binary_t{0x68, 0x32});
+        secrets.assign(tls_secret_t::new_session_ticket, binary_t{0x01, 0x02});
+        secrets.assign(tls_secret_t::early_secret, binary_t(32, 0x29));
+        secrets.assign(tls_secret_t::handshake, binary_t(32, 0x2a));
+        secrets.assign(tls_secret_t::shared_secret, binary_t(32, 0x2b));
+        secrets.assign(tls_secret_t::server_finished, binary_t(32, 0x2c));
+        secrets.assign(static_cast<tls_secret_t>(0xeffe), binary_t(16, 0x2d));
+
+        return_t ret = session.update_session_status(session_status_server_finished);
+        _test_case.test(ret, __FUNCTION__, "record Server Finished before compaction");
+        _test_case.assert(32 == secrets.get(tls_secret_t::early_secret).size(), __FUNCTION__, "do not compact before Client Finished");
+        ret = session.update_session_status(session_status_client_finished);
+        _test_case.test(ret, __FUNCTION__, "compact after Client Finished completes the handshake");
+        protection.compact_secrets();  // Exercise the post-handshake allowlist pass directly.
+        _test_case.assert(32 == secrets.get(tls_secret_t::c_ap_traffic).size(), __FUNCTION__, "retain client application traffic secret for KeyUpdate");
+        _test_case.assert(32 == secrets.get(tls_secret_t::s_ap_traffic).size(), __FUNCTION__, "retain server application traffic secret for KeyUpdate");
+        _test_case.assert(16 == secrets.get(tls_secret_t::application_client_key).size(), __FUNCTION__, "retain client record key");
+        _test_case.assert(12 == secrets.get(tls_secret_t::application_server_iv).size(), __FUNCTION__, "retain server record IV");
+        _test_case.assert(32 == secrets.get(tls_secret_t::exp_master).size(), __FUNCTION__, "retain exporter master secret");
+        _test_case.assert(32 == secrets.get(tls_secret_t::res_master).size(), __FUNCTION__, "retain resumption master secret");
+        _test_case.assert(2 == secrets.get(tls_secret_t::alpn).size(), __FUNCTION__, "retain negotiated ALPN for later ticket binding");
+        _test_case.assert(2 == secrets.get(tls_secret_t::new_session_ticket).size(), __FUNCTION__, "retain the current ticket identity");
+        _test_case.assert(secrets.get(tls_secret_t::early_secret).empty(), __FUNCTION__, "erase the early secret");
+        _test_case.assert(secrets.get(tls_secret_t::handshake).empty(), __FUNCTION__, "erase the handshake secret");
+        _test_case.assert(secrets.get(tls_secret_t::shared_secret).empty(), __FUNCTION__, "erase the key-exchange shared secret");
+        _test_case.assert(secrets.get(tls_secret_t::server_finished).empty(), __FUNCTION__, "erase the Finished transcript snapshot");
+        _test_case.assert(secrets.get(static_cast<tls_secret_t>(0xeffe)).empty(), __FUNCTION__, "erase an unrecognized future secret identifier by default");
+    }
+
+    {
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_2);
+        protection.set_cipher_suite(0xc02f);
+        session.get_keyvalue().set(session_conf_lightweight_session, 1);
+        auto& secrets = protection.get_secrets();
+        secrets.assign(tls_secret_t::master, binary_t(48, 0x31));
+        secrets.assign(tls_secret_t::client_key, binary_t(16, 0x32));
+        secrets.assign(tls_secret_t::server_key, binary_t(16, 0x33));
+        secrets.assign(tls_secret_t::client_mac_key, binary_t(32, 0x34));
+        secrets.assign(tls_secret_t::server_mac_key, binary_t(32, 0x35));
+        secrets.assign(tls_secret_t::client_verifydata, binary_t(12, 0x36));
+        secrets.assign(tls_secret_t::server_verifydata, binary_t(12, 0x37));
+        secrets.assign(tls_secret_t::client_hello_random, binary_t(32, 0x38));
+        secrets.assign(tls_secret_t::server_hello_random, binary_t(32, 0x39));
+        secrets.assign(tls_secret_t::shared_secret, binary_t(32, 0x3a));
+        secrets.assign(tls_secret_t::client_key_exchange, binary_t(32, 0x3b));
+
+        return_t ret = session.update_session_statuses(session_status_server_finished | session_status_client_finished);
+        _test_case.test(ret, __FUNCTION__, "complete both Finished status transitions for TLS 1.2");
+        protection.compact_secrets();
+        _test_case.assert(48 == secrets.get(tls_secret_t::master).size(), __FUNCTION__, "retain the TLS 1.2 master secret");
+        _test_case.assert(16 == secrets.get(tls_secret_t::client_key).size(), __FUNCTION__, "retain active client record key");
+        _test_case.assert(32 == secrets.get(tls_secret_t::server_mac_key).size(), __FUNCTION__, "retain active server MAC key");
+        _test_case.assert(12 == secrets.get(tls_secret_t::client_verifydata).size(), __FUNCTION__, "retain client verify_data for Secure Renegotiation");
+        _test_case.assert(32 == secrets.get(tls_secret_t::client_hello_random).size(), __FUNCTION__, "retain ClientHello random for renegotiation");
+        _test_case.assert(secrets.get(tls_secret_t::shared_secret).empty(), __FUNCTION__, "erase the TLS 1.2 key-exchange shared secret");
+        _test_case.assert(secrets.get(tls_secret_t::client_key_exchange).empty(), __FUNCTION__, "erase the ClientKeyExchange intermediate");
+    }
+
+    {
+        tls_session session(session_type_t::dtls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls_version_t::dtls1_3);
+        protection.set_cipher_suite(0x1301);
+        session.get_keyvalue().set(session_conf_lightweight_session, 1);
+        auto& secrets = protection.get_secrets();
+        secrets.assign(tls_secret_t::handshake_client_key, binary_t(16, 0x41));
+        secrets.assign(tls_secret_t::handshake_client_iv, binary_t(12, 0x42));
+        secrets.assign(tls_secret_t::handshake_client_sn_key, binary_t(16, 0x43));
+        secrets.assign(tls_secret_t::application_client_sn_key, binary_t(16, 0x44));
+        secrets.assign(tls_secret_t::application_client_key, binary_t(16, 0x45));
+        secrets.assign(tls_secret_t::fragment, binary_t(32, 0x46));
+        secrets.assign(tls_secret_t::early_secret, binary_t(32, 0x47));
+
+        return_t ret = session.update_session_statuses(session_status_server_finished | session_status_client_finished);
+        _test_case.test(ret, __FUNCTION__, "complete both Finished status transitions for DTLS 1.3");
+        protection.compact_secrets();
+        _test_case.assert(16 == secrets.get(tls_secret_t::handshake_client_key).size(), __FUNCTION__,
+                          "retain Handshake flight protection until DTLS ACK retirement exists");
+        _test_case.assert(16 == secrets.get(tls_secret_t::handshake_client_sn_key).size(), __FUNCTION__, "retain Handshake record-number protection");
+        _test_case.assert(16 == secrets.get(tls_secret_t::application_client_sn_key).size(), __FUNCTION__, "retain application record-number protection");
+        _test_case.assert(16 == secrets.get(tls_secret_t::application_client_key).size(), __FUNCTION__, "retain active DTLS application record key");
+        _test_case.assert(32 == secrets.get(tls_secret_t::fragment).size(), __FUNCTION__, "retain DTLS reassembly state");
+        _test_case.assert(secrets.get(tls_secret_t::early_secret).empty(), __FUNCTION__, "erase DTLS key-schedule intermediates");
+    }
+
+    {
+        tls_session session(session_type_t::quic);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_3);
+        protection.set_cipher_suite(0x1301);
+        session.get_keyvalue().set(session_conf_lightweight_session, 1);
+        auto& secrets = protection.get_secrets();
+        secrets.assign(tls_secret_t::initial_quic, binary_t(32, 0x51));
+        secrets.assign(tls_secret_t::initial_quic_client_key, binary_t(16, 0x52));
+        secrets.assign(tls_secret_t::handshake_quic_client_key, binary_t(16, 0x53));
+        secrets.assign(tls_secret_t::application_quic_client_key, binary_t(16, 0x54));
+        secrets.assign(tls_secret_t::c_e_traffic_key, binary_t(16, 0x55));
+        secrets.assign(tls_secret_t::quic_dcid, binary_t{0x01, 0x02});
+        secrets.assign(tls_secret_t::client_cid, binary_t{0x03, 0x04});
+        secrets.assign(tls_secret_t::stateless_reset_token, binary_t(16, 0x56));
+        secrets.assign(tls_secret_t::application_client_key, binary_t(16, 0x57));
+        secrets.assign(tls_secret_t::shared_secret, binary_t(32, 0x58));
+
+        return_t ret = session.update_session_statuses(session_status_server_finished | session_status_client_finished);
+        _test_case.test(ret, __FUNCTION__, "complete both Finished status transitions for QUIC TLS");
+        protection.compact_secrets();
+        _test_case.assert(32 == secrets.get(tls_secret_t::initial_quic).size(), __FUNCTION__, "retain Initial secret until Initial packet-space retirement");
+        _test_case.assert(16 == secrets.get(tls_secret_t::initial_quic_client_key).size(), __FUNCTION__, "retain Initial packet key");
+        _test_case.assert(16 == secrets.get(tls_secret_t::handshake_quic_client_key).size(), __FUNCTION__, "retain Handshake packet key until confirmation");
+        _test_case.assert(16 == secrets.get(tls_secret_t::application_quic_client_key).size(), __FUNCTION__, "retain application packet key");
+        _test_case.assert(16 == secrets.get(tls_secret_t::c_e_traffic_key).size(), __FUNCTION__, "retain 0-RTT packet key until confirmation");
+        _test_case.assert(2 == secrets.get(tls_secret_t::quic_dcid).size(), __FUNCTION__, "retain QUIC destination connection ID");
+        _test_case.assert(2 == secrets.get(tls_secret_t::client_cid).size(), __FUNCTION__, "retain QUIC client connection ID");
+        _test_case.assert(16 == secrets.get(tls_secret_t::stateless_reset_token).size(), __FUNCTION__, "retain stateless reset token");
+        _test_case.assert(secrets.get(tls_secret_t::application_client_key).empty(), __FUNCTION__, "erase unused TLS record key material in QUIC");
+        _test_case.assert(secrets.get(tls_secret_t::shared_secret).empty(), __FUNCTION__, "erase TLS key-exchange shared secret");
+    }
+}
+
 void testcase_gpt_session_ticket_tls13_lifecycle() {
     // Check Finished prerequisites and transport completion before deriving ticket secrets.
+    test_tls_lightweight_session_secret_allowlist();
     test_tls13_new_session_ticket_rejects_before_server_finished();
     test_tls13_new_session_ticket_stages_before_client_finished();
     test_tls13_new_session_ticket_other_transport_waits_for_handshake_completion();

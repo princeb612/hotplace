@@ -2,7 +2,8 @@
 /**
  * @file   types.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Shared socket flags, transport/backend scheme values, and network-session
+ *         structures used by the basic socket and server layers.
  *
  * Revision History
  * Date         Name                Description
@@ -16,6 +17,7 @@
 namespace hotplace {
 namespace net {
 
+/** Flags describing ownership and I/O mode for a socket_context_t. */
 enum socket_context_flag_t {
     closesocket_ondestroy = (1 << 0),
     tls_nbio = (1 << 1),
@@ -23,6 +25,7 @@ enum socket_context_flag_t {
     tls_using_openssl = (1 << 3),
 };
 
+/** Select stages and modes in the TLS socket I/O pipeline. */
 enum tls_io_flag_t {
     read_ssl_read = (1 << 0),                                        // 0000 0001
     read_bio_write = (1 << 1),                                       // 0000 0010
@@ -37,6 +40,14 @@ enum tls_io_flag_t {
 };
 
 /**
+ * @brief Bit flags identifying a socket's transport, backend, role, and protocol version.
+ * @details Combine one transport flag with an optional backend, role, and version flag.
+ *          The mask constants extract each field; socket_scheme_openssl is zero because
+ *          OpenSSL is the default backend value.
+ * @example
+ *          uint32 scheme = socket_scheme_tls | socket_scheme_trial | socket_scheme_server;
+ *          uint32 transport = scheme & socket_scheme_mask;
+ *          uint32 backend = scheme & socket_scheme_mask_powered_by;
  * @sa  server_socket_builder, server_socket_adapter
  */
 enum socket_scheme_t : uint32 {

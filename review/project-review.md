@@ -236,3 +236,57 @@ not proof that no local or experimental work exists.
 The next step is therefore not to "add testing" in general, but to make
 existing verification evidence more explicit and selectively add
 independent robustness evidence.
+
+
+## 12. Revision 1149 Update
+
+This addendum records changes observed in the current source after
+the original Revision 1132 review. The earlier project assessment remains
+the historical baseline; this update does not turn review proposals into
+project commitments.
+
+### Current implementation shape
+
+The TLS area has expanded beyond the earlier PSK/0-RTT work. The current
+source includes TLS 1.2 renegotiation handling, TLS 1.3 KeyUpdate and
+post-handshake authentication, PQC/hybrid key-share negotiation,
+RFC 9258 imported-PSK processing for TLS 1.3 and DTLS 1.3, version and
+handshake-order guards, DTLS record reordering, and more explicit
+credential/cache/temporary-secret lifecycle handling. These mechanisms
+belong to different protocol state transitions and should remain distinct
+in both implementation and documentation.
+
+The Net layer continues to use a shared socket/server abstraction with
+OpenSSL and Trial as selectable sibling adapters. The adapter choice is
+below the common server/session orchestration; Trial is not the whole Net
+implementation.
+
+The HTTP server reuses that common server/session path for HTTP/1.1 and
+HTTP/2. The builder can configure a QUIC listener and `h3` ALPN through
+the Trial adapter, but the HTTP server's request consumer does not yet
+dispatch HTTP/3 frames/QPACK into application requests. This is a useful
+example of why a configured endpoint, a protocol component, and an
+end-to-end application path are different architectural claims.
+
+### Current evidence and restraint
+
+The COSE security-object path also needs a focused source correction/review: the Partial IV encryption path currently uses OR instead of the RFC-described XOR, and the corresponding MAC combination block is commented out. The RFC 8152 C.4.2 vector exists, but its presence alone does not establish correct Partial IV nonce construction.
+
+
+The TLS testcase tree now has more focused organization around handshake,
+key schedule, negotiation, post-handshake, record, renegotiation, and
+transport concerns. The project still has distinct testcase, applet, and
+tool areas. These provide substantial implementation-oriented learning
+material, but the presence of test sources is not a blanket conformance
+claim or evidence that a particular build/test run occurred during this
+review.
+
+The current reviewed test/build structure does not expose a dedicated
+fuzz-target/corpus/workflow or a distinct benchmark/regression target.
+Interoperability evidence remains scenario-specific and should be described
+by its actual peer, adapter, protocol version, direction, and capture scope.
+
+The project's defining purpose remains implementation-oriented learning and
+cross-domain connection. The latest changes strengthen that identity; they
+do not imply that every protocol family has a complete production-grade
+integration or that every possible verification layer must be added.

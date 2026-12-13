@@ -2,7 +2,8 @@
 /**
  * @file   trial_quic_server_socket.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Trial QUIC server socket specialization that reuses the Trial datagram
+ *         server session scaffolding and advertises the QUIC server scheme.
  *
  * Revision History
  * Date         Name                Description
@@ -28,6 +29,7 @@ class HOTPLACE_NET_API trial_quic_server_socket : public trial_dtls_server_socke
     trial_quic_server_socket();
     virtual ~trial_quic_server_socket();
 
+    /** @brief Return the QUIC server scheme combined with the Trial backend flag. */
     virtual uint32 get_scheme() const;
 
    protected:

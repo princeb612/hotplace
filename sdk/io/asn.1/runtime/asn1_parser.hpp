@@ -37,37 +37,49 @@ class HOTPLACE_IO_API asn1_parser {
 
     /**
      * @brief   parse
-     * @param   const char* notation [in]
-     * @param   size_t size [in]
-     * @param   asn1_build_resultset& result [out]
+     * @param[in] notation - (const char*)
+     * @param[out] result - (asn1_build_resultset&)
      * @remarks
      *          sketch
      *          notation -> tokens -> parse tree -> result
      */
     return_t parse(const char* notation, asn1_build_resultset& result);
+    /**
+     * @brief Parse a bounded notation buffer into an ASN.1 build result.
+     * @param[in] notation - (const char*) Input notation buffer.
+     * @param[in] size - (size_t) Number of bytes available in the buffer.
+     * @param[out] result - (asn1_build_resultset&) Receives the parsed result.
+     * @return error code (see error.hpp).
+     */
     return_t parse(const char* notation, size_t size, asn1_build_resultset& result);
     /**
-     * @param   const char* notation [in]
-     * @param   size_t size [in]
-     * @param   parse_tree* pt [out]
+     * @param[in] notation - (const char*)
+     * @param[out] pt - (parse_tree*)
      */
     return_t parse(const char* notation, parse_tree* pt);
+    /**
+     * @brief Parse a bounded notation buffer into a parse tree.
+     * @param[in] notation - (const char*) Input notation buffer.
+     * @param[in] size - (size_t) Number of bytes available in the buffer.
+     * @param[out] pt - (parse_tree*) Receives the parsed tree.
+     * @return error code (see error.hpp).
+     */
     return_t parse(const char* notation, size_t size, parse_tree* pt);
 
     /**
-     * @param   const char* notation [in]
-     * @param   size_t size [in]
-     * @param   std::vector<parser_token>& tokens [out]
+     * @param[in] notation - (const char*)
+     * @param[in] size - (size_t)
+     * @param[out] tokens - (std::vector<parser_token>&)
      */
     return_t to_tokens(const char* notation, size_t size, std::vector<parser_token>& tokens);
     /**
-     * @param   const std::vector<parser_token>& tokens [in]
-     * @param   parse_tree* pt [out]
+     * @param[in] tokens - (const std::vector<parser_token>&)
+     * @param[out] pt - (parse_tree*)
      */
     return_t to_parsetree(const std::vector<parser_token>& tokens, parse_tree* pt);
     /**
-     * @param   parse_tree* pt [in]
-     * @param   asn1_build_resultset& result [out]
+     * @param[in] pt - (parse_tree*)
+     * @param[out] result - (asn1_build_resultset&)
      */
     return_t to_result(parse_tree* pt, asn1_build_resultset& result);
 

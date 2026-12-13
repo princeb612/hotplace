@@ -361,6 +361,15 @@ static void test_tls13_hrr_rejects_invalid_early_data_acceptance(const char* fun
         invalid_early_data_client.set_early_data_ticket(invalid_early_ticket);
         invalid_early_data_client.get_session_info(from_client).begin_protection();
 
+        // This parser-level case targets the selected_identity validation in
+        // EncryptedExtensions postprocessing. Recreate the required final
+        // ServerHello boundary so the message-order gate does not reject it
+        // before the early_data extension can be validated.
+        invalid_early_data_client.update_session_status(session_status_client_hello);
+        invalid_early_data_client.update_session_status(session_status_server_hello);
+        invalid_early_data_client.get_session_info(from_client).set_status(tls_handshake_type_t::server_hello);
+        invalid_early_data_client.get_session_info(from_server).set_status(tls_handshake_type_t::server_hello);
+
         tls_handshake_encrypted_extensions invalid_early_extensions(&invalid_early_data_client);
         const binary_t invalid_early_extensions_wire = {0x08, 0x00, 0x00, 0x06, 0x00, 0x04, 0x00, 0x2a, 0x00, 0x00};
         size_t invalid_early_extensions_pos = 0;

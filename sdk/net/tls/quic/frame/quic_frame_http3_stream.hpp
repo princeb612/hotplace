@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_http3_stream.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC STREAM frame specialization that carries a sequence of HTTP/3 frames
+ *         on an HTTP/3 request or control stream.
  *
  * Revision History
  * Date         Name                Description
@@ -18,13 +19,25 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief QUIC stream frame carrying HTTP/3 frame payloads.
+ * @details Extends the generic QUIC STREAM frame with an HTTP/3 frame collection. The
+ *          stream identifier and unidirectional stream type determine the HTTP/3 context;
+ *          the nested http3_frames collection parses or serializes the stream payload.
+ * @example
+ *          quic_frame_http3_stream stream(session, quic_frame_type_stream);
+ *          stream.set(stream_id, h3_control_stream);
+ *          stream.get_frames().add(h3_frame_t::settings, session);
+ */
 class HOTPLACE_NET_API quic_frame_http3_stream : public quic_frame_stream {
    public:
     quic_frame_http3_stream(tls_session* session, uint8 type);
     virtual ~quic_frame_http3_stream();
 
+    /** @brief Set the QUIC stream identifier and HTTP/3 unidirectional stream type. */
     void set(uint64 stream_id, uint8 unitype);
 
+    /** @brief Access the HTTP/3 frames carried in this QUIC stream payload. */
     http3_frames& get_frames();
 
    protected:

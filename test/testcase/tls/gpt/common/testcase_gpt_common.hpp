@@ -38,6 +38,10 @@ struct test_tls_client_hello_view {
 };
 
 bool test_parse_client_hello_view(const binary_t& message, test_tls_client_hello_view& view);
+// Replace a fixed-width byte range in an already serialized fixture via binary_stream.
+bool test_replace_wire_bytes(binary_t& wire, size_t offset, const binary_t& replacement);
+// Insert serialized fixture bytes at an offset by rebuilding the wire through binary_stream.
+bool test_insert_wire_bytes(binary_t& wire, size_t offset, const binary_t& insertion);
 bool test_find_client_hello_extension(const binary_t& message, uint16 extension_type, size_t& body_pos, size_t& body_size);
 
 struct test_tls_extension_view {
@@ -68,7 +72,25 @@ class test_tls_group_policy_guard {
 
    private:
     std::string _groups;
+    bool _unrestricted;
     bool _deny_all;
+};
+
+/**
+ * Temporarily isolates the process-wide TLS cipher-suite allow-list and restores
+ * the prior effective selection policy on scope exit.
+ */
+class test_tls_cipher_suite_guard {
+   public:
+    test_tls_cipher_suite_guard();
+    ~test_tls_cipher_suite_guard();
+
+    test_tls_cipher_suite_guard(const test_tls_cipher_suite_guard&) = delete;
+    test_tls_cipher_suite_guard& operator=(const test_tls_cipher_suite_guard&) = delete;
+
+   private:
+    std::string _ciphersuites;
+    bool _default;
 };
 
 /**

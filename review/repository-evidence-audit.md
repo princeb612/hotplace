@@ -123,3 +123,48 @@ unpublished, local, or working-tree experiments. The platform matrix is
 cross-checked against `test/README.md`, `test/testcase/README.md`, and
 `test/testcase/test.sh`; the FC4 x64 VM note remains historical rather than
 independently reproducible repository evidence.
+
+
+## 6. Revision 1149 Evidence Update
+
+The original audit above describes the public repository snapshot at
+Revision 1132. The following update records source evidence found in the
+Revision 1149 working tree without transferring private test-run results
+into this review.
+
+### Current source evidence
+
+- The TLS testcase tree is organized into focused areas for certificate,
+  common handshake support, handshake, key schedule, negotiation,
+  post-handshake, record, renegotiation, and transport behavior.
+- Source examples cover TLS 1.2 renegotiation, TLS 1.3 KeyUpdate and
+  post-handshake authentication, PQC/hybrid negotiation, PSK resumption and
+  imported-PSK processing, DTLS record ordering, and secret/cache lifecycle.
+- The top-level test build still separates automated testcases, applets, and
+  resource-generation tools.
+- The Trial/OpenSSL review records the adapter boundary and retained
+  peer/capture scenarios; it does not infer feature parity or fresh
+  interoperability from source presence.
+- The QUIC capture example processes QUIC packet and stream state for an
+  HTTP/3 capture. It does not invoke the HTTP/3 frame parser or QPACK decoder.
+- The HTTP server builder can configure a Trial QUIC listener and `h3`
+  ALPN, but the common HTTP server consumer dispatches HTTP/1.1 and HTTP/2
+  only.
+
+The COSE source has a Partial IV encryption path that pads the Partial IV and combines it with the context IV using OR, while the corresponding MAC combination code is commented out. The RFC 8152 C.4.2 Partial IV vector is present in the testcase tree. This source/vector pairing should be read as an implementation plus an independent review question, not as proof that the RFC XOR operation is satisfied.
+
+### Updated classification
+
+| Evidence area | Revision 1149 view |
+|---|---|
+| Component tests | Broad and more explicitly organized for TLS state transitions; source presence is not a test-run claim |
+| RFC / protocol vectors | Substantial, protocol- and scenario-specific |
+| Packet / capture | TLS/DTLS and QUIC replay paths exist; HTTP/3 replay stops at QUIC packet/stream interpretation |
+| Interoperability | Real peer scenarios exist, but a complete direction × adapter × version × peer matrix is not established |
+| Fuzzing | No dedicated fuzz target/corpus/workflow identified in the reviewed test/build structure |
+| Performance | No distinct benchmark/regression target identified in the reviewed test/build structure |
+
+The evidence principle remains unchanged: classify the layer actually
+exercised. A source testcase, QUIC packet replay, or configured listener
+must not be promoted into a broader claim about end-to-end protocol
+integration or interoperability.

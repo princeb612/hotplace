@@ -2,7 +2,8 @@
 /**
  * @file   dtls_record_arrange.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Per-peer DTLS datagram reorder queue keyed by peer address/cookie and
+ *         record epoch/sequence number.
  *
  * Revision History
  * Date         Name                Description
@@ -20,7 +21,10 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief DTLS packet re-ordering
+ * @brief DTLS datagram reordering queue.
+ * @details produce() stores received datagrams by peer and record sequence. consume()
+ *          releases packets in sequence order when the next expected record is available;
+ *          it does not merge records from different peers.
  * @desc
  *        RFC 6347 4.1.  Record Layer
  *          produce
@@ -45,40 +49,42 @@ class HOTPLACE_NET_API dtls_record_arrange {
     ~dtls_record_arrange();
 
     /**
-     * @brief produce
-     * @param const sockaddr* addr [in]
-     * @param socklen_t addrlen [in]
-     * @param const byte_t* stream [in]
-     * @param size_t size [in]
+     * @brief Parse and queue a received DTLS datagram for the specified peer.
+     * @param[in] addr - (const sockaddr*)
+     * @param[in] addrlen - (socklen_t)
+     * @param[in] stream - (const byte_t*)
+     * @param[in] size - (size_t)
      */
     return_t produce(const sockaddr* addr, socklen_t addrlen, const byte_t* stream, size_t size);
     /**
-     * @brief consume
-     * @param const sockaddr* addr [in]
-     * @param socklen_t addrlen [in]
-     * @param binary_t& bin [out]
+     * @brief Retrieve the next in-order datagram for the specified peer.
+     * @param[in] addr - (const sockaddr*)
+     * @param[in] addrlen - (socklen_t)
+     * @param[out] bin - (binary_t&)
      */
     return_t consume(const sockaddr* addr, socklen_t addrlen, binary_t& bin);
     /**
-     * @brief consume
-     * @param const sockaddr* addr [in]
-     * @param socklen_t addrlen [in]
-     * @param uint16& epoch [out]
-     * @param uint64& seq [out]
-     * @param binary_t& bin [out]
+     * @brief Retrieve the next in-order datagram and return its epoch and sequence number.
+     * @param[in] addr - (const sockaddr*)
+     * @param[in] addrlen - (socklen_t)
+     * @param[out] epoch - (uint16&)
+     * @param[out] seq - (uint64&)
+     * @param[out] bin - (binary_t&)
      */
     return_t consume(const sockaddr* addr, socklen_t addrlen, uint16& epoch, uint64& seq, binary_t& bin);
 
     /**
-     * @param uint16 epoch [in]
-     * @param uint64 seq [in]
+     * @brief Pack a DTLS epoch and 48-bit sequence number into one 64-bit key.
+     * @param[in] epoch - (uint16)
+     * @param[in] seq - (uint64)
      * @return uint16 || uint48
      */
     static uint64 make_epoch_seq(uint16 epoch, uint64 seq);
     /**
-     * @param uint64 key [in] uint16 || uint48
-     * @param uint16& epoch [out]
-     * @param uint64& seq [in]
+     * @brief Unpack a 64-bit epoch/sequence key into its components.
+     * @param[in] key - (uint64) uint16 || uint48
+     * @param[out] epoch - (uint16&)
+     * @param[in] seq - (uint64&)
      */
     static void get_epoch_seq(uint64 key, uint16& epoch, uint64& seq);
 

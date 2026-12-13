@@ -5,7 +5,7 @@
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documentation scope: protocol layers         │
 └──────────────────────────────────────────────┘
 ```
@@ -87,7 +87,7 @@ The TLS/DTLS tree groups session-associated record, handshake, and extension rep
 ### Principal state and data ownership
 
 - **Negotiation context:** offered and selected cipher suites, signature schemes, supported groups and versions, EC point formats, and key-share groups. CertificateRequest has its own signature-scheme offer state, separate from the ClientHello `signature_algorithms` offer. The `protection_context` represents negotiation parameters; it is not the cryptographic key store.
-- **PSK credentials and offers:** `tls_session` owns a TLS 1.3 external-PSK store as well as the resumption-ticket store. External PSK identities and ticket identities are tracked as distinct credential classes; the offered-identity list records the actual ClientHello order used by ServerHello `selected_identity`.
+- **PSK credentials and offers:** `tls_session` owns separate TLS 1.3 stores for raw external PSKs, RFC 9258 imported PSKs, and NewSessionTicket-backed resumption tickets. Their identities and metadata remain distinct; the offered-identity snapshot records the actual ClientHello order and credential kind used to interpret ServerHello `selected_identity`.
 - **Transcript state:** protocol-defined handshake input and its digest/checkpoints. This state is distinct from transport bytes, record headers, and the serialized message objects that supplied the handshake input.
 - **Protection material:** master secret and key-block fields for TLS 1.2; staged secrets and directional traffic key/IV material for TLS 1.3; QUIC Initial and TLS-derived QUIC key/IV/header-protection material. These are different state classes with different derivation inputs.
 - **Independent sequence state:** TLS record sequence numbers, DTLS epoch/record-sequence pairs, and QUIC packet numbers grouped by packet-number space. They are not one shared connection counter.
@@ -162,11 +162,55 @@ This flow describes data dependencies, not a single shared wire format. TLS and 
 
 1. **Build or parse message objects.** Record classes frame content; handshake classes encode/decode typed messages; extension classes hold typed extension payloads. A message collection can contain multiple handshakes, and record framing is distinct from the handshake message header.
 2. **Resolve identifiers.** Handshake/session code reads cipher-suite, extension, group, signature-scheme, version, or QUIC identifiers. tls_advisor returns metadata from its resource tables; crypto_advisor supplies lower-level algorithm/key metadata. A known hint is not proof that the full algorithm path is usable in every build.
-3. **Negotiate and retain state.** protection_context collects offered parameters and chooses a compatible version/cipher suite/group according to the session negotiation path. CertificateRequest signature schemes are retained independently from the initial ClientHello offer so the client CertificateVerify can be selected against the request that elicited it. The result is retained by tls_protection and session status/configuration; message objects alone do not represent handshake progress.
+3. **Negotiate and retain state.** `protection_context` collects offered parameters and chooses a compatible version/cipher suite/group according to the session negotiation path. TLS and DTLS version selection is limited to TLS specification level 1.2 or later, including when a caller supplies an explicit lower range. DTLS wire versions are classified through advisor metadata rather than numeric wire-value ordering. CertificateRequest signature schemes are retained independently from the initial ClientHello offer so the client CertificateVerify can be selected against the request that elicited it. The result is retained by `tls_protection` and session status/configuration; message objects alone do not represent handshake progress. See the [version-hint table](advisor/README.md) and [protection-context selection](protection/README.md).
 4. **Advance transcript and derive material.** As the handshake advances, protocol-defined handshake bytes feed the transcript hash. TLS 1.2 calculation paths derive the master secret/key block; TLS 1.3 paths derive stage-specific secrets and traffic key/IV values. PSK binders use the hash associated with the PSK and distinguish the `ext binder` label for external PSKs from `res binder` for resumption PSKs. HelloRetryRequest and PSK/early-data branches change which transcript checkpoint and derivation inputs apply.
 5. **Protect the correct wire unit.** TLS/DTLS record paths construct the appropriate record context and encrypt/authenticate content. QUIC Initial protection derives from its version-specific salt and destination connection ID, while Handshake/Application protection uses TLS-derived secrets; packet-number-space-specific AEAD and header protection are applied to QUIC packets. The cryptographic material is shared by purpose, not by wire format.
 6. **Adapt to transport boundaries.** DTLS publication fragments oversized handshake bodies and segments records for datagram output; the receive arranger validates datagram records and buffers them by peer and epoch/sequence until the next expected record is available. QUIC publication maps TLS handshakes to CRYPTO frames and application/HTTP/3/QPACK content to STREAM frames, then packs frames into packets within a payload target.
 7. **Return output to the caller.** Publisher callbacks or output containers receive serialized protocol units. Socket transmission, retransmission/loss recovery, and full peer interoperability are separate responsibilities and should not be inferred merely from a successful serialization path.
+
+### Handshake ordering and direction are state checks, not decoding side effects
+
+A typed handshake object can be syntactically valid and still be invalid at the current point in a connection. The implementation therefore separates message decoding from protocol-state validation. The handshake path checks the selected version, transport family, sender direction, and current handshake stage before allowing a message to advance transcript or session state. Corresponding guards also apply to locally generated messages; a caller cannot bypass the state machine merely by constructing a message object.
+
+~~~text
+wire message / local message construction
+                |
+                v
+       transport + version check
+                |
+                v
+       sender role / direction check
+                |
+                v
+       handshake-stage prerequisites
+                |
+          +-----+------+
+          |            |
+        valid        invalid
+          |            |
+          v            v
+ transcript / status   alert + reset/failure
+ update
+          |
+          v
+ next handshake action
+~~~
+
+The reviewed paths include pre-ServerHello message rejection, TLS 1.2 full/abbreviated-flight ordering, DTLS 1.2 CertificateRequest and HelloVerifyRequest boundaries, TLS 1.3 EncryptedExtensions/CertificateVerify/Finished prerequisites, and duplicate or premature Finished handling. These checks are version- and role-specific; they should not be reduced to one universal handshake sequence.
+
+### Record boundaries and DTLS ordering are separate concerns
+
+TLS stream input can split one record across receives or coalesce several records into one input buffer. The secure receive path retains incomplete suffixes and processes complete records incrementally. DTLS instead starts from datagrams and uses a peer-scoped (epoch, record sequence) reorder pool; it does not turn UDP into a TCP-like byte stream.
+
+~~~text
+TLS stream:   receive chunks -> record accumulator -> complete TLS records
+DTLS:         UDP datagram -> parse records -> peer/epoch/sequence pool
+                                      |
+                                      v
+                              next expected record
+~~~
+
+The DTLS pool is bounded, ignores stale/duplicate records, and still admits the next expected record when the reorder window is full. A missing expected record remains a gap; later records are not delivered out of order. See [DTLS record arrangement](session/dtls_record_arrange.md) for the exact queue behavior and epoch transition.
 
 ### Concrete record-protection path from `testcase_tls12_aead.cpp`
 
@@ -193,7 +237,30 @@ The testcase compares the derived client key and IV against fixed expected bytes
 
 `tls_session` owns a `tls_external_psk_store` independently of the TLS 1.3 resumption-ticket store. The external store supports storing, retrieving, finding, and removing entries by identity; its current validation accepts non-empty identities up to 65535 bytes, PSKs of at least 16 bytes, SHA-256 or SHA-384, and either no ALPN value or a length-prefixed ALPN value with a bounded encoded length. Applications can replace the session's external-PSK store. Do not treat these credentials as NewSessionTicket-derived resumption identities.
 
-The binder calculation distinguishes external and resumption PSKs using the TLS 1.3 `ext binder` and `res binder` labels. For a ServerHello PSK selection, the implementation validates that `selected_identity` is within the identities actually offered and matches the identity whose binder was verified; it also checks the offered `psk_key_exchange_modes`, the ServerHello key-share presence, and the selected cipher-suite hash before publishing the selected identity to the key schedule. A failed TLS 1.3 ServerHello rolls back provisional PSK/binder state, offered-PSK lists, and early-data state so an unsuccessful selection cannot leak into a later key-schedule attempt.
+RFC 9258 imported PSKs form a third credential class. `tls_psk_importer::derive()` accepts an application-provisioned EPSK, caller-supplied context, target protocol, and target KDF, then constructs the serialized `ImportedIdentity` and derives the diversified IPSK. The serialized identity includes the EPSK identity, context, target protocol, and KDF identifier; it is the wire identity sent in ClientHello. The importer accepts TLS 1.3 or DTLS 1.3 and the HKDF-SHA-256 or HKDF-SHA-384 target KDF identifiers. The EPSK hash is used for the importer extraction and identity hash, while the target KDF determines the resulting IPSK length/hash metadata. The caller supplies the context, including the derivation context and channel binding required by RFC 9258; the importer does not invent that context.
+
+```text
+application EPSK + context + target protocol/KDF
+                  |
+                  v
+       tls_psk_importer::derive()
+                  |
+                  v
+   ImportedIdentity + diversified IPSK
+                  |
+                  v
+       tls_imported_psk_store
+                  |
+                  v
+ ClientHello identity + "imp binder"
+                  |
+                  v
+ server lookup + binder verification
+```
+
+Imported PSKs are stored separately from raw external PSKs and resumption tickets. Their binder uses the TLS 1.3 `imp binder` label; raw external PSKs use `ext binder`, and ticket-backed resumption uses `res binder`. For a ServerHello PSK selection, the implementation validates that `selected_identity` is within the identities actually offered and matches the identity whose binder was verified; it also checks the offered `psk_key_exchange_modes`, the ServerHello key-share presence, and the selected cipher-suite hash before publishing the selected identity to the key schedule. A failed TLS 1.3 ServerHello rolls back provisional PSK/binder state, offered-PSK lists, and early-data state so an unsuccessful selection cannot leak into a later key-schedule attempt.
+
+Identity collisions require credential-aware binder validation. If a non-imported PSK candidate with a wire identity fails its binder, the server securely clears the provisional Early Secret and binder diagnostic values before retrying a matching imported PSK with its own target hash and binder length. The final selected_identity remains the index in the ClientHello wire-order list, regardless of which server-side store supplied the credential.
 
 The implementation also contains a certificate-authenticated external-PSK profile path associated with the `cert_with_extern_psk` (extension type 33) negotiation. The CertificateRequest policy distinguishes this profile from ticket resumption: the main-handshake CertificateRequest is permitted with an external PSK only when the profile was negotiated, while ticket-PSK selection remains excluded from that main-handshake path. Post-handshake authentication has separate policy handling, including the RFC 9846 ticket-resumption case and the RFC 9973 external-PSK case. These are implementation paths, not a claim of blanket support for every optional profile behavior in those RFCs.
 
@@ -238,7 +305,7 @@ Early data adds stricter conditions on top of resumption eligibility: only ident
 
 ### TLS 1.3 negotiation and post-handshake source evidence
 
-The current source has focused PSK-resumption and early-data test groups in addition to the TLS 1.2 record-protection example above:
+The current source has focused PSK-resumption and early-data test groups in addition to the TLS 1.2 record-protection example above. Dedicated non-GPT RFC 9258 coverage is registered in `testcase_rfc.cpp` through `test_rfc9258_imported_psk_derivation()`, `test_rfc9258_imported_psk_binder()`, `test_rfc9258_imported_psk_clienthello()`, `test_rfc9258_imported_psk_hrr_order()`, and `test_rfc9258_imported_psk_store()`. These cover importer known-answer and rejection cases, TLS/DTLS binder labels, ClientHello offer and server binder validation including identity-collision fallback, HRR hash filtering/order retention, and store/session ownership and validation. This is source-level coverage; it does not claim that the test executable was run during this documentation review:
 
 - `testcase_gpt_psk.cpp` covers server-issued ticket PSK derivation, restoration of per-ticket records, binder generation/validation, selection of a later offered identity, ticket-nonce PSK derivation, and selected early-data discard behavior.
 - `testcase_gpt_psk_offer.cpp` covers ticket-age eligibility, expired-ticket full-handshake fallback, ServerHello `selected_identity` encoding/range checks, PSK mode/key_share compatibility, selected-suite hash compatibility, and the prohibition on PSK selection in HRR.

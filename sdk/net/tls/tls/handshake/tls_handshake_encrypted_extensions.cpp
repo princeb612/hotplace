@@ -84,6 +84,52 @@ tls_handshake_encrypted_extensions::tls_handshake_encrypted_extensions(tls_sessi
 
 tls_handshake_encrypted_extensions::~tls_handshake_encrypted_extensions() {}
 
+return_t tls_handshake_encrypted_extensions::do_preprocess(tls_direction_t dir, tls_io_operation_t opdir) {
+    if (from_server != dir) {
+        return errorcode_t::bad_request;
+    }
+
+    auto session = get_session();
+    auto& protection = session->get_tls_protection();
+    if (false == protection.is_kindof_tls1_3()) {
+        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+        if (tls_io_operation_t::read == opdir) {
+            rollback_encrypted_extensions_early_data(session, protection.get_flow());
+        }
+        return errorcode_t::handshake_failure;
+    }
+
+    // Message-order prerequisites apply to an incoming peer message. The
+    // local server must be able to serialize EncryptedExtensions while it is
+    // composing the response to ClientHello; the write path is not a peer
+    // ordering violation.
+    if (tls_io_operation_t::write == opdir) {
+        return errorcode_t::success;
+    }
+
+    const uint32 session_status_prerequisite = session_status_client_hello | session_status_server_hello;
+    const uint32 session_status = session->get_session_status();
+
+    // EncryptedExtensions follows the final ServerHello, not merely any
+    // ServerHello-shaped event. The aggregate bits alone are insufficient:
+    // while HRR is pending, reject EE both before and after ClientHello2:
+    // before CH2 the flow is still hello_retry_request; after CH2 the client
+    // direction cursor has moved back to ClientHello even though the aggregate
+    // ServerHello bit remains set. Both cursors must identify the final
+    // ServerHello boundary, and the HRR flow must have been completed.
+    const bool after_final_server_hello =
+        (session_status_prerequisite == (session_status_prerequisite & session_status)) && (0 == (session_status & session_status_encrypted_extensions)) &&
+        (tls_handshake_type_t::server_hello == session->get_session_info(from_client).get_status()) &&
+        (tls_handshake_type_t::server_hello == session->get_session_info(from_server).get_status()) && (tls_flow_t::hello_retry_request != protection.get_flow());
+
+    if (false == after_final_server_hello) {
+        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
+        rollback_encrypted_extensions_early_data(session, protection.get_flow());
+        return errorcode_t::handshake_failure;
+    }
+    return errorcode_t::success;
+}
+
 return_t tls_handshake_encrypted_extensions::do_postprocess(tls_direction_t dir, tls_io_operation_t opdir, const byte_t* stream, size_t size) {
     return_t ret = errorcode_t::success;
     tls_flow_t original_flow = tls_flow_t::one_rtt;
@@ -156,6 +202,10 @@ return_t tls_handshake_encrypted_extensions::do_postprocess(tls_direction_t dir,
 
         protection.update_transcript_hash(session, stream + hspos, get_size());
 
+        // Track the most recently processed server-direction handshake
+        // message as well as the aggregate milestone bit. This prevents a
+        // second EncryptedExtensions from reusing the ServerHello cursor.
+        session->get_session_info(dir).set_status(get_type());
         session->update_session_status(session_status_encrypted_extensions);
         if ((session_type_t::tls == session->get_type()) && (from_server == dir) && (tls_io_operation_t::write == opdir) &&
             (0 != session->get_session_info(from_server).get_keyvalue().get(session_early_data_offered))) {

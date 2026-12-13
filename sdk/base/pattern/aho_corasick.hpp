@@ -385,8 +385,8 @@ bool equal(const std::multimap<KEY, VALUE>& m1, const std::multimap<KEY, VALUE>&
 
 /**
  * @brief   find unmatched ranges
- * @param   const std::multimap<range_t, size_t>& results [in] sorted results
- * @param   std::vector<range_t>& unmatched [out]
+ * @param[in] results - (const std::multimap<range_t, size_t>&) sorted results
+ * @param[out] unmatched - (std::vector<range_t>&)
  * @examples
  *          auto results = ac.search(...);
  *          // find gaps, unmatched (unlike invert, find empty spaces)
@@ -527,9 +527,9 @@ return_t travel_ranges(trigger_t trigger, const std::multimap<range_t, size_t>& 
 }
 
 /**
- * @param trigger_t trigger [in] trigger_t::level
- * @param const std::multimap<range_t, size_t>& results [in] sorted results
- * @param std::function<bool(matched_t, range_t, size_t)> func [in]
+ * @param[in] trigger - (trigger_t) trigger_t::level
+ * @param[in] results - (const std::multimap<range_t, size_t>&) sorted results
+ * @param[in] func - (std::function<bool(matched_t, range_t, size_t)>)
  */
 HOTPLACE_BASE_API return_t travel_ranges(trigger_t trigger, const std::multimap<range_t, size_t>& results, std::function<bool(matched_t, range_t, size_t)> func);
 

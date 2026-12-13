@@ -79,10 +79,11 @@ typedef int (*CALLBACK_PRINTFW)(printf_context_t* context, const wchar_t* buf, i
 
 /**
  * @brief printf
- * @param   printf_context_t *          context
- * @param   CALLBACK_PRINTF runtime_printf
- * @param   const char  *   fmt0
- * @param   ...
+ * @param[in] context - (printf_context_t*) Formatting context.
+ * @param[in] runtime_printf - (CALLBACK_PRINTF) Runtime formatting callback.
+ * @param[in] fmt0 - (const char*) Format string.
+ * @return Number of characters emitted, or EOF when formatting cannot proceed.
+ * @remarks Additional arguments are consumed according to fmt0.
  */
 HOTPLACE_BASE_API int printf_runtime(printf_context_t* context, CALLBACK_PRINTFA runtime_printf, const char* fmt0, ...);
 #if defined _WIN32 || defined _WIN64
@@ -90,10 +91,11 @@ HOTPLACE_BASE_API int printf_runtimew(printf_context_t* context, CALLBACK_PRINTF
 #endif
 /**
  * @brief vprintf
- * @param   printf_context_t *          context
- * @param   CALLBACK_PRINTF runtime_printf
- * @param   const char  *   fmt0
- * @param   va_list         ap
+ * @param[in] context - (printf_context_t*) Formatting context.
+ * @param[in] runtime_printf - (CALLBACK_PRINTF) Runtime formatting callback.
+ * @param[in] fmt0 - (const char*) Format string.
+ * @param[in] ap - (va_list) Variadic argument list.
+ * @return Number of characters emitted, or EOF when formatting cannot proceed.
  */
 HOTPLACE_BASE_API int vprintf_runtime(printf_context_t* context, CALLBACK_PRINTFA runtime_printf, const char* fmt0, va_list ap);
 #if defined _WIN32 || defined _WIN64

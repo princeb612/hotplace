@@ -31,37 +31,37 @@ class HOTPLACE_CRYPTO_API authenticode_plugin_pe : public authenticode_plugin {
 
     /**
      * @brief is kind of
-     * @param file_stream* filestream [in]
+     * @param[in] filestream - (file_stream*)
      */
     virtual bool is_kind_of(file_stream* filestream);
     /**
      * @brief extract IMAGE_DIRECTORY_ENTRY_SECURITY(4) data
-     * @param file_stream* filestream [in]
-     * @param binary_t& data [out]
+     * @param[in] filestream - (file_stream*)
+     * @param[out] data - (binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t read_authenticode(file_stream* filestream, binary_t& data);
     /**
      * @brief where is the authenticode located at ?
-     * @param file_stream* filestream [in]
-     * @param size_t& begin [out]
-     * @param size_t& size [out]
+     * @param[in] filestream - (file_stream*)
+     * @param[out] begin - (size_t&)
+     * @param[out] size - (size_t&)
      * @return error code (see error.hpp)
      */
     return_t read_authenticode(file_stream* filestream, size_t& begin, size_t& size);
     /**
      * @brief write directory entry data
-     * @param file_stream* filestream [in]
-     * @param binary_t data [in]
+     * @param[in] filestream - (file_stream*)
+     * @param[in] data - (binary_t)
      * @return error code (see error.hpp)
      */
     virtual return_t write_authenticode(file_stream* filestream, binary_t data);
 
     /**
      * @brief calcurate hash
-     * @param file_stream* filestream [in]
+     * @param[in] filestream - (file_stream*)
      * @parm const char* algorithm [in] "sha1", ...
-     * @param binary_t& output [out]
+     * @param[out] output - (binary_t&)
      */
     virtual return_t digest(file_stream* filestream, const char* algorithm, binary_t& output);
 
@@ -73,29 +73,29 @@ class HOTPLACE_CRYPTO_API authenticode_plugin_pe : public authenticode_plugin {
     virtual bool separated() const;
     /**
      * @brief find a separated file list
-     * @param std::list<std::string> pathlist [in]
-     * @param std::string filepathname_not_signed [in]
-     * @param std::list<std::string>& filelist [out] signed files
+     * @param[in] pathlist - (std::list<std::string>)
+     * @param[in] filepathname_not_signed - (std::string)
+     * @param[out] filelist - (std::list<std::string>&) signed files
      */
     virtual return_t find_if_separated(std::string filepathname_not_signed, std::list<std::string> pathlist, std::list<std::string>& filelist);
     /**
      * @brief verify a separated file
-     * @param std::string file_not_signed [in] not signed file
-     * @param std::string file_signed [in] signed file
-     * @param uint32* result [out]
+     * @param[in] file_not_signed - (std::string) not signed file
+     * @param[in] file_signed - (std::string) signed file
+     * @param[out] result - (uint32*)
      */
     virtual return_t verify_if_separated(std::string file_not_signed, std::string file_signed, uint32* result);
     /**
      * @brief extract PE checksum
-     * @param file_stream* filestream [in]
-     * @param uint32* out_checksum_value [out]
+     * @param[in] filestream - (file_stream*)
+     * @param[out] out_checksum_value - (uint32*)
      * @return error code (see error.hpp)
      */
     return_t read_checksum(file_stream* filestream, uint32* out_checksum_value);
     /**
      * @brief update and extract PE checksum
-     * @param file_stream* filestream [in]
-     * @param uint32* out_checksum_value [out]
+     * @param[in] filestream - (file_stream*)
+     * @param[out] out_checksum_value - (uint32*)
      * @return error code (see error.hpp)
      */
     return_t update_checksum(file_stream* filestream, uint32* out_checksum_value);

@@ -15,8 +15,8 @@
 #include <algorithm>
 #include <fstream>
 #include <functional>
-#include <hotplace/sdk/base/string/string.hpp>
 #include <hotplace/sdk/base/nostd/tree.hpp>
+#include <hotplace/sdk/base/string/string.hpp>
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/datetime.hpp>
 #include <hotplace/sdk/base/system/error.hpp>
@@ -793,8 +793,7 @@ void test_case::report_timescope(basic_stream& stream) {
         if (true == item._testcase) {
             stream.printf("%s\n", item._label.c_str());
         } else {
-            stream.printf("%s [cnt=%zi, elapsed=%lld.%09lds]\n", item._label.c_str(), item._count,
-                          static_cast<long long>(item._elapsed.tv_sec), item._elapsed.tv_nsec);
+            stream.printf("%s [cnt=%zi, elapsed=%lld.%09lds]\n", item._label.c_str(), item._count, static_cast<long long>(item._elapsed.tv_sec), item._elapsed.tv_nsec);
         }
 
         std::string child_prefix = prefix + (last ? "    " : "|   ");

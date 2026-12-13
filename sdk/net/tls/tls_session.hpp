@@ -120,6 +120,7 @@ class HOTPLACE_NET_API tls_resumption_ticket_store_base {
  */
 class HOTPLACE_NET_API tls13_resumption_ticket_store : private tls_resumption_ticket_store_base {
    public:
+    ~tls13_resumption_ticket_store();
     void store(const tls13_resumption_ticket& ticket);
     std::vector<tls13_resumption_ticket> get();
     bool find(const binary_t& identity, tls13_resumption_ticket& ticket);
@@ -148,13 +149,53 @@ struct tls_external_psk {
     tls_external_psk() : hash(crypto::hash_algorithm_t::sha2_256) {}
 };
 
+/** RFC 9258 TLS KDF Identifiers registry values supported by the importer. */
+enum class tls_psk_importer_kdf_t : uint16 {
+    hkdf_sha256 = 0x0001,
+    hkdf_sha384 = 0x0002,
+};
+
+/**
+ * @brief Imported PSK result ready for TLS 1.3 / DTLS 1.3 PSK use.
+ * @details identity is the serialized RFC 9258 ImportedIdentity and is sent
+ *          in cleartext in ClientHello. psk is the diversified IPSK.
+ *          target_hash belongs to target_kdf and is distinct from the EPSK hash.
+ * @note The caller owns the result and must securely erase psk after its final use.
+ */
+struct tls_imported_psk {
+    binary_t identity;
+    binary_t psk;
+    tls_version_t target_protocol;
+    tls_psk_importer_kdf_t target_kdf;
+    crypto::hash_algorithm_t target_hash;
+    binary_t server_name;
+    binary_t alpn;
+
+    tls_imported_psk() : target_protocol(tls_version_t::unknown), target_kdf(tls_psk_importer_kdf_t::hkdf_sha256), target_hash(crypto::hash_algorithm_t::sha2_256) {}
+};
+
+/**
+ * @brief RFC 9258 external PSK importer.
+ * @details The caller supplies the ImportedIdentity context, including the
+ *          EPSK derivation context and channel binding required by RFC 9258.
+ *          The base EPSK is used only as importer input; only the derived IPSK
+ *          is returned.
+ */
+class HOTPLACE_NET_API tls_psk_importer {
+   public:
+    static return_t derive(const tls_external_psk& epsk, const binary_t& context, tls_version_t target_protocol, tls_psk_importer_kdf_t target_kdf,
+                           tls_imported_psk& imported);
+};
+
 /** One PSK identity actually emitted in ClientHello, retaining its credential type. */
 struct tls13_offered_psk {
     bool external;
+    bool imported;
     tls13_resumption_ticket ticket;
     tls_external_psk external_psk;
+    tls_imported_psk imported_psk;
 
-    tls13_offered_psk() : external(false) {}
+    tls13_offered_psk() : external(false), imported(false) {}
 };
 
 /**
@@ -163,6 +204,7 @@ struct tls13_offered_psk {
  */
 class HOTPLACE_NET_API tls_external_psk_store {
    public:
+    ~tls_external_psk_store();
     /** Validate and add/replace a PSK (identity 1..65535 bytes, PSK >=16 bytes, SHA-256/SHA-384). */
     return_t store(const tls_external_psk& psk);
     std::vector<tls_external_psk> get();
@@ -172,6 +214,27 @@ class HOTPLACE_NET_API tls_external_psk_store {
    private:
     critical_section _lock;
     std::vector<tls_external_psk> _psks;
+};
+
+/**
+ * @brief Thread-safe store for RFC 9258 imported PSKs.
+ * @details Keys are indexed by the serialized ImportedIdentity. This store is
+ *          deliberately separate from ordinary external PSKs and resumption tickets.
+ */
+class HOTPLACE_NET_API tls_imported_psk_store {
+   public:
+    ~tls_imported_psk_store();
+    /** Validate target metadata and store the derived IPSK, replacing the same identity. */
+    return_t store(const tls_imported_psk& psk);
+    /** Return owned copies; callers must securely erase copied PSKs. */
+    std::vector<tls_imported_psk> get();
+    /** Copy a matching imported PSK; caller must securely erase the copied PSK. */
+    bool find(const binary_t& identity, tls_imported_psk& psk);
+    void remove(const binary_t& identity);
+
+   private:
+    critical_section _lock;
+    std::vector<tls_imported_psk> _psks;
 };
 
 /**
@@ -361,22 +424,54 @@ class HOTPLACE_NET_API tls_session {
     /** Generate a fresh nonce for a TLS 1.3 NewSessionTicket. */
     return_t generate_ticket_nonce(binary_t& nonce);
     void store_resumption_ticket(const tls13_resumption_ticket& ticket);
+    /**
+     * @brief Return an independently owned snapshot of cached TLS 1.3 tickets.
+     * @note The returned tickets contain PSK copies. The caller owns those copies
+     *       and must securely erase them after their final use.
+     */
     std::vector<tls13_resumption_ticket> get_resumption_tickets() const;
     /** Stage a TLS 1.3 ticket received before the local Client Finished. */
     void stage_tls13_resumption_ticket(const tls13_resumption_ticket& ticket);
+    /**
+     * @brief Return independently owned copies of pending TLS 1.3 tickets.
+     * @note The caller owns and must securely erase the returned PSK copies.
+     */
     std::vector<tls13_resumption_ticket> get_pending_tls13_resumption_tickets() const;
     void discard_all_pending_tls13_resumption_tickets();
+    /**
+     * @brief Copy a matching cached ticket into the caller-provided object.
+     * @note On success, the caller owns the copied PSK and must securely erase it
+     *       after its final use.
+     */
     bool find_resumption_ticket(const binary_t& identity, tls13_resumption_ticket& ticket);
     void remove_resumption_ticket(const binary_t& identity);
     /** Configure the shared store used for server-side TLS 1.3 ticket lookup. */
     void set_tls13_resumption_ticket_store(const std::shared_ptr<tls13_resumption_ticket_store>& store);
     /** Provision an application-managed TLS 1.3 external PSK in this session's store. */
     return_t store_external_psk(const tls_external_psk& psk);
+    /**
+     * @brief Return independently owned copies of configured external PSKs.
+     * @note The caller owns and must securely erase the returned PSK copies.
+     */
     std::vector<tls_external_psk> get_external_psks() const;
+    /**
+     * @brief Copy a matching external PSK into the caller-provided object.
+     * @note On success, the caller owns the copied PSK and must securely erase it
+     *       after its final use.
+     */
     bool find_external_psk(const binary_t& identity, tls_external_psk& psk);
     void remove_external_psk(const binary_t& identity);
     /** Configure the shared store used for server-side TLS 1.3 external PSK lookup. */
     void set_tls13_external_psk_store(const std::shared_ptr<tls_external_psk_store>& store);
+    /** Provision a derived RFC 9258 imported PSK in this session's separate store. */
+    return_t store_imported_psk(const tls_imported_psk& psk);
+    /** Return owned imported-PSK copies; the caller must securely erase each PSK. */
+    std::vector<tls_imported_psk> get_imported_psks() const;
+    /** Copy a matching imported PSK; the caller must securely erase the returned PSK. */
+    bool find_imported_psk(const binary_t& identity, tls_imported_psk& psk);
+    void remove_imported_psk(const binary_t& identity);
+    /** Configure the shared store used for imported-PSK lookup across sessions. */
+    void set_imported_psk_store(const std::shared_ptr<tls_imported_psk_store>& store);
     /** Configure the shared store used for server-side TLS 1.2 SessionTicket lookup. */
     void set_tls1_2_resumption_ticket_store(const std::shared_ptr<tls12_resumption_ticket_store>& store);
     void stage_tls1_2_resumption_ticket(const tls12_resumption_ticket& ticket);
@@ -388,14 +483,18 @@ class HOTPLACE_NET_API tls_session {
     bool find_tls1_2_resumption_ticket(const binary_t& identity, tls12_resumption_ticket& ticket);
     void remove_tls1_2_resumption_ticket(const binary_t& identity);
     void set_offered_resumption_tickets(const std::vector<tls13_resumption_ticket>& tickets);
+    /** Return an owned snapshot; the caller must securely erase copied ticket PSKs. */
     std::vector<tls13_resumption_ticket> get_offered_resumption_tickets();
     /** Snapshot the exact external PSKs emitted in the current ClientHello identity order. */
     void set_offered_external_psks(const std::vector<tls_external_psk>& psks);
+    /** Return an owned snapshot; the caller must securely erase copied external PSKs. */
     std::vector<tls_external_psk> get_offered_external_psks();
     /** Snapshot all emitted TLS 1.3 PSK identities in their exact wire order. */
     void set_offered_psks(const std::vector<tls13_offered_psk>& psks);
+    /** Return an owned snapshot; the caller must securely erase both PSK fields in each entry. */
     std::vector<tls13_offered_psk> get_offered_psks();
     void set_early_data_ticket(const tls13_resumption_ticket& ticket);
+    /** Return an owned ticket copy; the caller must securely erase its PSK after final use. */
     tls13_resumption_ticket get_early_data_ticket();
     void clear_early_data_ticket();
     /**
@@ -418,15 +517,17 @@ class HOTPLACE_NET_API tls_session {
     void reset_session_status();
     void restore_session_after_renegotiation_refusal();
     uint32 get_session_status() const;
+    /** Compact lightweight-session secrets after a complete protected TLS record boundary. */
+    void compact_secrets_at_record_boundary();
 
     /** Mark the connection terminal and wake status waiters after an unrecoverable failure. */
     void mark_terminal();
     bool is_terminal() const;
     /**
      * @brief Wait until the requested handshake-status bits are set or the session terminates.
-     * @param status Bit mask to observe.
-     * @param msec Maximum wait duration in milliseconds.
-     * @param waitall If true, all requested bits must be set; otherwise any one is sufficient.
+     * @param[in] status - (uint32) Handshake-status bit mask to observe.
+     * @param[in] msec - (unsigned) Maximum wait duration in milliseconds.
+     * @param[in] waitall - (bool) If true, all requested bits must be set; otherwise any one is sufficient.
      * @return `success` when the condition is met, `disconnect` when terminal, or a wait/mismatch error.
      */
     return_t wait_change_session_status(uint32 status, unsigned msec, bool waitall = true);
@@ -619,6 +720,7 @@ class HOTPLACE_NET_API tls_session {
     std::atomic<uint32> _status;
     std::atomic<bool> _terminal;
     std::shared_ptr<tls_external_psk_store> _tls13_external_psk_store;
+    std::shared_ptr<tls_imported_psk_store> _imported_psk_store;
     std::shared_ptr<tls13_resumption_ticket_store> _tls13_ticket_store;
     std::shared_ptr<tls12_resumption_ticket_store> _tls12_ticket_store;
     std::vector<tls12_resumption_ticket> _pending_tls12_resumption_tickets;

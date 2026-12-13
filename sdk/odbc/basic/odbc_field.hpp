@@ -25,41 +25,42 @@ namespace odbc {
 class HOTPLACE_ODBC_API odbc_field {
    public:
     /**
-     * @brief
-     * @param   int         index           [IN]
-     * @param   int         data_type       [IN]
-     * @param   int         column_type     [IN]
-     * @param   int         column_size     [IN]
-     * @param   LPBYTE      column_data     [IN]
-     * @param   odbc_field* field_info_ptr  [IN]
-     * @return
+     * @brief Construct a field descriptor from column metadata and its data buffer.
+     * @param[in] index - (int)
+     * @param[in] data_type - (int)
+     * @param[in] column_type - (int)
+     * @param[in] column_size - (int)
+     * @param[in] column_data - (LPBYTE)
+     * @param[in] field_info_ptr - (odbc_field*)
+
      * @sa
      * @remarks
      */
     odbc_field(int index, int data_type, int column_type, int column_size, unsigned char* column_data, odbc_field* field_info_ptr = nullptr);
     /**
      * @brief
-     * @param
-     * @return
+
      * @sa
      * @remarks
      */
     ~odbc_field();
 
     /**
-     * @brief
-     * @param
-     * @return
+     * @brief Convert the field value to an integer.
+     * @return Converted integer value; returns zero for unsupported binary and timestamp field types.
      * @sa
      * @remarks
      */
     int as_integer(void);
+    /**
+     * @brief Convert the field value to a double.
+     * @return Converted numeric value; returns zero for unsupported binary and timestamp field types.
+     */
     double as_double(void);
 
     /**
-     * @brief
-     * @param
-     * @return
+     * @brief Convert the field value to a string.
+     * @return Pointer to the converted string data stored in str.
      * @sa
      * @remarks
      */
@@ -69,17 +70,15 @@ class HOTPLACE_ODBC_API odbc_field {
 #endif
 
     /**
-     * @brief
-     * @param
-     * @return
+     * @brief Get the SQL column type.
+     * @return The SQL column type recorded for this field.
      * @sa
      * @remarks
      */
     int get_type(void) { return _column_type; }
     /**
-     * @brief
-     * @param
-     * @return
+     * @brief Get the field name.
+     * @return Pointer to the field name stored in str.
      * @sa
      * @remarks
      */

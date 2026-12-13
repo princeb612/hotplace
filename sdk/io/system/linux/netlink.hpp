@@ -48,16 +48,16 @@ class HOTPLACE_IO_API netlink {
 
     /*
      * @brief open
-     * @param netlink_t** handle [out]
-     * @param uint32 flags [in]
-     * @param TYPE_CALLBACK_HANDLER callback_handler [in]
-     * @param void* parameter [in]
+     * @param[out] handle - (netlink_t**)
+     * @param[in] flags - (uint32)
+     * @param[in] callback_handler - (TYPE_CALLBACK_HANDLER)
+     * @param[in] parameter - (void*)
      * @return error code (see error.h)
      */
     return_t open(netlink_t** handle, uint32 flags, TYPE_CALLBACK_HANDLER callback_handler, void* parameter);
     /*
      * @brief close
-     * @param netlink_t* handle [in]
+     * @param[in] handle - (netlink_t*)
      */
     return_t close(netlink_t* handle);
 

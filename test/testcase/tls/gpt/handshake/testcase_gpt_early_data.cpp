@@ -13,6 +13,8 @@ void test_tls13_encrypted_extensions_failure_clears_selected_psk_state();
 void test_tls13_end_of_early_data_usage_reset();
 void test_tls13_end_of_early_data_requires_server_finished();
 void test_tls13_end_of_early_data_read_validation();
+void test_tls13_end_of_early_data_read_prerequisite_boundaries();
+void test_tls13_finished_requires_end_of_early_data_on_read();
 void test_tls13_application_data_finished_direction_policy();
 void test_tls13_server_rejects_early_data_for_nonzero_selected_identity();
 void test_tls13_server_requires_early_data_ticket_permission();
@@ -32,6 +34,8 @@ void testcase_gpt_early_data() {
     test_tls13_end_of_early_data_usage_reset();
     test_tls13_end_of_early_data_requires_server_finished();
     test_tls13_end_of_early_data_read_validation();
+    test_tls13_end_of_early_data_read_prerequisite_boundaries();
+    test_tls13_finished_requires_end_of_early_data_on_read();
     test_tls13_application_data_finished_direction_policy();
     test_tls13_server_rejects_early_data_for_nonzero_selected_identity();
     // Server-side acceptance policy, then client offer/acceptance and bounded writes.

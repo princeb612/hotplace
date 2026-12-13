@@ -37,20 +37,28 @@ without becoming one subsystem.
 This is a conceptual relationship, not a claim that these components form one
 single class hierarchy.
 
-## History
+## Learning Path
 
-The testcase environment grew with hotplace as new study subjects were
-implemented. The same execution and verification mechanisms are reused while
-the actual test content moves from base algorithms and encodings to parsers,
-ASN.1, crypto, TLS, QUIC, HTTP, and other protocol topics.
+Study the testcase environment from execution selection toward the concrete
+assertion and its observation:
 
-This makes testcase an important cross-topic boundary: the subject changes,
-but the basic way a test is selected, executed, checked, and observed can stay
-stable.
+```text
+command line / configuration
+          ↓
+       testcase
+          ↓
+       test_case
+          ↓
+ result / assertion state
+          ↓
+ logger / diagnostics
+```
 
-The development/study flow should therefore not be reconstructed from the
-names of testcase directories. A testcase directory reflects the subject being
-verified; the common execution model belongs to the shared test infrastructure.
+The subject changes from base algorithms and encodings to parsers, ASN.1,
+crypto, TLS, QUIC, HTTP, and other protocol topics. The common execution model
+stays reusable. A testcase directory identifies the subject being studied;
+the shared test infrastructure owns how a case is selected, executed, and
+reported.
 
 ## Conceptual
 
@@ -307,7 +315,7 @@ logger observation
 This is one reason the same testcase infrastructure can support otherwise very
 different study topics.
 
-## Study & Verification
+## Study Path
 
 The testcase infrastructure itself is verified by tests that exercise its
 boundaries, while higher-level tests verify the subjects built on top of it.
@@ -337,7 +345,7 @@ implementation
 The common infrastructure therefore makes the result comparable across study
 topics without forcing all topics to use the same kind of test data.
 
-## Status
+## Conceptual Role
 
 The testcase environment should be understood as a **cross-cutting
 verification layer** of the repository.

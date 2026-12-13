@@ -2,7 +2,8 @@
 /**
  * @file   quic_frame_new_connection_id.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC NEW_CONNECTION_ID frame codec for advertising a new connection ID,
+ *         its sequence numbers, and stateless-reset token.
  *
  * Revision History
  * Date         Name                Description
@@ -17,13 +18,13 @@
 namespace hotplace {
 namespace net {
 
-// RFC 9000 19.9.  MAX_DATA Frames
-// RFC 9000 19.10. MAX_STREAM_DATA Frames
-// RFC 9000 19.11. MAX_STREAMS Frames
-// RFC 9000 19.12. DATA_BLOCKED Frames
-// RFC 9000 19.13. STREAM_DATA_BLOCKED Frames
-// RFC 9000 19.14. STREAMS_BLOCKED Frames
-// RFC 9000 19.15. NEW_CONNECTION_ID Frames
+/**
+ * @brief QUIC NEW_CONNECTION_ID frame.
+ * @details Carries a connection-ID sequence number, retire_prior_to value, new
+ *          connection-ID bytes, and stateless-reset token. The current declaration
+ *          exposes the frame codec through the inherited read/write interface.
+ * @see RFC 9000 §19.15 NEW_CONNECTION_ID Frames
+ */
 class HOTPLACE_NET_API quic_frame_new_connection_id : public quic_frame {
    public:
     quic_frame_new_connection_id(tls_session* session);

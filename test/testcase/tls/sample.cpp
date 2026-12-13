@@ -170,7 +170,6 @@ int main(int argc, char** argv) {
         << t_cmdarg_t<OPTION>("-l", "log", [](OPTION& o, const char* param) -> void { o.log = 1; }).optional()
         << t_cmdarg_t<OPTION>("-t", "log time", [](OPTION& o, const char* param) -> void { o.time = 1; }).optional()
         << t_cmdarg_t<OPTION>("-k", "keylog", [](OPTION& o, const char* param) -> void { o.keylog = 1; }).optional()
-        << t_cmdarg_t<OPTION>("-ffdhe", "test FFDHE", [](OPTION& o, const char* param) -> void { o.test_ffdhe = 1; }).optional()
         << t_cmdarg_t<OPTION>("-c", "dump clienthello (base16 stream)",
                               [](OPTION& o, const char* param) -> void {
                                   o.enable_debug();

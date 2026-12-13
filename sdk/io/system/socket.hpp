@@ -19,11 +19,11 @@ namespace io {
 
 /**
  * @brief   create a socket, see alse close_socket to free
- * @param   socket_t*           socket_created [out] socket
- * @param   sockaddr_storage_t* sockaddr_created [out] socket address
- * @param   int                 address_type [in]
- * @param   const char*         address [in] 127.0.0.1 socket ipv4, ::1 socket ipv6
- * @param   uint16              port [in]
+ * @param[out] socket_created - (socket_t*) socket
+ * @param[out] sockaddr_created - (sockaddr_storage_t*) socket address
+ * @param[in] address_type - (int)
+ * @param[in] address - (const char*) 127.0.0.1 socket ipv4, ::1 socket ipv6
+ * @param[in] port - (uint16)
  * @return  error code (see error.hpp)
  * @example
  *          address = "127.0.0.1";
@@ -37,12 +37,12 @@ namespace io {
 HOTPLACE_IO_API return_t create_socket(socket_t* socket_created, sockaddr_storage_t* sockaddr_created, int address_type, const char* address, uint16 port);
 /**
  * @brief   create a socket and listen, see alse CloseListener to free
- * @param   unsigned int size_vector    [in]
- * @param   unsigned int* vector_family [in] AF_INET, AF_INET6
- * @param   socket_t* vector_socket     [out]
- * @param   int protocol_type           [in] IPPROTO_TCP
- * @param   uint16 port                 [in]
- * @param   bool support_win32_acceptex [inopt]
+ * @param[in] size_vector - (unsigned int)
+ * @param[in] vector_family - (unsigned int*) AF_INET, AF_INET6
+ * @param[out] vector_socket - (socket_t*)
+ * @param[in] protocol_type - (int) IPPROTO_TCP
+ * @param[in] port - (uint16)
+ * @param[in] support_win32_acceptex - (bool optional)
  * @error   error code (see error.hpp)
  * @example
  *          unsigned int nFamily[2] = { AF_INET, AF_INET6 };  // IPv4 and IPv6
@@ -57,26 +57,26 @@ HOTPLACE_IO_API return_t create_listener(unsigned int size_vector, unsigned int*
                                          bool support_win32_acceptex = false);
 /**
  * @brief   create_socket and connect_socket_addr
- * @param   socket_t*   socket  [out]
- * @param   const char* address [in]
- * @param   uint16      port    [in]
- * @param   uint32      timeout [in] second
+ * @param[out] socket - (socket_t*)
+ * @param[in] address - (const char*)
+ * @param[in] port - (uint16)
+ * @param[in] timeout - (uint32) second
  * @error   error code (see error.hpp)
  */
 HOTPLACE_IO_API return_t connect_socket(socket_t* socket, const char* address, uint16 port, uint32 timeout);
 /**
  * @brief   connect to address
- * @param   socket_t            sock        [in]
- * @param   const sockaddr*     addr        [in]
- * @param   socklen_t           addrlen     [in]
- * @param   uint32              timeout     [in]
+ * @param[in] sock - (socket_t)
+ * @param[in] addr - (const sockaddr*)
+ * @param[in] addrlen - (socklen_t)
+ * @param[in] timeout - (uint32)
  */
 HOTPLACE_IO_API return_t connect_socket_addr(socket_t sock, const sockaddr* addr, socklen_t addrlen, uint32 timeout);
 /**
  * @brief   disconnect
- * @param   socket_t    sock    [in]
- * @param   bool        onoff   [in]
- * @param   uint16      linger  [in]
+ * @param[in] sock - (socket_t)
+ * @param[in] onoff - (bool)
+ * @param[in] linger - (uint16)
  */
 HOTPLACE_IO_API return_t close_socket(socket_t sock, bool onoff, uint16 linger);
 
@@ -86,9 +86,9 @@ enum SOCK_WAIT_FLAGS {
 };
 /**
  * @brief   wait
- * @param   socket_t    sock            [in]
- * @param   uint32      milliSeconds    [in]
- * @param   uint32      flags           [in] see SOCK_WAIT_FLAGS
+ * @param[in] sock - (socket_t)
+ * @param[in] milliSeconds - (uint32)
+ * @param[in] flags - (uint32) see SOCK_WAIT_FLAGS
  */
 HOTPLACE_IO_API return_t wait_socket(socket_t sock, uint32 milliSeconds, uint32 flags);
 
@@ -96,17 +96,17 @@ HOTPLACE_IO_API return_t set_sock_nbio(socket_t sock, uint32 nbio_mode);
 
 /**
  * @brief   sockaddr_storage
- * @param   sockaddr_storage_t* storage [out]
- * @param   const char* address [in]
- * @param   uint16 port [in]
+ * @param[out] storage - (sockaddr_storage_t*)
+ * @param[in] address - (const char*)
+ * @param[in] port - (uint16)
  */
 HOTPLACE_IO_API return_t addr_to_sockaddr(sockaddr_storage_t* storage, const char* address, uint16 port);
 HOTPLACE_IO_API void sockaddr_string(const sockaddr_storage_t& addr, std::string& address);
 
 /**
  * @brief   type of socket
- * @param   socket_t sock [in]
- * @param   int& type [out]
+ * @param[in] sock - (socket_t)
+ * @param[out] type - (int&)
  * @sample
  *          int socktype = 0;
  *          typeof_socket(listenfd, socktype);

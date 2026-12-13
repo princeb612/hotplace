@@ -44,8 +44,8 @@ class HOTPLACE_IO_API cbor_array : public cbor_object {
 
     /*
      * @brief   add
-     * @param   cbor_object* object [in]
-     * @param   cbor_object* extra [inopt] ignored
+     * @param[in] object - (cbor_object*)
+     * @param[in] extra - (cbor_object* optional) ignored
      * @return  error code (see error.hpp)
      */
     virtual return_t join(cbor_object* object, cbor_object* extra = nullptr);

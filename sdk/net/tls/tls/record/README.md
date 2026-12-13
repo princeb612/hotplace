@@ -5,7 +5,7 @@
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
@@ -126,7 +126,7 @@ A TLS 1.2 renegotiation refusal using warning-level no_renegotiation can restore
 
 ### Negotiated record_size_limit and record overflow
 
-After decryption, the record path checks the plaintext length against the peer's advertised receive limit stored for the opposite direction. If the protected record exceeds that limit, the session queues fatal record_overflow and returns an overflow result. This is separate from the implementation's absolute record/ciphertext bound checked while parsing the record header. The extension value is a peer receive limit, not a local transmit limit copied into both directions.
+After decryption, the record path checks the plaintext length against the peer's advertised receive limit stored for the opposite direction. If the protected record exceeds that limit, the session queues fatal record_overflow and returns an overflow result. This is separate from the implementation's absolute record/ciphertext bound checked while parsing the record header. The extension value is a peer receive limit, not a local transmit limit copied into both directions. For TLS 1.2 application-data writes, the peer's receive limit is also checked before encryption. An over-limit refusal restores the output buffer and does not consume the record sequence or terminalize the session; failures after serialization/protection state has begun retain the fail-closed behavior.
 
 ```text
 record from peer direction
@@ -157,6 +157,21 @@ The record reader distinguishes accepted 0-RTT from ciphertext that belongs to a
 - Once inner plaintext is available, the final non-zero byte identifies the TLSInnerPlaintext content type. Alert/handshake/application dispatch then applies its own session-state checks.
 
 This is record-layer handling around 0-RTT rejection, not a promise that rejected application data is accepted or delivered.
+
+### Protocol-specific ciphertext ceilings and DTLS parser rollback
+
+The absolute record-size ceiling depends on the wire protocol and is separate from the negotiated peer receive limit:
+
+| Record family | Absolute body/ciphertext ceiling |
+|---|---:|
+| TLS plaintext | 2^14 bytes |
+| TLS 1.2 ciphertext | 2^14 + 2048 bytes |
+| TLS 1.3 ciphertext | 2^14 + 256 bytes |
+| DTLS 1.2 record length | 2^14 bytes, including ciphertext |
+
+The negotiated record_size_limit constrains plaintext after decryption; the absolute ceiling constrains the encoded record body. Do not use one value as a substitute for the other. DTLS 1.3 also parses a unified header whose protected sequence and ciphertext are bounded by that record's declared end, not by the remainder of the enclosing UDP datagram.
+
+For DTLS, the record reader stages the parsed epoch and record sequence while decoding the body. If the body is malformed before it has been fully parsed, the reader restores the previous epoch/sequence and returns the caller's cursor to the beginning of that record. A rejected record therefore cannot commit its header state or leave the next parser positioned in the middle of its bytes. A fully consumed record that requests a protocol retry, such as an HRR-triggering ClientHello, preserves the consumed cursor so the caller can discard that complete record.
 
 ### Alert state and connection retirement
 

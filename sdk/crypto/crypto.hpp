@@ -40,13 +40,13 @@ class crypt_t {
     virtual ~crypt_t() = default;
     /**
      * @brief create a context handle
-     * @param crypt_context_t** handle [out]
-     * @param crypt_algorithm_t algorithm [in]
-     * @param crypt_mode_t mode [in]
-     * @param const unsigned char* key [in]
-     * @param size_t size_key [in]
-     * @param const unsigned char* iv [in]
-     * @param size_t size_iv [in]
+     * @param[out] handle - (crypt_context_t**)
+     * @param[in] algorithm - (crypt_algorithm_t)
+     * @param[in] mode - (crypt_mode_t)
+     * @param[in] key - (const unsigned char*)
+     * @param[in] size_key - (size_t)
+     * @param[in] iv - (const unsigned char*)
+     * @param[in] size_iv - (size_t)
      * @return error code (see error.hpp)
      * @example
      *        crypt_context_t* handle = nullptr;
@@ -57,44 +57,44 @@ class crypt_t {
                           size_t size_iv) const = 0;
     /**
      * @brief create a context handle (symmetric)
-     * @param crypt_context_t** handle [out]
-     * @param crypt_algorithm_t algorithm [in]
-     * @param crypt_mode_t mode [in]
-     * @param const binary_t& key [in]
-     * @param const binary_t& iv [in]
+     * @param[out] handle - (crypt_context_t**)
+     * @param[in] algorithm - (crypt_algorithm_t)
+     * @param[in] mode - (crypt_mode_t)
+     * @param[in] key - (const binary_t&)
+     * @param[in] iv - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t open(crypt_context_t** handle, crypt_algorithm_t algorithm, crypt_mode_t mode, const binary_t& key, const binary_t& iv) const = 0;
     /**
      * @brief create a context handle (symmetric)
-     * @param crypt_context_t** handle [out]
-     * @param const char* cipher [in] ex. "aes-128-cbc"
-     * @param const binary_t& key [in]
-     * @param const binary_t& iv [in]
+     * @param[out] handle - (crypt_context_t**)
+     * @param[in] cipher - (const char*) ex. "aes-128-cbc"
+     * @param[in] key - (const binary_t&)
+     * @param[in] iv - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t open(crypt_context_t** handle, const char* cipher, const unsigned char* key, size_t size_key, const unsigned char* iv, size_t size_iv) const = 0;
     virtual return_t open(crypt_context_t** handle, const char* cipher, const binary_t& key, const binary_t& iv) const = 0;
     /**
      * @brief destroy a context handle
-     * @param crypt_context_t* handle [in]
+     * @param[in] handle - (crypt_context_t*)
      * @return error code (see error.hpp)
      */
     virtual return_t close(crypt_context_t* handle) const = 0;
     /**
      * @brief set
-     * @param crypt_context_t* handle [in]
-     * @param crypt_ctrl_t id [in]
-     * @param uint16 param [in]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] id - (crypt_ctrl_t)
+     * @param[in] param - (uint16)
      */
     virtual return_t set(crypt_context_t* handle, crypt_ctrl_t id, uint16 param) const = 0;
     /**
      * @brief encrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* plaintext [in]
-     * @param size_t plainsize [in]
-     * @param unsigned char** ciphertext [out] call free_data to free
-     * @param size_t* ciphersize [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const unsigned char*)
+     * @param[in] plainsize - (size_t)
+     * @param[out] ciphertext - (unsigned char**) call free_data to free
+     * @param[out] ciphersize - (size_t*)
      * @return error code (see error.hpp)
      * @example
      *        crypt.encrypt(handle, plaintext, plainsize, &ciphertext, &ciphersize);
@@ -103,19 +103,19 @@ class crypt_t {
     virtual return_t encrypt(crypt_context_t* handle, const unsigned char* plaintext, size_t plainsize, unsigned char** ciphertext, size_t* ciphersize) const = 0;
     /**
      * @brief encrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* plaintext [in]
-     * @param size_t plainsize [in]
-     * @param binary_t& ciphertext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const unsigned char*)
+     * @param[in] plainsize - (size_t)
+     * @param[out] ciphertext - (binary_t&)
      * @return error code (see error.hpp)
      * @example
      */
     virtual return_t encrypt(crypt_context_t* handle, const unsigned char* plaintext, size_t plainsize, binary_t& ciphertext) const = 0;
     /**
      * @brief encrypt
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& plaintext [in]
-     * @param binary_t& ciphertext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const binary_t&)
+     * @param[out] ciphertext - (binary_t&)
      * @return error code (see error.hpp)
      * @example
      */
@@ -123,33 +123,33 @@ class crypt_t {
 
     /**
      * @brief encrypt (GCM)
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* plaintext
-     * @param size_t plainsize [in]
-     * @param binary_t& ciphertext [out]
-     * @param const binary_t& aad [in]
-     * @param binary_t& tag [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const unsigned char*)
+     * @param[in] plainsize - (size_t)
+     * @param[out] ciphertext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[out] tag - (binary_t&)
      */
     virtual return_t encrypt(crypt_context_t* handle, const unsigned char* plaintext, size_t plainsize, binary_t& ciphertext, const binary_t& aad,
                              binary_t& tag) const = 0;
     /**
      * @brief encrypt (GCM/CCM)
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& plaintext [in]
-     * @param binary_t& ciphertext [out]
-     * @param const binary_t& aad [in]
-     * @param binary_t& tag [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] plaintext - (const binary_t&)
+     * @param[out] ciphertext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[out] tag - (binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t encrypt(crypt_context_t* handle, const binary_t& plaintext, binary_t& ciphertext, const binary_t& aad, binary_t& tag) const = 0;
 
     /**
      * @brief decrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* ciphertext [in]
-     * @param size_t ciphersize [in]
-     * @param unsigned char** plaintext [out]
-     * @param size_t* plainsize [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const unsigned char*)
+     * @param[in] ciphersize - (size_t)
+     * @param[out] plaintext - (unsigned char**)
+     * @param[out] plainsize - (size_t*)
      * @return error code (see error.hpp)
      * @example
      *        crypt.decrypt(handle, ciphertext, ciphersize, &data_decrypted, &size_decrypted);
@@ -158,48 +158,48 @@ class crypt_t {
     virtual return_t decrypt(crypt_context_t* handle, const unsigned char* ciphertext, size_t ciphersize, unsigned char** plaintext, size_t* plainsize) const = 0;
     /**
      * @brief decrypt
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* ciphertext [in]
-     * @param size_t ciphersize [in]
-     * @param binary_t& plaintext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const unsigned char*)
+     * @param[in] ciphersize - (size_t)
+     * @param[out] plaintext - (binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t decrypt(crypt_context_t* handle, const unsigned char* ciphertext, size_t ciphersize, binary_t& plaintext) const = 0;
     /**
      * @brief decrypt
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& ciphertext [in]
-     * @param binary_t& plaintext [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const binary_t&)
+     * @param[out] plaintext - (binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t decrypt(crypt_context_t* handle, const binary_t& ciphertext, binary_t& plaintext) const = 0;
 
     /**
      * @brief decrypt (GCM/CCOM)
-     * @param crypt_context_t* handle [in]
-     * @param const unsigned char* ciphertext [in]
-     * @param size_t ciphersize [in]
-     * @param binary_t& plaintext [out]
-     * @param const binary_t& aad [in]
-     * @param const binary_t& tag [in]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const unsigned char*)
+     * @param[in] ciphersize - (size_t)
+     * @param[out] plaintext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[in] tag - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t decrypt(crypt_context_t* handle, const unsigned char* ciphertext, size_t ciphersize, binary_t& plaintext, const binary_t& aad,
                              const binary_t& tag) const = 0;
     /**
      * @brief decrypt (GCM/CCOM)
-     * @param crypt_context_t* handle [in]
-     * @param const binary_t& ciphertext [in]
-     * @param binary_t& plaintext [out]
-     * @param const binary_t& aad [in]
-     * @param const binary_t& tag [in]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] ciphertext - (const binary_t&)
+     * @param[out] plaintext - (binary_t&)
+     * @param[in] aad - (const binary_t&)
+     * @param[in] tag - (const binary_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t decrypt(crypt_context_t* handle, const binary_t& ciphertext, binary_t& plaintext, const binary_t& aad, const binary_t& tag) const = 0;
 
     /**
      * @brief free
-     * @param unsigned char* data [in]
+     * @param[in] data - (unsigned char*)
      * @return error code (see error.hpp)
      */
     virtual return_t free_data(unsigned char* data) const = 0;
@@ -211,9 +211,9 @@ class crypt_t {
     virtual crypt_poweredby_t get_type() const = 0;
     /**
      * @brief query
-     * @param crypt_context_t* handle [in]
-     * @param size_t cmd [in] 1 key size, 2 iv size
-     * @param size_t& value [out]
+     * @param[in] handle - (crypt_context_t*)
+     * @param[in] cmd - (size_t) 1 key size, 2 iv size
+     * @param[out] value - (size_t&)
      * @return error code (see error.hpp)
      */
     virtual return_t query(crypt_context_t* handle, size_t cmd, size_t& value) const = 0;
@@ -226,10 +226,10 @@ class hash_t {
     virtual ~hash_t() = default;
     /**
      * @brief open (hash, HMAC, CMAC)
-     * @param hash_context_t** handle [out]
-     * @param hash_algorithm_t alg [in]
-     * @param const unsigned char* key [inopt]
-     * @param size_t keysize [inopt]
+     * @param[out] handle - (hash_context_t**)
+     * @param[in] alg - (hash_algorithm_t)
+     * @param[in] key - (const unsigned char* optional)
+     * @param[in] keysize - (size_t optional)
      * @return error code (see error.hpp)
      * @example
      *    binary_t hash_data;
@@ -271,11 +271,11 @@ class hash_t {
     virtual return_t open(hash_context_t** handle, hash_algorithm_t alg, const binary_t& key) const = 0;
     /**
      * @brief open (CMAC)
-     * @param hash_context_t** handle [out]
-     * @param crypt_algorithm_t alg [in]
-     * @param crypt_mode_t mode [in]
-     * @param const unsigned char* key [in]
-     * @param size_t keysize [in]
+     * @param[out] handle - (hash_context_t**)
+     * @param[in] alg - (crypt_algorithm_t)
+     * @param[in] mode - (crypt_mode_t)
+     * @param[in] key - (const unsigned char*)
+     * @param[in] keysize - (size_t)
      * @return error code (see error.hpp)
      */
     virtual return_t open(hash_context_t** handle, crypt_algorithm_t alg, crypt_mode_t mode, const unsigned char* key, size_t keysize) const = 0;
@@ -285,13 +285,13 @@ class hash_t {
     virtual return_t open(hash_context_t** handle, crypt_algorithm_t alg, crypt_mode_t mode, const binary_t& key) const = 0;
     /**
      * @brief close
-     * @param hash_context_t* handle [in]
+     * @param[in] handle - (hash_context_t*)
      * @return error code (see error.hpp)
      */
     virtual return_t close(hash_context_t* handle) const = 0;
     /**
      * @brief initialize a new digest operation
-     * @param hash_context_t* handle [in]
+     * @param[in] handle - (hash_context_t*)
      * @return error code (see error.hpp)
      * @example
      *        hash.init(handle);
@@ -302,9 +302,9 @@ class hash_t {
     virtual return_t init(hash_context_t* handle) const = 0;
     /**
      * @brief update
-     * @param hash_context_t* handle [in]
-     * @param const byte_t* data [out]
-     * @param size_t datasize [in]
+     * @param[in] handle - (hash_context_t*)
+     * @param[in] data - (const byte_t*)
+     * @param[in] datasize - (size_t)
      * @return error code (see error.hpp)
      * @example
      *        hash.init(handle);
@@ -331,9 +331,9 @@ class hash_t {
 
     /**
      * @brief get
-     * @param hash_context_t* handle [in]
-     * @param byte_t** data [out]
-     * @param size_t * datasize [out] call free_data to free
+     * @param[in] handle - (hash_context_t*)
+     * @param[out] data - (byte_t**)
+     * @param[out] datasize - (size_t *) call free_data to free
      * @return error code (see error.hpp)
      * @example
      *        hash.init(handle);
@@ -344,16 +344,16 @@ class hash_t {
     virtual return_t finalize(hash_context_t* handle, byte_t** data, size_t* datasize) const = 0;
     /**
      * @brief finalize
-     * @param hash_context_t* handle [in]
-     * @param binary_t& hash [out]
+     * @param[in] handle - (hash_context_t*)
+     * @param[out] hash - (binary_t&)
      */
     virtual return_t finalize(hash_context_t* handle, binary_t& hash) const = 0;
     /**
      * @brief get
-     * @param hash_context_t* handle [in]
-     * @param const byte_t* source_data [in]
-     * @param size_t source_size [in]
-     * @param binary_t& output [out]
+     * @param[in] handle - (hash_context_t*)
+     * @param[in] source_data - (const byte_t*)
+     * @param[in] source_size - (size_t)
+     * @param[out] output - (binary_t&)
      * @return error code (see error.hpp)
      * @example
      *        hash.hash(handle, input_data, input_size, output);
@@ -361,7 +361,7 @@ class hash_t {
     virtual return_t hash(hash_context_t* handle, const byte_t* source_data, size_t source_size, binary_t& output) const = 0;
     /**
      * @brief free
-     * @param void* data [in]
+     * @param[in] data - (void*)
      * @return error code (see error.hpp)
      */
     virtual return_t free_data(void* data) const = 0;

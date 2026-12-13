@@ -6,7 +6,7 @@ The documents here are not replacements for the source-tree `README.md` files an
 
 ## Source Baseline
 
-- Source revision: 1146 (incremental review; each document records its own verified coverage)
+- Source revision: 1149 (incremental review; each document records its own verified coverage)
 - Review scope: source-tree architecture and development relationships
 - Companion study area: `/docs`
 - Source-tree documentation: directory/module `README.md` and topic Markdown files
@@ -70,8 +70,8 @@ It does not use an Edition number. Its baseline is simply the source revision be
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace architecture review                 │
-│ Revision 1146                                │
-│ Source base : Revision 1146                  │
+│ Revision 1149                                │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — architecture, evolution & relationships    │
 └──────────────────────────────────────────────┘
@@ -292,6 +292,10 @@ binary construction
 
 Hotplace repeatedly needs small, purpose-specific binary construction mechanisms. The review records the common pattern without forcing them into one generic serialization framework.
 
+
+**Current source basis: Revision 1149**
+
+The current payload reader applies reference multipliers during size calculation but not in the non-encoded variable-field read path. The ordinary payload testcase uses unscaled references and does not cover `multiple > 1`; see the review document for the precise boundary.
 ---
 
 ### `network-session-architecture.md`
@@ -326,6 +330,80 @@ multiplexer
 **Architectural point**
 
 The review separates hotplace's transport/session abstraction from protocol-specific stream semantics. In particular, a QUIC stream is not automatically identical to a hotplace `network_stream`.
+
+**Current source basis: Revision 1149**
+
+The common `network_server` path actively manages stream and DTLS datagram sessions, while the generic QUIC accessor is declaration-only and is not wired into this manager. The audit also records a protocol-registry removal defect: `network_protocol_group::remove()` releases the stored reference without erasing the entry, so it is not a safe unregister path in the current source.
+
+---
+
+### `http-server-integration.md`
+
+**Primary relationship**
+
+```text
+http_server_builder
+       │
+       ▼
+caller-selected server_socket_adapter
+       │
+       ├── OpenSSL
+       └── Trial
+       │
+       ▼
+network_server / network_session
+       │
+       ▼
+HTTP/1.1 / HTTP/2 request dispatch
+       │
+       X
+HTTP/3 frame / QPACK / request dispatch
+```
+
+**Source-tree connections**
+
+- `sdk/net/http/http_server_builder.*`
+- `sdk/net/http/http_server.*`
+- `sdk/net/basic/server_socket_adapter.*`
+- `sdk/net/basic/server_socket_builder.*`
+- `sdk/net/server/network_server.*`
+- `sdk/net/http/http3/` and `sdk/net/http/qpack/`
+
+**Architectural point**
+
+The builder receives its adapter from the caller; OpenSSL and Trial are
+sibling backends beneath the common Net server abstraction. The current HTTP
+server dispatch path registers HTTP/1.1 and optional HTTP/2, while the HTTP/3
+listener/ALPN configuration is not connected to HTTP/3 request consumption.
+The review also records that `enable_h1(false)` does not suppress the
+unconditional HTTP/1.1 protocol registration and dispatch check.
+
+---
+
+### HTTP Server → Net adapter → protocol dispatch
+
+```text
+http_server_builder
+       │
+       ▼
+caller-selected adapter
+  ┌────┴────┐
+OpenSSL   Trial
+  └────┬────┘
+       ▼
+network_server / session
+       │
+       ├── HTTP/1.1
+       ├── HTTP/2
+       └── HTTP/3 listener configuration
+                X
+          HTTP/3 request dispatch
+```
+
+The adapter choice is beneath the shared Net server abstraction. Listener
+configuration and ALPN do not prove that a matching HTTP application
+consumer exists; the current HTTP/3 path stops before frame/QPACK request
+dispatch.
 
 ---
 
@@ -411,6 +489,29 @@ They intersect at the point where protocol identifiers refer to cryptographic me
   - Confirms the trial ClientHello composer receives only `tls_flag_support` entries from `tls_advisor::enum_cipher_suites()`; the later `tls_flag_secure` mask bit is redundant and does not advertise secure-only entries.
 
 ---
+
+### `cose-partial-iv.md`
+
+**Primary relationship**
+
+```text
+COSE context IV
+      │
+      ├── Partial IV from unprotected header
+      │
+      ▼
+left-pad to IV length
+      │
+      ▼
+XOR → message IV
+```
+
+**Source-backed boundary**
+
+The current encryption path pads the Partial IV but combines it with the
+context IV using OR rather than the RFC-described XOR. The corresponding MAC
+block is commented out. The RFC 8152 C.4.2 Partial IV vector exists in the
+test tree; the review does not claim that it was executed.
 
 ### `authenticode-verification.md`
 
@@ -553,7 +654,7 @@ Explains the comparison boundary between hotplace's trial TLS/DTLS protocol logi
 **Current basis**
 
 - Reviewer attribution: ChatGPT (GPT-6)
-- Source base : Revision 1132
+- Source base : Revision 1149
 - The interoperability model is bidirectional: `tlsserver` ↔ OpenSSL `s_client` and Hotplace `netclient` ↔ OpenSSL `s_server`, with both the default OpenSSL adapter and `-T` Trial adapter considered at the Hotplace endpoint. Retained artifacts explicitly cover the Trial server/`s_client` case and Trial client/`s_server` raw external-PSK case; OpenSSL-adapter alternatives require their own run transcripts/captures before being called verified.
 
 ---
@@ -765,7 +866,7 @@ Each review document should identify the source revision it describes. The curre
 For the current review package:
 
 ```text
-Source Baseline: Revision 1146
+Source Baseline: Revision 1149
 ```
 
 When the implementation changes materially:
@@ -786,7 +887,7 @@ In particular, parser production names, ASN.1 loader capabilities, protocol reso
 
 ## 8. Current Review Status
 
-The review package now uses Revision 1146 as its workspace source baseline, while individual documents retain the source revision actually re-audited. The earlier review pass checked all thirteen review documents against Revision 1132. This continuation pass re-audits the three TLS-related cross-cutting documents—`tls-dtls-quic-development-path.md`, `crypto-advisor-tls-advisor.md`, and `trial-openssl-comparison.md`—against Revision 1146; the other ten review documents retain their Revision 1132 source bases. Historical implementation milestones remain identified in each document's narrative rather than being mistaken for its current source basis. The revision-specific evidence is listed individually:
+The review package uses Revision 1149 as its workspace source baseline, while each review document records the source revision actually re-audited. The initial review pass established the original thirteen-document set at Revision 1132. Later passes re-audited the TLS/DTLS/QUIC development path and Trial/OpenSSL comparison, then added the advisor, binary-construction, network-session, HTTP-server, and COSE Partial IV reviews at Revision 1149. This pass re-audits the ASN.1 constraint/set model, ASN.1 parser/semantic/runtime path, parser evolution, Authenticode verification, and module-linkage/shared-build boundary against Revision 1149. The project-wide `project-review.md`, `capability-gap-assessment.md`, and `repository-evidence-audit.md` retain their original Revision 1132 assessment as historical context and include separate Revision 1149 evidence addenda. Historical milestones remain in the topic narratives; they are not substitutes for each document's current source baseline. The revision-specific evidence is listed individually:
 
 - **Revision 1112** — Introduces the SDK API export/import declarations and records the initial MinGW64 shared-build checkpoint.
 - **Revision 1113** — Adds per-module API visibility and related build/Windows portability adjustments.
@@ -796,10 +897,10 @@ The review package now uses Revision 1146 as its workspace source baseline, whil
 - **Revision 1122** — Advances the specialization/instantiation implementation and records sanitizer, Valgrind, and Application Verifier checks; it also removes the future/promise behavior from `t_value<T>`, leaving it as an immediate named-value holder.
 - **Revision 1123** — Reconstructs parameterized definitions and formal parameter lists in the loader/publisher path.
 - **Revision 1124** — Adds state-guided actual-argument collection and a tested publisher specialization/representation path.
-- **Revision 1125** — Adds move-aware ASN.1 parameterized specialization and named OID arc/dictionary reconstruction work. This remains the latest ASN.1 implementation milestone identified in the public changelog through BUILD 1132; the ASN.1 study and review documents have been rechecked against the current Revision 1132 source.
-- **Revision 1132** — Publishes and verifies TLS 1.3 PSK binder hash agility, PSK identity/binder and key-exchange-mode validation, and 0-RTT eligibility/acceptance with independent pending/rejected ciphertext bounds. The TLS → DTLS → QUIC development-path review retains this as a historical checkpoint and is now re-audited through Revision 1146.
+- **Revision 1125** — Adds move-aware ASN.1 parameterized specialization and named OID arc/dictionary reconstruction work. The Revision 1149 source recheck found no later ASN.1 feature milestone in the inspected source path; the parser, semantic publisher, module, and selected parameterized testcase boundaries remain as described in the current reviews. Study documents retain their own older source markers until their complete topic claims are separately re-audited.
+- **Revision 1132** — Publishes and verifies TLS 1.3 PSK binder hash agility, PSK identity/binder and key-exchange-mode validation, and 0-RTT eligibility/acceptance with independent pending/rejected ciphertext bounds. The TLS → DTLS → QUIC development-path review retains this as a historical checkpoint and is now re-audited through Revision 1149.
 
-The ASN.1 parser/runtime review records its progression while keeping the demonstrated testcase boundary explicit. The TLS development-path review now records both the Revision 1132 PSK/0-RTT checkpoint and the source-backed lifecycle/PQC changes through Revision 1146. The advisor review records current group-capability filtering, and the Trial/OpenSSL review records the sibling adapter boundary. Other review topics retain their earlier Revision 1132 source bases until they are individually re-audited.
+The ASN.1 parser/runtime and parser-evolution reviews now use Revision 1149 source evidence while keeping the demonstrated parameterized-test boundary explicit. The parser/runtime review also records unchecked intermediate return values in the file-loader and `add_schema()` call paths as a source-review caveat, without changing implementation. The constraint/set review rechecks the generic set facade and ASN.1 constraint evaluator; the Authenticode review rechecks the PE-only plugin, OpenSSL PKCS#7/X.509 path, CRL handling, and narrow signer timestamp exception; the module-linkage review confirms the current static/shared defaults and per-module export/import declarations. The TLS development-path review records the Revision 1132 PSK/0-RTT checkpoint and the Revision 1149 imported-PSK, cache-expiration, selected-identity, PQC/KeyUpdate, and secret-lifecycle boundaries. The Trial/OpenSSL review preserves the sibling-adapter distinction and does not infer imported-PSK parity across adapters. The advisor review records current group-capability filtering. The COSE review records the Partial IV OR/XOR discrepancy and commented MAC combination path. The HTTP server review records caller-owned adapter selection, the HTTP/1.1 option/dispatch mismatch, and the HTTP/3 listener-versus-request-consumer boundary.
 
 ```text
 1. Parser evolution
@@ -810,10 +911,12 @@ The ASN.1 parser/runtime review records its progression while keeping the demons
 6. TLS / DTLS / QUIC development path
 7. crypto_advisor / tls_advisor / OpenSSL relationship
 8. Authenticode cross-cutting verification path
-9. Module linkage and shared-build boundary
+9. HTTP server adapter / protocol-dispatch boundary
+10. COSE Partial IV nonce-construction boundary
+11. Module linkage and shared-build boundary
 ```
 
-These nine review axes form the current architecture-review map. The module-linkage/shared-build boundary's feature origin remains Revisions 1112–1113; the ASN.1 parser/runtime implementation milestone remains Revision 1125. The four supplementary documents (`capability-gap-assessment.md`, `project-review.md`, `repository-evidence-audit.md`, and `trial-openssl-comparison.md`) connect project-wide review conclusions to public repository evidence and comparison boundaries. Three TLS-related review documents have been rechecked at Source base Revision 1146; the other ten retain Source base Revision 1132.
+These eleven review axes form the current architecture-review map. The module-linkage/shared-build boundary's feature origin remains Revisions 1112–1113; the latest ASN.1 implementation milestone in the inspected source remains Revision 1125. All eleven topic review documents have Source base Revision 1149. The three project-wide supplementary assessments (`capability-gap-assessment.md`, `project-review.md`, and `repository-evidence-audit.md`) retain Revision 1132 as their original assessment baseline and carry separate Revision 1149 addenda.
 
 The next review pass should therefore focus on **cross-referencing and correction**, rather than automatically creating another document for every subsystem.
 
@@ -822,7 +925,7 @@ The next review pass should therefore focus on **cross-referencing and correctio
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace architecture review                 │
-│ Revision 1146                                │
+│ Revision 1149                                │
 │ Documented with GPT-6                        │
 │ — architecture, evolution & relationships    │
 └──────────────────────────────────────────────┘

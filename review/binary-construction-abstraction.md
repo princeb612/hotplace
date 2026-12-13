@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1132
-- Source base : Revision 1132
+- Source revision: 1149
+- Source base : Revision 1149
 
 ## 1. Perspective
 
@@ -95,6 +95,38 @@ From the current perspective, it is therefore more accurate to view payload not 
 but as:
 
 > a common abstraction for binary payload/layout representations used by protocols.
+
+---
+
+## 4.1 Length-Reference Multiplier Boundary
+
+The current source has a mismatch between payload size calculation and the
+non-encoded binary/string/bignumber read path when a reference multiplier is
+greater than one.
+
+- `payload_member::get_space()`, `get_capacity()`, and
+  `get_reference_value()` multiply the referenced integer by
+  `_refmulti`.
+- In `payload_member::doread()`, the non-integer branch obtains the
+  referenced value directly from the reference member's variant (or encoded
+  value) and does not apply `_refmulti`.
+- `payload::read()` uses `get_reference_value()` to determine the reserved
+  field size and layout offset, then delegates actual extraction to
+  `doread()`.
+
+For a non-encoded reference with `multiple > 1`, the layout estimate and the
+number of bytes copied into the field can therefore differ. This is not a
+general failure of ordinary one-to-one length references; it is a specific
+multiplier path that needs its own correction and regression case.
+
+The current `test_payload_read()` uses the default multiplier and checks a
+single byte-count reference. The conditional-group examples in
+`testcase_payload.cpp` and the QUIC payload examples in
+`testcase_payload_quic.cpp` also use unscaled references. Neither file
+passes `multiple > 1` to `set_reference_value()`.
+
+This is a source-review finding only. No source correction or test execution
+was performed in this documentation pass.
 
 ---
 

@@ -2,7 +2,8 @@
 /**
  * @file   http2_frame_push_promise.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   HTTP/2 PUSH_PROMISE frame containing the promised stream identifier and
+ *         a fragment of the associated request header block.
  *
  * Revision History
  * Date         Name                Description
@@ -17,7 +18,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief   push_promise (PP) frame
+ * @brief   HTTP/2 PUSH_PROMISE frame.
+ * @details Announces a server-initiated promised stream on the associated parent
+ *          stream. Its compressed request headers may continue in CONTINUATION frames.
  * @see
  *          RFC 7540 6.6. PUSH_PROMISE
  */
@@ -29,6 +32,7 @@ class HOTPLACE_NET_API http2_frame_push_promise : public http2_frame {
 
     virtual void dump(stream_t* s);
 
+    /** @brief Set the HPACK-encoded request header-block fragment. */
     void set_fragment(const binary_t& fragment);
     const binary_t& get_fragment() const;
 

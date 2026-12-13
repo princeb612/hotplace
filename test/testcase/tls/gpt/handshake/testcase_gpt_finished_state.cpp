@@ -34,6 +34,74 @@ static void configure_tls13_finished_application_epoch(tls_session& session) {
     session.set_recordno(from_client, 9);
 }
 
+static return_t seed_tls13_finished_keyshare_material(tls_session& session) {
+    auto& protection = session.get_tls_protection();
+    auto& keyshare = protection.get_key();
+    crypto_keyexchange keyexchange;
+    return_t ret = keyexchange.keygen(tls_group_t::ffdhe2048, &keyshare, KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    const EVP_PKEY* pkey = keyshare.find(KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE);
+    if (nullptr == pkey) {
+        return errorcode_t::not_found;
+    }
+
+    const char* aliases[] = {
+        KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC,
+        KID_TLS_SERVERHELLO_KEYSHARE_PRIVATE,
+        KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC,
+    };
+    for (const auto alias : aliases) {
+        ret = keyshare.add((EVP_PKEY*)pkey, alias, true);
+        if (errorcode_t::success != ret) {
+            return ret;
+        }
+    }
+
+    protection.get_secrets().assign(tls_secret_t::shared_secret, binary_t(32, 0x5a));
+    protection.get_protection_context().add_keyshare_group(tls_group_t::ffdhe2048);
+    return errorcode_t::success;
+}
+
+static void assert_tls13_finished_keyshare_material_retained(tls_session& session, const char* message) {
+    auto& protection = session.get_tls_protection();
+    auto& keyshare = protection.get_key();
+    const char* aliases[] = {
+        KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE,
+        KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC,
+        KID_TLS_SERVERHELLO_KEYSHARE_PRIVATE,
+        KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC,
+    };
+    for (const auto alias : aliases) {
+        _test_case.assert(nullptr != keyshare.find(alias), __FUNCTION__, message);
+    }
+    _test_case.assert(false == protection.get_secrets().get(tls_secret_t::shared_secret).empty(), __FUNCTION__,
+                      "retain the ephemeral shared secret until Server Finished");
+    size_t keyshare_groups = 0;
+    protection.get_protection_context().for_each_keyshare_groups([&](tls_group_t, bool*) { ++keyshare_groups; });
+    _test_case.assert(1 == keyshare_groups, __FUNCTION__, "retain key-share group tracking until Server Finished");
+}
+
+static void assert_tls13_finished_keyshare_material_retired(tls_session& session, const char* message) {
+    auto& protection = session.get_tls_protection();
+    auto& keyshare = protection.get_key();
+    const char* aliases[] = {
+        KID_TLS_CLIENTHELLO_KEYSHARE_PRIVATE,
+        KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC,
+        KID_TLS_SERVERHELLO_KEYSHARE_PRIVATE,
+        KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC,
+    };
+    for (const auto alias : aliases) {
+        _test_case.assert(nullptr == keyshare.find(alias), __FUNCTION__, message);
+    }
+    _test_case.assert(protection.get_secrets().get(tls_secret_t::shared_secret).empty(), __FUNCTION__, "erase the ephemeral shared secret after Server Finished");
+    size_t remaining_keyshare_groups = 0;
+    protection.get_protection_context().for_each_keyshare_groups([&](tls_group_t, bool*) { ++remaining_keyshare_groups; });
+    _test_case.assert(0 == remaining_keyshare_groups, __FUNCTION__, "clear key-share group tracking after Server Finished");
+}
+
 void test_finished_calculation_propagates_invalid_algorithm() {
     // Scenario under test: Finished verify_data calculation with an unsupported hash algorithm.
     // Action: configure a Finished calculation with an invalid digest identifier.
@@ -83,11 +151,18 @@ void test_tls13_finished_postprocess_unsupported_local_cipher_suite_is_terminal(
     session.get_keyvalue().set(session_client_psk_identity_count, 1);
     session.get_keyvalue().set(session_server_psk_selected_identity, 0);
 
+    return_t ret = seed_tls13_finished_keyshare_material(session);
+    _test_case.test(ret, __FUNCTION__, "seed ephemeral FFDHE material before the failed Server Finished");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
     finished_postprocess_probe finished(&session);
     const byte_t marker = 0;
-    return_t ret = finished.run_postprocess(from_server, &marker, sizeof(marker));
+    ret = finished.run_postprocess(from_server, &marker, sizeof(marker));
     _test_case.assert(errorcode_t::internal_error == ret, __FUNCTION__, "map an unsupported local cipher suite to internal_error");
 
+    assert_tls13_finished_keyshare_material_retained(session, "retain key-share material when Server Finished processing fails");
     _test_case.assert(0 == session.get_session_status(), __FUNCTION__, "reset handshake status after local Finished processing failure");
     _test_case.assert(tls_handshake_type_t::client_hello == session.get_session_info(from_server).get_status(), __FUNCTION__,
                       "reset the server handshake cursor after local Finished processing failure");
@@ -98,8 +173,8 @@ void test_tls13_finished_postprocess_unsupported_local_cipher_suite_is_terminal(
 }
 
 void test_tls13_finished_requires_cipher_suite() {
-    // Action: attempt to serialize TLS 1.3 Finished before negotiating a cipher suite.
     // Scenario under test: TLS 1.3 Finished without a negotiated cipher suite.
+    // Action: attempt to serialize Finished before negotiating a cipher suite.
     // Expected: fail before emitting a malformed empty Finished message.
     _test_case.begin("TLS 1.3 Finished requires a negotiated cipher suite");
 
@@ -195,6 +270,20 @@ void test_tls13_finished_application_epoch_integration() {
     configure_tls13_finished_application_epoch(writer);
     configure_tls13_finished_application_epoch(reader);
 
+    return_t ret = seed_tls13_finished_keyshare_material(writer);
+    _test_case.test(ret, __FUNCTION__, "seed writer with ephemeral FFDHE key-share material before Server Finished");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    ret = seed_tls13_finished_keyshare_material(reader);
+    _test_case.test(ret, __FUNCTION__, "seed reader with ephemeral FFDHE key-share material before Server Finished");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    assert_tls13_finished_keyshare_material_retained(writer, "retain writer key-share entries until outbound Server Finished");
+    assert_tls13_finished_keyshare_material_retained(reader, "retain reader key-share entries until inbound Server Finished");
+
     auto assert_server_key = [](tls_session& session, tls_secret_t expected_key, tls_secret_t expected_iv, const char* message) -> void {
         tls_secret_t actual_key{};
         tls_secret_t actual_iv{};
@@ -224,7 +313,7 @@ void test_tls13_finished_application_epoch_integration() {
     tls_record_application_data outgoing_finished(&writer);
     outgoing_finished << new tls_handshake_finished(&writer);
     binary_t finished_wire;
-    return_t ret = outgoing_finished.write(from_server, finished_wire);
+    ret = outgoing_finished.write(from_server, finished_wire);
     _test_case.test(ret, __FUNCTION__, "write Server Finished under handshake traffic key");
     if (errorcode_t::success != ret) {
         return;
@@ -239,6 +328,9 @@ void test_tls13_finished_application_epoch_integration() {
     }
     _test_case.assert(0 == reader.get_recordno(from_server), __FUNCTION__, "reset inbound sequence at Server Finished epoch transition");
     _test_case.assert(0 != (reader.get_session_status() & session_status_server_finished), __FUNCTION__, "record successful Server Finished");
+
+    assert_tls13_finished_keyshare_material_retired(writer, "erase writer key-share key entries after outbound Server Finished");
+    assert_tls13_finished_keyshare_material_retired(reader, "erase reader key-share key entries after inbound Server Finished");
 
     assert_server_key(writer, tls_secret_t::application_server_key, tls_secret_t::application_server_iv, "select application traffic key after outbound Server Finished");
     assert_server_key(reader, tls_secret_t::application_server_key, tls_secret_t::application_server_iv, "select application traffic key after inbound Server Finished");
@@ -408,146 +500,122 @@ void test_tls13_finished_application_epoch_integration() {
     _test_case.assert(1 == reader.get_recordno(from_client), __FUNCTION__, "consume client application epoch inbound sequence zero");
 }
 
-void test_tls_lightweight_session_default_retains_full_secret_store() {
-    _test_case.begin("TLS sessions retain full secret history by default");
+void test_tls13_finished_rejects_duplicate_main_handshake_message() {
+    // Scenario under test: a TLS 1.3 endpoint receives Finished twice in the main handshake.
+    // Action: evaluate the Finished read prerequisite after the corresponding Finished milestone is already committed.
+    // Expected: reject the duplicate as unexpected_message before verify_data processing.
+    _test_case.begin("TLS 1.3 rejects duplicate main-handshake Finished messages");
 
-    tls_session session;
-    auto& protection = session.get_tls_protection();
-    protection.set_tls_version(tls1_3);
-    protection.set_cipher_suite(0x1301);
-    auto& secrets = protection.get_secrets();
-    secrets.assign(tls_secret_t::early_secret, binary_t(32, 0x11));
-    secrets.assign(tls_secret_t::handshake, binary_t(32, 0x22));
-    secrets.assign(tls_secret_t::shared_secret, binary_t(32, 0x33));
+    class finished_preprocess_probe : public tls_handshake_finished {
+       public:
+        explicit finished_preprocess_probe(tls_session* session) : tls_handshake_finished(session) {}
+        return_t run_preprocess(tls_direction_t dir) { return do_preprocess(dir, tls_io_operation_t::read); }
+    };
 
-    session.update_session_statuses(session_status_server_finished | session_status_client_finished);
+    auto verify_duplicate = [](tls_direction_t dir, uint32 completed_status, tls_handshake_type_t cursor, const char* message) -> void {
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_3);
+        protection.set_cipher_suite(0x1301);
+        protection.set_flow(tls_flow_t::one_rtt);
+        session.update_session_statuses(session_status_server_hello | session_status_encrypted_extensions | completed_status);
+        session.get_keyvalue().set(session_client_psk_identity_count, 1);
+        session.get_keyvalue().set(session_server_psk_selected_identity, 0);
+        session.get_session_info(dir).set_status(cursor);
 
-    _test_case.assert(0 == session.get_keyvalue().get(session_conf_lightweight_session), __FUNCTION__, "keep lightweight-session configuration disabled by default");
-    _test_case.assert(32 == secrets.get(tls_secret_t::early_secret).size(), __FUNCTION__, "retain Early Secret in the default full session");
-    _test_case.assert(32 == secrets.get(tls_secret_t::handshake).size(), __FUNCTION__, "retain Handshake Secret in the default full session");
-    _test_case.assert(32 == secrets.get(tls_secret_t::shared_secret).size(), __FUNCTION__, "retain the shared secret in the default full session");
+        finished_preprocess_probe finished(&session);
+        return_t ret = finished.run_preprocess(dir);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, message);
+        _test_case.assert(1 == test_count_fatal_alert(session, dir, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for duplicate Finished");
+    };
+
+    verify_duplicate(from_server, session_status_server_finished, tls_handshake_type_t::finished, "reject a second Server Finished before verify_data processing");
+    verify_duplicate(from_client, session_status_server_finished | session_status_client_finished, tls_handshake_type_t::finished,
+                     "reject a second Client Finished before verify_data processing");
 }
 
-void test_tls13_lightweight_session_compacts_transient_secrets() {
-    _test_case.begin("TLS 1.3 lightweight sessions discard transient secrets and retain operational material");
+void test_tls13_finished_enforces_directional_prerequisites() {
+    // Scenario under test: TLS 1.3 Finished prerequisites depend on message direction and authentication mode.
+    // Action: exercise missing milestones and the PSK certificate-authentication exception.
+    // Expected: reject out-of-order or incomplete handshakes and accept PSK Finished without certificate verification.
+    _test_case.begin("TLS 1.3 Finished enforces directional handshake prerequisites");
 
-    tls_session session;
-    auto& protection = session.get_tls_protection();
-    protection.set_tls_version(tls1_3);
-    protection.set_cipher_suite(0x1301);
-    session.get_keyvalue().set(session_conf_lightweight_session, 1);
+    class finished_preprocess_probe : public tls_handshake_finished {
+       public:
+        explicit finished_preprocess_probe(tls_session* session) : tls_handshake_finished(session) {}
+        return_t run_preprocess(tls_direction_t dir) { return do_preprocess(dir, tls_io_operation_t::read); }
+    };
 
-    auto& secrets = protection.get_secrets();
-    secrets.assign(tls_secret_t::early_secret, binary_t(32, 0x11));
-    secrets.assign(tls_secret_t::handshake_derived, binary_t(32, 0x12));
-    secrets.assign(tls_secret_t::handshake, binary_t(32, 0x13));
-    secrets.assign(tls_secret_t::shared_secret, binary_t(32, 0x14));
-    secrets.assign(tls_secret_t::c_hs_traffic, binary_t(32, 0x15));
-    secrets.assign(tls_secret_t::s_hs_traffic, binary_t(32, 0x16));
-    secrets.assign(tls_secret_t::handshake_client_key, binary_t(16, 0x17));
-    secrets.assign(tls_secret_t::handshake_server_key, binary_t(16, 0x18));
-    secrets.assign(tls_secret_t::application_derived, binary_t(32, 0x19));
-    secrets.assign(tls_secret_t::application, binary_t(32, 0x1a));
-    secrets.assign(tls_secret_t::c_ap_traffic, binary_t(32, 0x21));
-    secrets.assign(tls_secret_t::s_ap_traffic, binary_t(32, 0x22));
-    secrets.assign(tls_secret_t::application_client_key, binary_t(16, 0x23));
-    secrets.assign(tls_secret_t::application_client_iv, binary_t(12, 0x24));
-    secrets.assign(tls_secret_t::application_server_key, binary_t(16, 0x25));
-    secrets.assign(tls_secret_t::application_server_iv, binary_t(12, 0x26));
-    secrets.assign(tls_secret_t::exp_master, binary_t(32, 0x27));
-    secrets.assign(tls_secret_t::res_master, binary_t(32, 0x28));
-
-    session.update_session_statuses(session_status_server_finished | session_status_client_finished);
-
-    _test_case.assert(secrets.get(tls_secret_t::early_secret).empty(), __FUNCTION__, "erase Early Secret after handshake completion");
-    _test_case.assert(secrets.get(tls_secret_t::handshake).empty(), __FUNCTION__, "erase Handshake Secret after handshake completion");
-    _test_case.assert(secrets.get(tls_secret_t::shared_secret).empty(), __FUNCTION__, "erase shared secret after handshake completion");
-    _test_case.assert(secrets.get(tls_secret_t::c_hs_traffic).empty(), __FUNCTION__, "erase handshake traffic secrets after handshake completion");
-    _test_case.assert(secrets.get(tls_secret_t::handshake_client_key).empty(), __FUNCTION__, "erase handshake traffic keys after handshake completion");
-    _test_case.assert(secrets.get(tls_secret_t::application).empty(), __FUNCTION__, "erase the intermediate Application Secret after traffic-key derivation");
-
-    _test_case.assert(32 == secrets.get(tls_secret_t::c_ap_traffic).size(), __FUNCTION__, "retain client application traffic secret for KeyUpdate");
-    _test_case.assert(32 == secrets.get(tls_secret_t::s_ap_traffic).size(), __FUNCTION__, "retain server application traffic secret for KeyUpdate");
-    _test_case.assert(16 == secrets.get(tls_secret_t::application_client_key).size(), __FUNCTION__, "retain client application record key");
-    _test_case.assert(12 == secrets.get(tls_secret_t::application_server_iv).size(), __FUNCTION__, "retain server application record IV");
-    _test_case.assert(32 == secrets.get(tls_secret_t::exp_master).size(), __FUNCTION__, "retain exporter master secret");
-    _test_case.assert(32 == secrets.get(tls_secret_t::res_master).size(), __FUNCTION__, "retain resumption master secret for ticket issuance");
-
-    binary_t next_traffic_secret;
-    binary_t next_key;
-    binary_t next_iv;
-    return_t ret = protection.derive_next_application_traffic_material(&session, from_server, next_traffic_secret, next_key, next_iv);
-    _test_case.test(ret, __FUNCTION__, "derive the next server traffic-key generation from retained application traffic secret");
-    _test_case.assert((errorcode_t::success == ret) && (32 == next_traffic_secret.size()) && (16 == next_key.size()) && (12 == next_iv.size()), __FUNCTION__,
-                      "keep KeyUpdate derivation operational after compaction");
-
-    binary_t ticket_psk;
-    ret = protection.calc_resumption_ticket_psk(binary_t{0x01, 0x02, 0x03}, ticket_psk);
-    _test_case.test(ret, __FUNCTION__, "derive a resumption PSK from the retained resumption master secret");
-    _test_case.assert((errorcode_t::success == ret) && (false == ticket_psk.empty()), __FUNCTION__, "keep post-handshake ticket derivation operational");
-}
-
-void test_tls12_lightweight_session_preserves_active_record_material() {
-    _test_case.begin("TLS 1.2 lightweight sessions preserve active record and resumption material");
-
-    tls_session session;
-    auto& protection = session.get_tls_protection();
-    protection.set_tls_version(tls1_2);
-    protection.set_cipher_suite(0xc02f);
-    session.get_keyvalue().set(session_conf_lightweight_session, 1);
-
-    auto& secrets = protection.get_secrets();
-    secrets.assign(tls_secret_t::shared_secret, binary_t(32, 0x11));
-    secrets.assign(tls_secret_t::master, binary_t(48, 0x22));
-    secrets.assign(tls_secret_t::client_key, binary_t(16, 0x33));
-    secrets.assign(tls_secret_t::server_key, binary_t(16, 0x44));
-    secrets.assign(tls_secret_t::client_iv, binary_t(4, 0x55));
-    secrets.assign(tls_secret_t::server_iv, binary_t(4, 0x66));
-
-    session.update_session_statuses(session_status_server_finished | session_status_client_finished);
-
-    _test_case.assert(secrets.get(tls_secret_t::shared_secret).empty(), __FUNCTION__, "erase the completed TLS 1.2 shared secret");
-    _test_case.assert(48 == secrets.get(tls_secret_t::master).size(), __FUNCTION__, "retain TLS 1.2 master secret for tickets and renegotiation");
-    _test_case.assert(16 == secrets.get(tls_secret_t::client_key).size(), __FUNCTION__, "retain active client record key");
-    _test_case.assert(16 == secrets.get(tls_secret_t::server_key).size(), __FUNCTION__, "retain active server record key");
-    _test_case.assert(4 == secrets.get(tls_secret_t::client_iv).size(), __FUNCTION__, "retain active client record IV");
-    _test_case.assert(4 == secrets.get(tls_secret_t::server_iv).size(), __FUNCTION__, "retain active server record IV");
-}
-
-void test_trial_server_socket_builder_enables_lightweight_sessions() {
-    _test_case.begin("server_socket_builder enables lightweight retention for Trial TLS sessions");
-
-    test_tls_group_policy_guard group_policy_guard;
-    server_socket_builder builder;
-    server_socket* server = builder.set(socket_scheme_tls | socket_scheme_trial).set_ciphersuites("TLS_AES_128_GCM_SHA256").build();
-    _test_case.assert(nullptr != server, __FUNCTION__, "build a Trial TLS server socket");
-
-    if (nullptr != server) {
-        socket_context_t* context = nullptr;
-        return_t ret = server->tls_accept(&context, INVALID_SOCKET);
-        _test_case.test(ret, __FUNCTION__, "create a Trial TLS session through the server socket builder");
-        if ((errorcode_t::success == ret) && (nullptr != context) && (nullptr != context->handle.session)) {
-            _test_case.assert(1 == context->handle.session->get_keyvalue().get(session_conf_lightweight_session), __FUNCTION__,
-                              "automatically enable lightweight secret retention on the accepted Trial session");
+    auto prepare = [](tls_session& session, tls_direction_t dir, bool psk_selected) -> void {
+        session.set_type(session_type_t::tls);
+        auto& protection = session.get_tls_protection();
+        protection.set_tls_version(tls1_3);
+        protection.set_cipher_suite(0x1301);
+        protection.set_flow(tls_flow_t::one_rtt);
+        session.update_session_statuses(session_status_server_hello | session_status_encrypted_extensions);
+        session.get_session_info(from_server).set_status(tls_handshake_type_t::encrypted_extensions);
+        session.get_session_info(from_client).set_status(tls_handshake_type_t::server_hello);
+        if (psk_selected) {
+            session.get_keyvalue().set(session_client_psk_identity_count, 1);
+            session.get_keyvalue().set(session_server_psk_selected_identity, 0);
         }
-        if (nullptr != context) {
-            server->close(context);
-        }
-        delete server;
+        (void)dir;
+    };
+
+    auto expect_rejected = [](tls_session& session, tls_direction_t dir, const char* message) -> void {
+        finished_preprocess_probe finished(&session);
+        return_t ret = finished.run_preprocess(dir);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, message);
+        _test_case.assert(1 == test_count_fatal_alert(session, dir, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "queue exactly one fatal unexpected_message for a missing Finished prerequisite");
+    };
+
+    {
+        tls_session session;
+        prepare(session, from_server, true);
+        session.reset_session_status();
+        session.update_session_status(session_status_server_hello);
+        expect_rejected(session, from_server, "reject Server Finished before EncryptedExtensions even when PSK is selected");
     }
 
-    // Direct Trial socket construction is intentionally opt-in and keeps the
-    // session configuration default (0), unlike the builder's server policy.
-    trial_tls_server_socket direct_server;
-    socket_context_t* direct_context = nullptr;
-    return_t ret = direct_server.tls_accept(&direct_context, INVALID_SOCKET);
-    _test_case.test(ret, __FUNCTION__, "create a session from a directly constructed Trial TLS server");
-    if ((errorcode_t::success == ret) && (nullptr != direct_context) && (nullptr != direct_context->handle.session)) {
-        _test_case.assert(0 == direct_context->handle.session->get_keyvalue().get(session_conf_lightweight_session), __FUNCTION__,
-                          "leave lightweight retention disabled for direct Trial socket construction");
+    {
+        tls_session session;
+        prepare(session, from_server, false);
+        expect_rejected(session, from_server, "require server certificate verification for a certificate-authenticated handshake");
     }
-    if (nullptr != direct_context) {
-        direct_server.close(direct_context);
+
+    {
+        tls_session session;
+        prepare(session, from_server, true);
+        finished_preprocess_probe finished(&session);
+        return_t ret = finished.run_preprocess(from_server);
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "allow PSK Server Finished without certificate verification");
+        _test_case.assert(0 == test_count_fatal_alert(session, from_server, tls_alertdesc_t::unexpected_message), __FUNCTION__,
+                          "do not queue an alert for a valid PSK Server Finished prerequisite set");
     }
-    tls_advisor::get_instance()->set_default_ciphersuites();
+
+    {
+        tls_session session;
+        prepare(session, from_client, true);
+        expect_rejected(session, from_client, "reject Client Finished before Server Finished");
+    }
+
+    {
+        tls_session session;
+        prepare(session, from_client, true);
+        session.update_session_status(session_status_server_finished);
+        session.get_keyvalue().set(session_tls13_main_handshake_certificate_request, 1);
+        expect_rejected(session, from_client, "require the client Certificate message after main-handshake CertificateRequest");
+    }
+
+    {
+        tls_session session;
+        prepare(session, from_client, true);
+        session.update_session_statuses(session_status_server_finished | session_status_client_cert);
+        session.get_keyvalue().set(session_tls13_main_handshake_certificate_request, 1);
+        session.get_keyvalue().set(session_tls13_main_handshake_client_certificate_present, 1);
+        expect_rejected(session, from_client, "require CertificateVerify after a non-empty client Certificate");
+    }
 }

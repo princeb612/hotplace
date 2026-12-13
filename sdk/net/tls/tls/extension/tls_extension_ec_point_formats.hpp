@@ -2,7 +2,8 @@
 /**
  * @file   tls_extension_ec_point_formats.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Legacy EC point-format extension codec for the point-format vector
+ *         defined by RFC 8422.
  *
  * Revision History
  * Date         Name                Description
@@ -31,11 +32,14 @@ class HOTPLACE_NET_API tls_extension_ec_point_formats : public tls_extension {
     virtual ~tls_extension_ec_point_formats();
 
     /**
-     *  add("x25519") or add(0x001d)
+     *  add("uncompressed") or add(0)
      */
+    /** @brief Add a point-format registry value. */
     tls_extension_ec_point_formats& add(uint8 code);
+    /** @brief Add a point format by its registry name. */
     tls_extension_ec_point_formats& add(const std::string& name);
 
+    /** @brief Clear the configured point-format list. */
     void clear();
 
    protected:

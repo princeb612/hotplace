@@ -2,7 +2,8 @@
 /**
  * @file   digest_credentials.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Thread-safe credential store used to verify HTTP Digest authentication
+ *         responses, including realm/algorithm-specific user-hash entries.
  *
  * Revision History
  * Date         Name                Description
@@ -20,12 +21,22 @@
 namespace hotplace {
 namespace net {
 
+/**
+ * @brief Credential store for HTTP Digest Access Authentication.
+ * @details Stores user passwords and the corresponding user-hash lookup values used
+ *          by Digest verification. The provider supplies the challenge parameters.
+ * @example
+ *          resolver.get_digest_credentials("members").add("alice", "password");
+ */
 class HOTPLACE_NET_API digest_credentials {
    public:
     digest_credentials();
 
+    /** @brief Register a user identifier and password. */
     digest_credentials& add(const std::string& userid, const std::string& password);
+    /** @brief Register credentials with explicit realm and digest algorithm metadata. */
     digest_credentials& add(const std::string& realm, const std::string& algorithm, const std::string& userid, const std::string& password);
+    /** @brief Verify the parsed Digest authorization parameters for the provider. */
     bool verify(http_authentication_provider* provider, skey_value& kv);
 
    private:

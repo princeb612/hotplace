@@ -56,24 +56,24 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
 
     /**
      * @brief   HKDF (Extract and Expand)
-     * @param   binary_t& okm [out] output key material
-     * @param   hash_algorithm_t alg [in] algorithm
-     * @param   size_t dlen [in] length
-     * @param   const binary_t& ikm [in] input key material
-     * @param   const binary_t& salt [in] salt
-     * @param   const binary_t& info [in] info
+     * @param[out] derived - (binary_t&) Receives the derived key material.
+     * @param[in] alg - (hash_algorithm_t) algorithm
+     * @param[in] dlen - (size_t) length
+     * @param[in] ikm - (const binary_t&) input key material
+     * @param[in] salt - (const binary_t&) salt
+     * @param[in] info - (const binary_t&) info
      * @return  error code (see error.hpp)
      */
     static return_t hkdf(binary_t& derived, hash_algorithm_t alg, size_t dlen, const binary_t& ikm, const binary_t& salt, const binary_t& info);
     static return_t hmac_kdf(binary_t& derived, hash_algorithm_t alg, size_t dlen, const binary_t& ikm, const binary_t& salt, const binary_t& info);
     /**
      * @brief   HKDF (Extract and Expand)
-     * @param   binary_t& okm [out] output key material
-     * @param   const char* alg [in] algorithm
-     * @param   size_t dlen [in] length
-     * @param   const binary_t& ikm [in] input key material
-     * @param   const binary_t& salt [in] salt
-     * @param   const binary_t& info [in] info
+     * @param[out] derived - (binary_t&) Receives the derived key material.
+     * @param[in] alg - (const char*) algorithm
+     * @param[in] dlen - (size_t) length
+     * @param[in] ikm - (const binary_t&) input key material
+     * @param[in] salt - (const binary_t&) salt
+     * @param[in] info - (const binary_t&) info
      * @return  error code (see error.hpp)
      */
     static return_t hkdf(binary_t& derived, const char* alg, size_t dlen, const binary_t& ikm, const binary_t& salt, const binary_t& info);
@@ -81,21 +81,21 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
 
     /**
      * @brief   HKDF_Extract (aka HMAC)
-     * @param   binary_t& prk [out] pseudo-random key
-     * @param   const char* alg [in] algorithm
-     * @param   const binary_t& salt [in] salt
-     * @param   const binary_t& ikm [in] input key material
+     * @param[out] prk - (binary_t&) pseudo-random key
+     * @param[in] alg - (const char*) algorithm
+     * @param[in] salt - (const binary_t&) salt
+     * @param[in] ikm - (const binary_t&) input key material
      * @return  error code (see error.hpp)
      */
     static return_t hmac_kdf_extract(binary_t& prk, const char* alg, const binary_t& salt, const binary_t& ikm);
     static return_t hmac_kdf_extract(binary_t& prk, hash_algorithm_t alg, const binary_t& salt, const binary_t& ikm);
     /**
      * @brief   HKDF_Expand
-     * @param   binary_t& okm [out] output key material
-     * @param   const char* alg [in] algorithm
-     * @param   size_t dlen [in] length
-     * @param   const binary_t& prk [in] pseudo-random key
-     * @param   const binary_t& info [in] info
+     * @param[out] okm - (binary_t&) output key material
+     * @param[in] alg - (const char*) algorithm
+     * @param[in] dlen - (size_t) length
+     * @param[in] prk - (const binary_t&) pseudo-random key
+     * @param[in] info - (const binary_t&) info
      * @return  error code (see error.hpp)
      * @remarks
      */
@@ -103,11 +103,11 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
     return_t hkdf_expand(binary_t& okm, hash_algorithm_t alg, size_t dlen, const binary_t& prk, const binary_t& info);
     /**
      * @brief   AES-based KDF_Expand
-     * @param   binary_t& okm [out] output key material
-     * @param   const char* alg [in] algorithm
-     * @param   size_t dlen [in] length
-     * @param   const binary_t& prk [in] pseudo-random key
-     * @param   const binary_t& info [in] info
+     * @param[out] okm - (binary_t&) output key material
+     * @param[in] alg - (const char*) algorithm
+     * @param[in] dlen - (size_t) length
+     * @param[in] prk - (const binary_t&) pseudo-random key
+     * @param[in] info - (const binary_t&) info
      * @return  error code (see error.hpp)
      * @remarks RFC 8152 direct+HKDF-AES-128, direct+HKDF-AES-256
      *          reference https://travis-ci.org/cose-wg/
@@ -157,11 +157,11 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
     static return_t hkdf_expand_dtls13_label(binary_t& okm, const char* alg, uint16 length, const binary_t& secret, const binary_t& label, const binary_t& context);
     static return_t hkdf_expand_dtls13_label(binary_t& okm, hash_algorithm_t alg, uint16 length, const binary_t& secret, const binary_t& label, const binary_t& context);
     /*
-     * @param   binary_t& hkdflabel [out]
-     * @param   uint16 length [in]
-     * @param   const binary_t& prefix [in] to_binary("tls13 "), to_binary("dtls13")
-     * @param   const binary_t& label [in]
-     * @param   const binary_t& context [in]
+     * @param[out] hkdflabel - (binary_t&)
+     * @param[in] length - (uint16)
+     * @param[in] prefix - (const binary_t&) to_binary("tls13 "), to_binary("dtls13")
+     * @param[in] label - (const binary_t&)
+     * @param[in] context - (const binary_t&)
      * @sample
      *          kdf.hkdf_expand_label(handshake_derived_secret, hashalg, dlen, early_secret, to_binary("tls13 "), "derived", empty_hash);
      *          kdf.hkdf_expand_label(handshake_derived_secret, hashalg, dlen, early_secret, to_binary("tls13 "), to_binary("derived"), empty_hash);
@@ -178,12 +178,12 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
 
     /**
      * @brief   CMAC-based Extract-and-Expand Key Derivation Function (CKDF)
-     * @param   binary_t& okm [out] output key material
-     * @param   crypt_algorithm_t alg [in] algorithm
-     * @param   size_t dlen [in] length
-     * @param   const binary_t& ikm [in] input key material
-     * @param   const binary_t& salt [in] salt
-     * @param   const binary_t& info [in] info
+     * @param[out] okm - (binary_t&) output key material
+     * @param[in] alg - (crypt_algorithm_t) algorithm
+     * @param[in] dlen - (size_t) length
+     * @param[in] ikm - (const binary_t&) input key material
+     * @param[in] salt - (const binary_t&) salt
+     * @param[in] info - (const binary_t&) info
      * @return  error code (see error.hpp)
      * @remarks
      *          RFC 4493 Figure 2.3.  Algorithm AES-CMAC
@@ -282,10 +282,10 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
     static return_t cmac_kdf(binary_t& okm, crypt_algorithm_t alg, size_t dlen, const binary_t& ikm, const binary_t& salt, const binary_t& info);
     /**
      * @brief   CMAC-based Extract
-     * @param   binary_t& prk [out] pseudo-random key
-     * @param   crypt_algorithm_t alg [in] algorithm
-     * @param   const binary_t& salt [in] salt
-     * @param   const binary_t& ikm [in] input key material
+     * @param[out] prk - (binary_t&) pseudo-random key
+     * @param[in] alg - (crypt_algorithm_t) algorithm
+     * @param[in] salt - (const binary_t&) salt
+     * @param[in] ikm - (const binary_t&) input key material
      * @return  error code (see error.hpp)
      * @desc    RFC 4493 Figure 2.3.  Algorithm AES-CMAC
      * @sa      openssl_mac::cmac
@@ -293,23 +293,23 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
     static return_t cmac_kdf_extract(binary_t& prk, crypt_algorithm_t alg, const binary_t& salt, const binary_t& ikm);
     /**
      * @brief   CMAC-based Expand
-     * @param   binary_t& okm [in] output key material
-     * @param   crypt_algorithm_t alg [in] algorithm
-     * @param   size_t dlen [in] length
-     * @param   const binary_t& prk [in] pseudo-random key
-     * @param   const binary_t& info [in] info
+     * @param[out] okm - (binary_t&) output key material
+     * @param[in] alg - (crypt_algorithm_t) algorithm
+     * @param[in] dlen - (size_t) length
+     * @param[in] prk - (const binary_t&) pseudo-random key
+     * @param[in] info - (const binary_t&) info
      * @return  error code (see error.hpp)
      * @desc    RFC 4493 Figure 2.3.  Algorithm AES-CMAC
      */
     static return_t cmac_kdf_expand(binary_t& okm, crypt_algorithm_t alg, size_t dlen, const binary_t& prk, const binary_t& info);
     /**
      * @brief   PBKDF2
-     * @param   binary_t& derived [out]
-     * @param   hash_algorithm_t alg [in]
-     * @param   size_t dlen [in]
-     * @param   const std::string& password [in]
-     * @param   const binary_t& salt [in]
-     * @param   int iter [in]
+     * @param[out] derived - (binary_t&)
+     * @param[in] alg - (hash_algorithm_t)
+     * @param[in] dlen - (size_t)
+     * @param[in] password - (const std::string&)
+     * @param[in] salt - (const binary_t&)
+     * @param[in] iter - (int)
      * @return  error code (see error.hpp)
      */
     static return_t pbkdf2(binary_t& derived, hash_algorithm_t alg, size_t dlen, const std::string& password, const binary_t& salt, int iter);
@@ -321,13 +321,13 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
     static return_t pbkdf2(binary_t& derived, const char* alg, size_t dlen, const char* password, size_t size_password, const byte_t* salt, size_t size_salt, int iter);
     /**
      * @brief   scrypt
-     * @param   binary_t& derived [out]
-     * @param   size_t dlen [in]
-     * @param   const std::string& password [in]
-     * @param   const binary_t& salt [in]
-     * @param   int n [in]
-     * @param   int r [in]
-     * @param   int p [in]
+     * @param[out] derived - (binary_t&)
+     * @param[in] dlen - (size_t)
+     * @param[in] password - (const std::string&)
+     * @param[in] salt - (const binary_t&)
+     * @param[in] n - (int)
+     * @param[in] r - (int)
+     * @param[in] p - (int)
      */
     static return_t scrypt(binary_t& derived, size_t dlen, const std::string& password, const binary_t& salt, int n, int r, int p);
 
@@ -335,16 +335,16 @@ class HOTPLACE_CRYPTO_API openssl_kdf {
 
     /**
      * @brief   argon2d/2i/2id
-     * @param   binary_t& derived [in]
-     * @param   argon2_t mode [in]
-     * @param   size_t dlen [in]
-     * @param   const binary_t& password [in]
-     * @param   const binary_t& salt [in]
-     * @param   const binary_t& ad [in]
-     * @param   const binary_t& secret [in]
-     * @param   uint32 iteration_cost [inopt] default 3
-     * @param   uint32 parallel_cost [inopt] default 4
-     * @param   uint32 memory_cost [inopt] default 32
+     * @param[out] derived - (binary_t&)
+     * @param[in] mode - (argon2_t)
+     * @param[in] dlen - (size_t)
+     * @param[in] password - (const binary_t&)
+     * @param[in] salt - (const binary_t&)
+     * @param[in] ad - (const binary_t&)
+     * @param[in] secret - (const binary_t&)
+     * @param[in] iteration_cost - (uint32 optional) default 3
+     * @param[in] parallel_cost - (uint32 optional) default 4
+     * @param[in] memory_cost - (uint32 optional) default 32
      * @return  error code (see error.hpp)
      * @remarks openssl-3.2 required
      */

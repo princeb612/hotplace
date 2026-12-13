@@ -79,15 +79,15 @@ HOTPLACE_IO_API std::wstring tokenize(const std::wstring& source, const std::wst
 
 /**
  * @brief  escape_url
- * @param  const char* url [in]
- * @param  stream_t* s [out]
- * @param  uint32 flags [inopt] reserved
+ * @param[in] url - (const char*)
+ * @param[out] s - (stream_t*)
+ * @param[in] flags - (uint32 optional) reserved
  */
 HOTPLACE_IO_API return_t escape_url(const char* url, stream_t* s, uint32 flags = 0);
 /**
  * @brief unescape
- * @param  const char* url [in]
- * @param  stream_t* s [out]
+ * @param[in] url - (const char*)
+ * @param[out] s - (stream_t*)
  * @example
  *        basic_stream bs;
  *        unescape("https%3A%2F%2Fclient%2Eexample%2Ecom%2Fcb", &bs);
@@ -122,8 +122,8 @@ typedef struct _url_info_t {
 
 /**
  * @brief   split url
- * @param   const char* url [in]
- * @param   url_info_t* info [out]
+ * @param[in] url - (const char*)
+ * @param[out] info - (url_info_t*)
  * @example
  *        url_info_t info;
  *        const char *url = "http://test.com/resource?client_id=12345#part1";

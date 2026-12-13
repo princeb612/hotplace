@@ -2,7 +2,8 @@
 /**
  * @file   quic_packet_0rtt.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   QUIC 0-RTT packet specialization for application data protected with
+ *         the client early-data keys derived from the TLS 1.3 resumption PSK.
  *
  * Revision History
  * Date         Name                Description
@@ -18,7 +19,9 @@ namespace hotplace {
 namespace net {
 
 /**
- * @breif   RFC 9000 17.2.3.  0-RTT
+ * @brief QUIC 0-RTT packet.
+ * @details Uses the long-header format and early-data packet protection. 0-RTT and
+ *          1-RTT packets share the QUIC Application Data packet-number space.
  */
 class HOTPLACE_NET_API quic_packet_0rtt : public quic_packet {
    public:

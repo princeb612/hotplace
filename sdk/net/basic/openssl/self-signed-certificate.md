@@ -1,43 +1,22 @@
 ### Developer Notes — self-signed certificate
 
-> Source base : Revision 1132 (certificate-script instructions cross-checked)
+> Source base : Revision 1149 (certificate-script instructions cross-checked)
 
-see test/cert/make.sh
+The maintained certificate-generation workflow is under [`etc/cert/`](../../../../etc/cert/README.md). Use [`issue.sh`](../../../../etc/cert/issue.sh) rather than the historical inline recipe below; the old `test/cert/make.sh` path and fixed RSA/ECDSA commands no longer describe the current repository layout.
 
+Run the script from the certificate directory:
+
+```bash
+cd etc/cert
+./issue.sh                 # default: ECDSA P-384
+./issue.sh rsa
+./issue.sh mldsa65
+./issue.sh slhdsa192s
+./issue.sh clean           # remove generated root-/server- files and related intermediates
 ```
-#!/bin/bash
 
-# root.key (RSA)
-openssl genrsa -aes256 -out root.key 2048
-# root.key (ECDSA)
-openssl ecparam -name prime256v1 -genkey -out root.key
+The supported argument spellings and key families are listed in [`help.md`](../../../../etc/cert/help.md). The script creates algorithm-qualified `root-<type>` and `server-<type>` files, including an encrypted intermediate server key and an unencrypted test key. It verifies the generated server certificate against the generated root certificate.
 
-# root.csr
-openssl req -new -key root.key -out root.csr -subj '/C=KR/ST=GG/L=YI/O=Test/OU=Test/CN=Test Root'
-# review root.csr
-openssl req -in root.csr -noout -text
-# root.ext
-echo "basicConstraints = CA:TRUE" > root.ext
-# root.crt
-openssl x509 -req -days 3650 -in root.csr -signkey root.key -extfile root.ext -out root.crt
-# review root.crt
-openssl x509 -text -in root.crt
+For DER conversion, use [`crt2der.sh`](../../../../etc/cert/crt2der.sh) with a `.crt` file. The generated root certificate is separate from the repository's `trust/trust.crt` bundle; regenerating test server material does not update that trust bundle.
 
-# server-encrypted.key
-openssl genrsa -aes256 -out server-encrypted.key 2048
-# server.key
-openssl rsa -in server-encrypted.key -out server.key
-# server.csr
-openssl req -new -key server.key -out server.csr -subj '/C=KR/ST=GG/L=YI/O=Test/OU=Test/CN=Test'
-# server.ext
-cat << EOF > server.ext
-subjectAltName = @alt_names
-
-[alt_names]
-DNS = test.princeb612.pe
-EOF
-# server.crt
-openssl x509 -req -days 365 -in server.csr -extfile server.ext -CA root.crt -CAkey root.key -CAcreateserial -out server.crt
-# review server.crt
-openssl x509 -text -in server.crt
-```
+These are local test fixtures, not production credentials or a production trust-policy recommendation.

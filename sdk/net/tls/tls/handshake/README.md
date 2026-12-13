@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -131,6 +131,34 @@ For a PSK-authenticated handshake, the certificate-authentication messages can b
 
 The following behaviors changed or became more explicit in the source after the earlier documentation baseline. They are grouped here by protocol concern rather than by individual C++ class.
 
+### Direction, version, and message order are independent gates
+
+A handshake message has at least three separate validity questions: is its encoding well-formed, is it legal for this protocol/transport version, and is it legal from this sender at this point in the handshake? The message-specific parser answers the first question; role/direction and state-prerequisite checks answer the others before the message is allowed to advance session state.
+
+~~~text
+decode message fields
+       |
+       v
+selected version / transport family valid?
+       |
+       v
+message legal from this sender?
+       |
+       v
+required prior handshake state present?
+       |
+       +---- no ----> protocol alert + handshake failure/reset
+       |
+      yes
+       |
+       v
+transcript update / message post-processing / next state
+~~~
+
+The implementation has focused guards for messages that arrive before ServerHello, client-only messages received from the server, TLS 1.2 full versus abbreviated server-flight ordering, DTLS 1.2 HelloVerifyRequest and CertificateRequest boundaries, TLS 1.3 EncryptedExtensions and CertificateVerify prerequisites, and premature/duplicate Finished. The local write path also rejects invalid message direction/order where a message can be constructed locally; this prevents invalid output from bypassing the same protocol-state rules.
+
+Version selection is a separate gate. TLS and DTLS 1.0/1.1 identifiers remain recognizable metadata but are not eligible for ordinary negotiation. The selector enforces a TLS-specification 1.2 floor, and the client rejects a deprecated selected ServerHello version with fatal protocol_version, including the legacy-version fallback when supported_versions is absent.
+
 ### TLS 1.3 PSK, HelloRetryRequest, and early-data boundaries
 
 The PSK handshake path has state that cannot be inferred from the extension object alone:
@@ -253,6 +281,31 @@ typed handshake message
 ```
 
 The same handshake semantics do not imply the same transport encoding. The applet shows the live caller boundary; the focused testcase is for cryptographic record behavior, not a complete handshake transcript.
+
+### ServerHello selected-version validation
+
+When a client reads ServerHello, the selected version comes from the `supported_versions` extension when present; otherwise the legacy version field supplies the selection (the normal TLS 1.2 path). Before the later offered-version consistency checks, the reader classifies the selected value by transport family and its advisor-mapped specification level.
+
+For TLS/QUIC and DTLS separately, a selected version below TLS specification level 1.2 queues a fatal `protocol_version` alert, resets session status, and returns `handshake_failure`. DTLS is checked through the mapped `spec` field, not by numeric comparison of the DTLS wire value. This makes the deprecated-version rejection apply to both the extension-based selection and the legacy ServerHello fallback.
+
+```text
+ServerHello selected version
+          |
+          v
+supported_versions present?
+   yes -> extension value
+   no  -> legacy_version
+          |
+          v
+classify TLS vs DTLS; map to TLS spec
+          |
+          v
+spec < 1.2 ? ---- yes ---> fatal protocol_version
+          |
+          no
+          v
+continue offered-version / parameter checks
+```
 
 ## 6. Relationships
 - Parent module: [TLS implementation](../../README.md).

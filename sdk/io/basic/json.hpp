@@ -21,9 +21,9 @@ namespace io {
 
 /**
  * @brief   json
- * @param   json_t** object [out]
- * @param   const char* buffer [in]
- * @param   bool suppress [inopt] default false
+ * @param[out] object - (json_t**)
+ * @param[in] buffer - (const char*)
+ * @param[in] suppress - (bool optional) default false
  * @sample
  *          json_t* json_root = nullptr;
  *          json_open_stream(&json_root, json_stream);
@@ -65,9 +65,9 @@ static inline return_t json_open_stream(json_t** object, const char* buffer, boo
 
 /**
  * @brief   json
- * @param   json_t** object [out]
- * @param   const char* file [in]
- * @param   bool suppress [inopt] default false
+ * @param[out] object - (json_t**)
+ * @param[in] file - (const char*)
+ * @param[in] suppress - (bool optional) default false
  */
 static inline return_t json_open_file(json_t** object, const char* file, bool suppress = false) {
     return_t ret = errorcode_t::success;

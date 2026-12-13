@@ -2,7 +2,8 @@
 /**
  * @file   tls_handshake_hello_verify_request.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   DTLS HelloVerifyRequest message codec for stateless cookie-based peer
+ *         address validation before allocating full handshake state.
  *
  */
 
@@ -21,14 +22,24 @@ namespace net {
  * proceeding with a DTLS handshake. The cookie is reflected in the client's
  * subsequent ClientHello; this message is distinct from TLS 1.3
  * HelloRetryRequest.
+ * @example
+ *          tls_record_handshake record(session);
+ *          binary_t packet;
+ *          auto verify = new tls_handshake_hello_verify_request(session);
+ *          verify->set_cookie(cookie);
+ *          record.get_handshakes().add(verify);
+ *          record.write(from_server, packet);
  */
 class HOTPLACE_NET_API tls_handshake_hello_verify_request : public tls_handshake {
    public:
     tls_handshake_hello_verify_request(tls_session* session);
     virtual ~tls_handshake_hello_verify_request();
 
+    /** @brief Set the cookie returned to the client for its next ClientHello. */
     void set_cookie(const binary_t& cookie);
+    /** @brief Move cookie bytes into the HelloVerifyRequest. */
     void set_cookie(binary_t&& cookie);
+    /** @brief Return the cookie carried by this message. */
     const binary_t& get_cookie();
 
    protected:
