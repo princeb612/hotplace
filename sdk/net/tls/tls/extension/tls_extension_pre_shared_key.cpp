@@ -404,10 +404,6 @@ return_t tls_extension_client_psk::do_read_body(tls_direction_t dir, const byte_
                         if (identities[i].identity != candidate.identity) {
                             continue;
                         }
-                        ticket_identity_offered = true;
-                        if (std::find(expired_ticket_identities.begin(), expired_ticket_identities.end(), candidate.identity) != expired_ticket_identities.end()) {
-                            continue;
-                        }
                         // Validate the ticket's original suite metadata before
                         // selecting it. The binder hash comes from that suite, not
                         // from the server's not-yet-negotiated cipher suite.
@@ -426,6 +422,10 @@ return_t tls_extension_client_psk::do_read_body(tls_direction_t dir, const byte_
                             if ((nullptr == retry_suite) || (tls1_3 != retry_suite->spec) || (retry_suite->mac != candidate_suite->mac)) {
                                 continue;
                             }
+                        }
+                        ticket_identity_offered = true;
+                        if (std::find(expired_ticket_identities.begin(), expired_ticket_identities.end(), candidate.identity) != expired_ticket_identities.end()) {
+                            continue;
                         }
                         uint32 candidate_age = identities[i].obfuscated_ticket_age - candidate.age_add;
                         selected_index = i;

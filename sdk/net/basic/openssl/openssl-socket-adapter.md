@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Source base : Revision 1150                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -87,6 +87,12 @@ The adapter creates or retrieves the configured server socket and delegates back
 ### 3.4 ALPN configuration
 
 The current `enable_alpn()` implementation explicitly handles `h2` by enabling HTTP/2 ALPN on the TLS server context. Other strings return `not_supported`; this is not a general arbitrary-ALPN implementation.
+
+### 3.5 Stream send completion
+
+The OpenSSL TLS socket's `send()` delegates to `openssl_tls::send()` with the `send_all` mode. After `SSL_write()` produces encrypted bytes in the write BIO, the implementation drains the BIO and checks the underlying socket's `send()` result. A socket error is propagated; a successful short write returns the severe `send_failure` code rather than being reported as a complete TLS send.
+
+The common `network_session::send()` boundary also checks the application-byte count reported by its selected server-socket adapter. `network_server` treats any non-success protocol-control send as a close condition. This keeps a truncated interim control response from being treated as successfully delivered while leaving HTTP response construction in the HTTP protocol session.
 
 This document describes the integration boundary. TLS handshake messages, extensions, records, key schedule, and QUIC protection belong under `sdk/net/tls/`.
 

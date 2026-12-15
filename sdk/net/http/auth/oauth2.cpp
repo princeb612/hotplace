@@ -22,6 +22,19 @@
 namespace hotplace {
 namespace net {
 
+namespace {
+
+void set_oauth2_token_response_fields(json_t* root, const std::string& access_token, uint16 expire, const std::string& refresh_token, bool include_refresh_token = true) {
+    json_object_set_new(root, "access_token", json_string(access_token.c_str()));
+    json_object_set_new(root, "token_type", json_string("Bearer"));
+    json_object_set_new(root, "expires_in", json_integer(expire));
+    if (include_refresh_token && false == refresh_token.empty()) {
+        json_object_set_new(root, "refresh_token", json_string(refresh_token.c_str()));
+    }
+}
+
+}  // namespace
+
 oauth2_grant_provider::oauth2_grant_provider() { _instance.make_share(this); }
 
 oauth2_grant_provider::~oauth2_grant_provider() {}
@@ -61,6 +74,7 @@ void oauth2_authorization_code_grant_provider::authorization_handler(network_ses
         response->get_http_header().add("Location", signpage_uri);
         response->compose(302);
 
+        session->get_session_data()->set("client_id", client_id);
         session->get_session_data()->set("redirect_uri", redirect_uri);
         session->get_session_data()->set("state", state);
     } else {
@@ -97,17 +111,17 @@ void oauth2_authorization_code_grant_provider::token_handler(network_session* se
         uint16 expire = 60 * 60;
 
         std::string code = kv.get("code");
-        return_t test = router->get_authenticate_resolver().get_oauth2_credentials().verify_grant_code(code);
+        std::string client_id = kv.get("client_id");
+        std::string redirect_uri = kv.get("redirect_uri");
+        return_t test = router->get_authenticate_resolver().get_oauth2_credentials().consume_grant_code(code, client_id, redirect_uri);
         if (errorcode_t::success == test) {
             // 5.1.  Successful Response
-            router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, kv.get("client_id"), expire);
+            test = router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, client_id, expire);
+        }
+        if (errorcode_t::success == test) {
             response->get_http_header().clear().add("Cache-Control", "no-store").add("Pragma", "no-cache");
 
-            json_object_set_new(root, "access_token", json_string(access_token.c_str()));
-            json_object_set_new(root, "token_type", json_string("example"));
-            json_object_set_new(root, "expire_in", json_integer(expire));
-            json_object_set_new(root, "refresh_token", json_string(refresh_token.c_str()));
-            json_object_set_new(root, "example_parameter", json_string("example_value"));
+            set_oauth2_token_response_fields(root, access_token, expire, refresh_token);
         } else {
             // 5.2.  Error Response
             json_object_set_new(root, "error", json_string("invalid_request"));
@@ -212,11 +226,7 @@ void oauth2_resource_owner_password_credentials_grant_provider::token_handler(ne
             router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, kv.get("client_id"), expire);
             response->get_http_header().clear().add("Cache-Control", "no-store").add("Pragma", "no-cache");
 
-            json_object_set_new(root, "access_token", json_string(access_token.c_str()));
-            json_object_set_new(root, "token_type", json_string("example"));
-            json_object_set_new(root, "expire_in", json_integer(expire));
-            json_object_set_new(root, "refresh_token", json_string(refresh_token.c_str()));
-            json_object_set_new(root, "example_parameter", json_string("example_value"));
+            set_oauth2_token_response_fields(root, access_token, expire, refresh_token);
         } else {
             // 5.2.  Error Response
             json_object_set_new(root, "error", json_string("access_denied"));
@@ -270,11 +280,7 @@ void oauth2_client_credentials_grant_provider::token_handler(network_session* se
         router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, kv.get("client_id"), expire);
         response->get_http_header().clear().add("Cache-Control", "no-store").add("Pragma", "no-cache");
 
-        json_object_set_new(root, "access_token", json_string(access_token.c_str()));
-        json_object_set_new(root, "token_type", json_string("example"));
-        json_object_set_new(root, "expire_in", json_integer(expire));
-        json_object_set_new(root, "refresh_token", json_string(refresh_token.c_str()));
-        json_object_set_new(root, "example_parameter", json_string("example_value"));
+        set_oauth2_token_response_fields(root, access_token, expire, refresh_token, false);
     }
     __finally2 {
         if (root) {
@@ -515,6 +521,7 @@ void oauth2_provider::signin_handler(network_session* session, http_request* req
     skey_value& kv = request->get_http_uri().get_query_keyvalue();
     std::string username = kv.get("user");
     std::string password = kv.get("pass");
+    std::string client_id = session->get_session_data()->get("client_id");
     std::string redirect_uri = session->get_session_data()->get("redirect_uri");
     std::string state = session->get_session_data()->get("state");
 
@@ -524,12 +531,16 @@ void oauth2_provider::signin_handler(network_session* session, http_request* req
         // HTTP/1.1 302 Found
         // Location: https://client.example.com/cb?code=SplxlOBeZQQYbYS6WxSbIA
         std::string code;
-        router->get_authenticate_resolver().get_oauth2_credentials().grant_code(code);
-        resp << redirect_uri << "?code=" << code << "&state=" << state;
-        response->get_http_header().add("Location", resp.c_str());
-        response->compose(302);
+        return_t issue = router->get_authenticate_resolver().get_oauth2_credentials().grant_code(code, client_id, redirect_uri);
+        if (errorcode_t::success == issue) {
+            resp << redirect_uri << "?code=" << code << "&state=" << state;
+            response->get_http_header().add("Location", resp.c_str());
+            response->compose(302);
 
-        session->get_session_data()->set("code", code);
+            session->get_session_data()->set("code", code);
+        } else {
+            response->compose(400);
+        }
     } else {
         resp << redirect_uri << "?error=access_denied&state=" << state;
         response->get_http_header().add("Location", resp.c_str());

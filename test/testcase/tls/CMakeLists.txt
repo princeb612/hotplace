@@ -5,7 +5,7 @@
 #
 
 set (module tls)
-file (GLOB SOURCE_FILES
+file (GLOB SOURCE_FILES CONFIGURE_DEPENDS
     *.cpp
     gpt/certificate/*.cpp
     gpt/common/*.cpp
@@ -17,7 +17,7 @@ file (GLOB SOURCE_FILES
     gpt/renegotiation/*.cpp
     gpt/transport/*.cpp
 )
-file (GLOB HEADER_FILES
+file (GLOB HEADER_FILES CONFIGURE_DEPENDS
     *.hpp
     gpt/certificate/*.hpp
     gpt/common/*.hpp
@@ -35,7 +35,7 @@ file (COPY ${DATA_FILES} DESTINATION ${PROJECT_BINARY_DIR}/test/testcase/${modul
 
 include_directories (
     ${PROJECT_SOURCE_DIR}/test/testcase/tls
-    ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/certficate
+    ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/certificate
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/common
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/handshake
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/key_schedule

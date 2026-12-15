@@ -52,6 +52,8 @@ void testcase_testvector_hpack();
 // HTTP
 void testcase_http();
 void testcase_http2_frame();
+void testcase_http2_push_promise();
+void testcase_http2_session();
 void testcase_testvector_http2();
 
 // QPACK
@@ -59,5 +61,8 @@ void testcase_testvector_http2();
 void testcase_capacity();
 void testcase_qpack_stream();
 void testcase_rfc9204();
+
+// GPT
+void testcase_gpt();
 
 #endif

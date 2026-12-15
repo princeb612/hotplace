@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1149
-- Source base : Revision 1149
+- Source revision: 1150
+- Source base : Revision 1150
 - Review question: how does the HTTP server connect caller-selected socket
   backends to the common Net server, and where do HTTP/1.1, HTTP/2, and
   HTTP/3 diverge?
@@ -130,6 +130,44 @@ HTTP/1.1 protocol recognition
                                ▼
                            http_request
 ```
+
+### HTTP/1.1 Expect: 100-continue
+
+HTTP/1.1 request dispatch has a header/body boundary that is distinct from the complete-request callback boundary. When a supported `Expect: 100-continue` request has a framed but incomplete body, `http_protocol::read_stream()` reports `protocol_state_t::header`. The request is not passed to `http_request::open()` or the router at that point.
+
+```text
+HTTP/1.1 protocol recognition
+          │
+          ▼
+HTTP framing parses request headers
+          │
+          ├── complete body already available
+          │       └── complete request -> http_request::open()
+          │
+          └── Expect: 100-continue; body pending
+                  │
+                  ▼
+             protocol_state_t::header
+                  │
+                  ▼
+             network_stream retains raw bytes
+                  │
+                  ▼
+             network_server sends 100 Continue
+                  │
+                  ▼
+             client sends body
+                  │
+                  ▼
+             complete request -> http_request::open()
+                  │
+                  ▼
+             http_router -> application handler
+```
+
+The stream scans already-queued transport nodes before the server consumes the one-shot signal. If those nodes complete the body, no interim response is sent. The signal is not repeated across partial body reads and is reset on request completion, so a following pipelined request can request its own 100. Unsupported expectations and HTTP/1.0 use of `100-continue` report `expectation_failed`; the server sends `417 Expectation Failed`, closes the session, and bypasses application dispatch. If the interim 100 write fails, the server marks the session for closure rather than leaving the client blocked.
+
+**Source anchors:** `sdk/net/http/http1/http_protocol.cpp`, `sdk/net/server/network_stream.cpp`, and `sdk/net/server/network_server.cpp`.
 
 Although the source contains `http3_frame::read()` and QPACK field-section
 encoding/decoding components, `http_server::consume()` does not call those

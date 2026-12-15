@@ -28,9 +28,9 @@ enum http_request_flag_t {
 
 /**
  * @brief Parsed or caller-composed HTTP request.
- * @details Holds the request method, URI, headers, and body. HTTP/2-specific
- *          HPACK table and stream metadata can be attached when the request is
- *          processed as part of an HTTP/2 session.
+ * @details Holds the request method, URI, initial header fields, body, and a
+ *          separate trailer-field collection for HTTP/2 request assembly.
+ *          HPACK table and stream metadata can be attached by the HTTP/2 session.
  * @example
  *          http_request request;
  *          request.compose(http_method_t::HTTP_GET, "/status");
@@ -68,6 +68,11 @@ class HOTPLACE_NET_API http_request {
      */
     http_header& get_http_header();
     /**
+     * @brief   Return the HTTP/2 trailer-field collection.
+     * @details Trailer fields are kept separate from the initial field section.
+     */
+    http_header& get_http_trailer();
+    /**
      * @brief   return the http_uri object
      */
     http_uri& get_http_uri();
@@ -82,6 +87,8 @@ class HOTPLACE_NET_API http_request {
 
     /**
      * @brief   Compose a request from its method, request target, and optional body.
+     * @details The supplied request-target spelling is preserved for serialization;
+     *          percent-encoded octets are not decoded in the outbound request line.
      * @param[in] method - (http_method_t)
      * @param[in] uri - (const std::string&)
      * @param[in] body - (const std::string& optional)
@@ -108,6 +115,11 @@ class HOTPLACE_NET_API http_request {
     http_request& add_content(const binary_t& bin);
     /** @brief Clear the current request body. */
     http_request& clear_content();
+
+    /** @brief Mark that the initial HTTP/2 HEADERS block ended with END_HEADERS. */
+    http_request& set_initial_headers_received(bool received);
+    /** @brief Whether the initial HTTP/2 HEADERS block has completed. */
+    bool has_initial_headers_received() const;
 
     http_request& set_hpack_dyntable(hpack_dynamic_table* session);
     http_request& set_version(uint8 version);
@@ -144,7 +156,9 @@ class HOTPLACE_NET_API http_request {
     std::string _content;
 
     http_header _header;
+    http_header _trailer;
     http_uri _uri;
+    bool _initial_headers_received;
 
     http_router* _router;
     hpack_dynamic_table* _hpsess;

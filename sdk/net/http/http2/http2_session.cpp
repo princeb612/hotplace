@@ -25,7 +25,6 @@
 #include <hotplace/sdk/net/http/http2/http2_frame_headers.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_ping.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_priority.hpp>
-#include <hotplace/sdk/net/http/http2/http2_frame_push_promise.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_rst_stream.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_settings.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_window_update.hpp>
@@ -35,14 +34,60 @@
 #include <hotplace/sdk/net/http/http_resource.hpp>
 #include <hotplace/sdk/net/http/http_server.hpp>
 #include <hotplace/sdk/net/server/network_session.hpp>
+#include <limits>
 
 namespace hotplace {
 namespace net {
 
-http2_session::http2_session() : _enable_push(false) {}
+namespace {
+
+bool parse_http2_content_length(http_request& request, uint64& content_length, bool& present) {
+    const auto values = request.get_http_header().get_all("content-length");
+    present = false;
+    content_length = 0;
+
+    for (const auto& raw_value : values) {
+        size_t begin = 0;
+        size_t end = raw_value.size();
+        while ((begin < end) && ((' ' == raw_value[begin]) || ('\t' == raw_value[begin]))) {
+            ++begin;
+        }
+        while ((end > begin) && ((' ' == raw_value[end - 1]) || ('\t' == raw_value[end - 1]))) {
+            --end;
+        }
+        if (begin == end) {
+            return false;
+        }
+
+        uint64 parsed = 0;
+        for (size_t i = begin; i < end; ++i) {
+            const char ch = raw_value[i];
+            if ((ch < '0') || (ch > '9')) {
+                return false;
+            }
+            const uint64 digit = static_cast<uint64>(ch - '0');
+            if (parsed > ((std::numeric_limits<uint64>::max)() - digit) / 10) {
+                return false;
+            }
+            parsed = (parsed * 10) + digit;
+        }
+
+        if (present && (parsed != content_length)) {
+            return false;
+        }
+        content_length = parsed;
+        present = true;
+    }
+
+    return true;
+}
+
+}  // namespace
+
+http2_session::http2_session() : _last_stream_id(0), _enable_push(false) {}
 
 http2_session& http2_session::consume(uint32 type, uint32 data_count, void* data_array[], http_server* server, http_request** request) {
-    // return_t ret = errorcode_t::success;
+    return_t ret = errorcode_t::success;
 
     __try2 {
         if (nullptr == data_array || nullptr == server || nullptr == request) {
@@ -81,10 +126,16 @@ http2_session& http2_session::consume(uint32 type, uint32 data_count, void* data
         network_session* session = (network_session*)data_array[3];
 
         binary_t bin_resp;
-        consume(buf, bufsize, request, bin_resp);
+        ret = consume(buf, bufsize, request, bin_resp);
 
-        if (false == bin_resp.empty()) {
+        if (session && false == bin_resp.empty()) {
             session->send(bin_resp.data(), bin_resp.size());
+            if (errorcode_t::bad_data == ret) {
+                network_stream* stream = session->getstream();
+                if (stream) {
+                    stream->set_close_after_write();
+                }
+            }
         }
     }
     __finally2 {}
@@ -117,6 +168,22 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
         auto type = hdr->type;
         uint8 flags = hdr->flags;
         uint32 stream_id = ntoh32(hdr->stream_id);
+
+        // PUSH_PROMISE is server-to-client only. This session consumes frames
+        // received by the server, so a peer-sent PUSH_PROMISE is a connection error.
+        // Reject it before decoding its field block or mutating per-stream state.
+        if (h2_frame_t::h2_frame_push_promise == type) {
+            http2_frame_goaway goaway;
+            goaway.set_last_id(_last_stream_id).set_errorcode(h2_protocol_error);
+            ret = goaway.write(bin_resp);
+            _flags.clear();
+            _headers.clear();
+            if (errorcode_t::success == ret) {
+                ret = errorcode_t::bad_data;
+            }
+            __leave2;
+        }
+
         uint32 mask = (h2_flag_end_stream | h2_flag_end_headers);
         http_request* req = nullptr;
 
@@ -135,25 +202,33 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
 
         bool completion = (mask == (mask & flags)) ? true : false;
         bool reset = false;
+        bool message_error = false;
 
         auto lambda_postread = [this, &bin_resp, &stream_id, &type, &req, &reset](http2_frame* frame) -> void {
             if (h2_frame_t::h2_frame_data == type) {
                 http2_frame_data* frame_data = (http2_frame_data*)frame;
                 req->add_content(frame_data->get_data());
 
-                if (req->get_http_header().contains("Content-Type", "application/x-www-form-urlencoded")) {
+                const auto content_types = req->get_http_header().get_all("Content-Type");
+                const bool form_encoded = (1 == content_types.size()) && (std::string::npos != content_types.front().find("application/x-www-form-urlencoded"));
+                if (form_encoded) {
                     const auto& content = req->get_content();
                     req->get_http_uri().set_query(content);
                 }
             } else if (h2_frame_t::h2_frame_headers == type) {
                 http2_frame_headers* frame_headers = (http2_frame_headers*)frame;
-                auto lambda = [&req](const std::string& name, const std::string& value) -> void {
-                    if (":path" == name) {
+                const bool trailer_block = req->has_initial_headers_received();
+                http_header* target = trailer_block ? &req->get_http_trailer() : &req->get_http_header();
+                auto lambda = [&req, target, trailer_block](const std::string& name, const std::string& value) -> void {
+                    if ((false == trailer_block) && (":path" == name)) {
                         req->get_http_uri().open(value);
                     }
-                    req->get_http_header().add(name, value);
+                    target->append(name, value);
                 };
                 frame_headers->read_compressed_header(frame_headers->get_fragment(), lambda);
+                if ((false == trailer_block) && (0 != (frame->get_flags() & h2_flag_end_headers))) {
+                    req->set_initial_headers_received(true);
+                }
             } else if (h2_frame_t::h2_frame_priority == type) {
             } else if (h2_frame_t::h2_frame_rst_stream == type) {
                 reset = true;
@@ -209,10 +284,6 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
                         ack_settings.write(bin_resp);
                     }
                 }
-            } else if (h2_frame_t::h2_frame_push_promise == type) {
-                http2_frame_push_promise* frame_push_promise = (http2_frame_push_promise*)frame;
-                auto lambda = [&req](const std::string& name, const std::string& value) -> void { req->get_http_header().add(name, value); };
-                frame_push_promise->read_compressed_header(frame_push_promise->get_fragment(), lambda);
             } else if (h2_frame_t::h2_frame_ping == type) {
                 frame->set_flags(h2_flag_ack);
                 frame->write(bin_resp);
@@ -220,8 +291,13 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
             } else if (h2_frame_t::h2_frame_window_update == type) {
             } else if (h2_frame_t::h2_frame_continuation == type) {
                 http2_frame_continuation* frame_continuation = (http2_frame_continuation*)frame;
-                auto lambda = [&req](const std::string& name, const std::string& value) -> void { req->get_http_header().add(name, value); };
+                const bool trailer_block = req->has_initial_headers_received();
+                http_header* target = trailer_block ? &req->get_http_trailer() : &req->get_http_header();
+                auto lambda = [target](const std::string& name, const std::string& value) -> void { target->append(name, value); };
                 frame_continuation->read_compressed_header(frame_continuation->get_fragment(), lambda);
+                if ((false == trailer_block) && (0 != (frame->get_flags() & h2_flag_end_headers))) {
+                    req->set_initial_headers_received(true);
+                }
             }
         };
 
@@ -242,6 +318,13 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
             __leave2;
         }
 
+        if (h2_frame_t::h2_frame_headers == type) {
+            const uint32 processed_stream_id = stream_id & 0x7fffffff;
+            if (processed_stream_id > _last_stream_id) {
+                _last_stream_id = processed_stream_id;
+            }
+        }
+
         lambda_postread(frame);
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_net)) {
@@ -249,6 +332,32 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
         }
 #endif
         frame->release();
+
+        // RFC 9113 8.1.1: Content-Length counts DATA content octets, excluding padding.
+        // Validate the declaration once the initial field section is complete; reject
+        // an overrun immediately and an underrun when END_STREAM completes the message.
+        if (req->has_initial_headers_received()) {
+            uint64 expected_content_length = 0;
+            bool has_content_length = false;
+            if (false == parse_http2_content_length(*req, expected_content_length, has_content_length)) {
+                message_error = true;
+            } else if (has_content_length) {
+                const uint64 actual_content_length = static_cast<uint64>(req->get_content().size());
+                if ((actual_content_length > expected_content_length) || (completion && (actual_content_length != expected_content_length))) {
+                    message_error = true;
+                }
+            }
+        }
+
+        if (message_error) {
+            http2_frame_rst_stream rst_stream;
+            rst_stream.set_stream_id(stream_id);
+            rst_stream.set_errorcode(h2_protocol_error);
+            ret = rst_stream.write(bin_resp);
+            _flags.erase(stream_id);
+            _headers.erase(stream_id);
+            __leave2;
+        }
 
         /**
          * if END_HEADERS and END_STREAM is set

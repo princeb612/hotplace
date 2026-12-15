@@ -55,8 +55,8 @@ typedef struct {
  *          // step.4 network routine
  *          return_t producer_routine (uint32 type, uint32 count, void* data[], CALLBACK_CONTROL* control, void* user_context)
  *          {
- *              uint32 BytesTransferred = (uint32)data[1];
- *              LPNETSOCKET_CONTEXT* data = (LPNETSOCKET_CONTEXT)data[2];
+ *              void* completion_key = data[2];
+ *              LPOVERLAPPED overlapped = (LPOVERLAPPED)data[3];
  *              if (multiplexer_event_type_t::mux_read == type)
  *              {
  *                  ...
@@ -94,7 +94,7 @@ class HOTPLACE_IO_API multiplexer_iocp {
      * @brief   bind
      * @param[in] handle - (multiplexer_context_t*) Multiplexer context.
      * @param[in] eventsource - (handle_t) client socket
-     * @param[in] data - (void*) completion key, cannot be nullptr
+     * @param[in] data - (void*) opaque completion key returned in data[2], cannot be nullptr
      * @return  error code (see error.hpp)
      */
     return_t bind(multiplexer_context_t* handle, handle_t eventsource, void* data);
@@ -102,7 +102,7 @@ class HOTPLACE_IO_API multiplexer_iocp {
      * @brief   unbind
      * @param[in] handle - (multiplexer_context_t*) handle
      * @param[in] eventsource - (handle_t) client socket
-     * @param[in] data - (void*) completion key, cannot be nullptr
+     * @param[in] data - (void*) opaque completion key associated with the socket
      * @return  error code (see error.hpp)
      */
     return_t unbind(multiplexer_context_t* handle, handle_t eventsource, void* data);
@@ -182,8 +182,7 @@ class HOTPLACE_IO_API multiplexer_iocp {
  *    // step.4 network routine
  *    return_t producer_routine (uint32 type, uint32 count, void* data[], CALLBACK_CONTROL* control, void* user_context)
  *    {
- *        uint32 BytesTransferred = (uint32)data[1];
- *        LPNETSOCKET_CONTEXT* data = (LPNETSOCKET_CONTEXT)data[2];
+ *        void* event_data = data[1];
  *        if (multiplexer_event_type_t::mux_connect == type) ...
  *        if (multiplexer_event_type_t::mux_read == type) ...
  *        // ...
@@ -217,7 +216,7 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @brief   bind
      * @param[in] handle - (multiplexer_context_t*) handle
      * @param[in] eventsource - (handle_t) client socket
-     * @param[in] data - (void*) can be nullptr
+     * @param[in] data - (void*) opaque event data returned in data[1]; can be nullptr
      * @return  error code (see error.hpp)
      */
     return_t bind(multiplexer_context_t* handle, handle_t eventsource, void* data);
@@ -225,7 +224,7 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @brief   unbind
      * @param[in] handle - (multiplexer_context_t*) handle
      * @param[in] eventsource - (handle_t) client socket
-     * @param[in] data - (void*) can be nullptr
+     * @param[in] data - (void*) opaque data associated with the binding; can be nullptr
      * @return  error code (see error.hpp)
      */
     return_t unbind(multiplexer_context_t* handle, handle_t eventsource, void* data);
@@ -236,9 +235,10 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @param[in] listenfd - (handle_t)
      * @param[in] lpfnEventHandler - (TYPE_CALLBACK_HANDLEREXV)
      *              data[0] multiplexer_epoll handle
-     *              data[1] eventsource depends on multiplexer_event_type_t
-     *              multiplexer_event_type_t::mux_connect listen-socket
-     *              multiplexer_event_type_t::mux_read client-socket
+     *              data[1] opaque data supplied to bind()
+     *              mux_connect uses the listener binding (normally nullptr)
+     *              mux_read and mux_disconnect use the client binding
+     *              mux_dgram uses the datagram-session binding
      * @param[in] user_context - (void*)
      * @return  error code (see error.hpp)
      * @reamrks

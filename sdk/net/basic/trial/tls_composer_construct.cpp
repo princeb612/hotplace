@@ -434,7 +434,10 @@ return_t tls_composer::construct_server_hello(tls_handshake** handshake, tls_ses
             *handshake = builder.build(tls_handshake_type_t::server_hello, session, [&](tls_handshake* h) -> return_t {
                 auto hs = (tls_handshake_server_hello*)h;
 
-                hs->set_cipher_suite(cs);
+                ret = hs->set_cipher_suite(cs);
+                if (errorcode_t::success != ret) {
+                    return ret;
+                }
 
                 if (tlsadvisor->is_kindof_tls1_3(tlsver)) {
                     hs->get_extensions().add(tls_extension_type_t::supported_versions, dir, hs, [&](tls_extension* extension) -> return_t {

@@ -29,14 +29,25 @@ http_header& http_header::add(const std::string& name, const std::string& value)
     __try2 {
         critical_section_guard guard(_lock);
 
-        std::string key = (1 == get_version()) ? name : lowername(name);
+        std::string key = lowername(name);
 
-        auto pib = _headers.emplace(key, value);
-        if (true == pib.second) {
-            _names.push_back(key);
-        } else {
-            // pib.first->second = value;
+        auto& values = _headers[key];
+        if (values.empty()) {
+            values.push_back(value);
+            _names.push_back((1 == get_version()) ? name : key);
         }
+    }
+    __finally2 {}
+    return *this;
+}
+
+http_header& http_header::append(const std::string& name, const std::string& value) {
+    __try2 {
+        critical_section_guard guard(_lock);
+
+        std::string key = lowername(name);
+        _headers[key].push_back(value);
+        _names.push_back((1 == get_version()) ? name : key);
     }
     __finally2 {}
     return *this;
@@ -54,11 +65,20 @@ std::string http_header::get(const std::string& name, std::string& value) const 
 
     value.clear();
 
-    std::string key = (1 == get_version()) ? name : lowername(name);
+    std::string key = lowername(name);
 
     auto iter = _headers.find(key);
-    if (_headers.end() != iter) {
-        value = iter->second;
+    if (_headers.end() != iter && false == iter->second.empty()) {
+        if (2 == get_version() && "cookie" == key) {
+            for (const auto& field_value : iter->second) {
+                if (false == value.empty()) {
+                    value += "; ";
+                }
+                value += field_value;
+            }
+        } else {
+            value = iter->second.front();
+        }
         ret_value = value.c_str();
     }
 
@@ -68,26 +88,61 @@ std::string http_header::get(const std::string& name, std::string& value) const 
 std::string http_header::get(const std::string& name) const {
     std::string ret_value;
 
-    std::string key = (1 == get_version()) ? name : lowername(name);
+    std::string key = lowername(name);
 
     auto iter = _headers.find(key);
-    if (_headers.end() != iter) {
-        ret_value = iter->second;
+    if (_headers.end() != iter && false == iter->second.empty()) {
+        if (2 == get_version() && "cookie" == key) {
+            for (const auto& field_value : iter->second) {
+                if (false == ret_value.empty()) {
+                    ret_value += "; ";
+                }
+                ret_value += field_value;
+            }
+        } else {
+            ret_value = iter->second.front();
+        }
     }
     return ret_value;
+}
+
+std::vector<std::string> http_header::get_all(const std::string& name) const {
+    std::vector<std::string> values;
+
+    std::string key = lowername(name);
+    auto iter = _headers.find(key);
+    if (_headers.end() != iter) {
+        values = iter->second;
+    }
+    return values;
+}
+
+std::string http_header::get_list_value(const std::string& name) const {
+    std::string value;
+    bool first = true;
+    const auto values = get_all(name);
+    for (const auto& field_value : values) {
+        if (false == first) {
+            value += ", ";
+        }
+        value += field_value;
+        first = false;
+    }
+    return value;
 }
 
 bool http_header::contains(const std::string& name, const std::string& value) const {
     bool ret_value = false;
 
-    std::string key = (1 == get_version()) ? name : lowername(name);
+    std::string key = lowername(name);
 
     auto iter = _headers.find(key);
     if (_headers.end() != iter) {
-        std::string body = iter->second;
-        size_t pos = body.find(value);
-        if (std::string::npos != pos) {
-            ret_value = true;
+        for (const auto& body : iter->second) {
+            if (std::string::npos != body.find(value)) {
+                ret_value = true;
+                break;
+            }
         }
     }
     return ret_value;
@@ -101,11 +156,11 @@ const char* http_header::get_token(const std::string& name, unsigned index, std:
     std::string content;
     std::string temp;
 
-    std::string key = (1 == get_version()) ? name : lowername(name);
+    std::string key = lowername(name);
 
     auto iter = _headers.find(key);
-    if (_headers.end() != iter) {
-        content = iter->second;
+    if (_headers.end() != iter && false == iter->second.empty()) {
+        content = iter->second.front();
 
         size_t pos = 0;
         size_t current = 0;
@@ -144,11 +199,17 @@ return_t http_header::get_headers(std::function<void(const std::string&, const s
         }
 
         critical_section_guard guard(_lock);
-        t_maphint_const<std::string, std::string> hint(_headers);
+        std::map<std::string, size_t> offsets;
         for (const auto& key : _names) {
-            std::string value;
-            hint.find(key, &value);
-            f(key, value);
+            const std::string normalized = lowername(key);
+            auto iter = _headers.find(normalized);
+            if (_headers.end() != iter) {
+                size_t& offset = offsets[normalized];
+                if (offset < iter->second.size()) {
+                    f(key, iter->second[offset]);
+                    ++offset;
+                }
+            }
         }
     }
     __finally2 {}

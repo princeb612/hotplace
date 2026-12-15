@@ -16,6 +16,7 @@
 #include <hotplace/sdk/net/http/http_authentication_provider.hpp>
 #include <hotplace/sdk/net/http/http_authentication_resolver.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
+#include <hotplace/sdk/net/http/http_response.hpp>
 
 namespace hotplace {
 namespace net {
@@ -98,19 +99,24 @@ bool http_authentication_resolver::bearer_authenticate(http_authentication_provi
         std::string challenge = provider->get_challenge(request);
         std::string token;
 
-        if (0 == strncmp("Bearer", challenge.c_str(), 6)) {
-            size_t pos = 6;
-            token = tokenize(challenge, " ", pos);
-
-            ret_value = get_bearer_credentials(provider->get_realm()).verify(provider, token);
+        size_t pos = challenge.find(' ');
+        if (std::string::npos != pos) {
+            const std::string token_scheme = challenge.substr(0, pos);
+            if (http_authentication_scheme_equal(token_scheme, "Bearer")) {
+                while ((pos < challenge.size()) && (' ' == challenge[pos])) {
+                    ++pos;
+                }
+                if (pos < challenge.size()) {
+                    token = challenge.substr(pos);
+                    ret_value = get_bearer_credentials(provider->get_realm()).verify(provider, token);
+                    if ((false == ret_value) && (nullptr != response)) {
+                        response->get_http_header().add("WWW-Authenticate", format("Bearer realm=\"%s\", error=\"invalid_token\"", provider->get_realm().c_str()));
+                    }
+                }
+            }
         }
     }
     return ret_value;
-}
-
-http_authentication_resolver& http_authentication_resolver::custom_resolver(authenticate_handler_t resolver) {
-    _custom_resolver = resolver;
-    return *this;
 }
 
 bool http_authentication_resolver::custom_authenticate(http_authentication_provider* provider, network_session* session, http_request* request, http_response* response) {

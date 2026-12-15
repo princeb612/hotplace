@@ -51,7 +51,7 @@ bool digest_access_authentication_provider::try_auth(http_authentication_resolve
         std::string token_scheme;
         request->get_http_header().get_token("Authorization", 0, token_scheme);
 
-        if (0 == strcmp("Digest", token_scheme.c_str())) {
+        if (http_authentication_scheme_equal(token_scheme, "Digest")) {
             ret_value = resolver->digest_authenticate(this, session, request, response);
         }
     }
@@ -80,7 +80,10 @@ return_t digest_access_authentication_provider::request_auth(network_session* se
         session->get_session_data()->set("opaque", opaque);  // should be returned by the client unchanged in the Authorization header of subsequent requests
 
         basic_stream cred;
-        cred << "Digest realm=\"" << get_realm() << "\", qop=\"" << get_qop() << "\", nonce=\"" << nonce << "\", opaque=\"" << opaque << "\"";
+        cred << "Digest realm=\"" << get_realm() << "\", nonce=\"" << nonce << "\", opaque=\"" << opaque << "\"";
+        if (false == get_qop().empty()) {
+            cred << ", qop=\"" << get_qop() << "\"";
+        }
         if (false == get_algorithm().empty()) {
             cred << ", algorithm=" << get_algorithm();
         }
@@ -124,6 +127,80 @@ return_t digest_access_authentication_provider::prepare_digest_access(network_se
             if (get_userhash() && ("true" != kv.get("userhash"))) {
                 __leave2;
             }
+
+            // RFC 2617 / RFC 7616: qop selects the request-digest form.
+            // With qop, cnonce is required and nc must be exactly 8 hex digits.
+            // Without qop, use the legacy response form. If the challenge omitted
+            // qop-options, cnonce/nc are forbidden; otherwise -sess still needs cnonce.
+            const std::string qop = kv.get("qop");
+            const std::string cnonce = kv.get("cnonce");
+            const std::string nc = kv.get("nc");
+            const bool has_cnonce = kv.exist("cnonce");
+            const bool has_nc = kv.exist("nc");
+            const std::string algorithm = kv.get("algorithm").empty() ? get_algorithm() : kv.get("algorithm");
+            const bool session_algorithm = ends_with(algorithm, "-sess");
+
+            if (has_cnonce) {
+                if (cnonce.empty()) {
+                    __leave2;
+                }
+                bool valid_cnonce = true;
+                for (unsigned char ch : cnonce) {
+                    if ((0x20 > ch) || (0x7e < ch)) {
+                        valid_cnonce = false;
+                        break;
+                    }
+                }
+                if (false == valid_cnonce) {
+                    __leave2;
+                }
+            }
+
+            if (false == qop.empty()) {
+                if ((false == has_cnonce) || (false == has_nc) || (8 != nc.size())) {
+                    __leave2;
+                }
+                bool valid_nc = true;
+                for (unsigned char ch : nc) {
+                    if (false == ascii::isxdigit(ch)) {
+                        valid_nc = false;
+                        break;
+                    }
+                }
+                if (false == valid_nc) {
+                    __leave2;
+                }
+            } else {
+                if (false == get_qop().empty()) {
+                    // A client may use the legacy no-qop response form even when
+                    // the challenge advertises qop. Any supplied nc still has
+                    // the defined eight-hex-digit syntax, and -sess needs cnonce.
+                    if (has_nc) {
+                        if (8 != nc.size()) {
+                            __leave2;
+                        }
+                        bool valid_nc = true;
+                        for (unsigned char ch : nc) {
+                            if (false == ascii::isxdigit(ch)) {
+                                valid_nc = false;
+                                break;
+                            }
+                        }
+                        if (false == valid_nc) {
+                            __leave2;
+                        }
+                    }
+                    if (session_algorithm && (false == has_cnonce)) {
+                        __leave2;
+                    }
+                } else if (has_nc || has_cnonce || session_algorithm) {
+                    // RFC 2617: do not send qop-specific directives when the
+                    // server's challenge did not advertise qop-options. A
+                    // -sess algorithm cannot use this no-qop profile.
+                    __leave2;
+                }
+            }
+
             ret = errorcode_t::success;
         }
     }
@@ -136,6 +213,14 @@ return_t digest_access_authentication_provider::auth_digest_access(network_sessi
     __try2 {
         if (nullptr == session || nullptr == request || nullptr == response) {
             ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        // RFC 7616 Section 3.4.6: the Digest uri directive must designate
+        // the same resource as the request target before it is used in A2.
+        const std::string request_uri = request->get_http_uri().get_uri();
+        if (kv.get("uri") != request_uri) {
+            ret = errorcode_t::mismatch;
             __leave2;
         }
 

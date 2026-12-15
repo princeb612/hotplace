@@ -35,11 +35,13 @@ socket_context_t::~socket_context_t() {
     if (tls_using_openssl & flags) {
         auto ssl = handle.ssl;
         if (ssl) {
-            int rc = SSL_shutdown(ssl);
-            if (2 == rc) {
-                // received close notify - SSL_RECEIVED_SHUTDOWN & SSL_get_shutdown(ssl)
-                // send close notify
-                SSL_shutdown(ssl);
+            if (INVALID_SOCKET != fd) {
+                int rc = SSL_shutdown(ssl);
+                if (2 == rc) {
+                    // received close notify - SSL_RECEIVED_SHUTDOWN & SSL_get_shutdown(ssl)
+                    // send close notify
+                    SSL_shutdown(ssl);
+                }
             }
 
             SSL_free(ssl);
@@ -58,12 +60,18 @@ socket_context_t::~socket_context_t() {
         }
     }
 
-    if (closesocket_ondestroy & flags) {
-        close_socket(fd, true, 0);
-    }
+    close_fd();
 
     handle.ssl = nullptr;
-    fd = INVALID_SOCKET;
+}
+
+void socket_context_t::close_fd(bool force) {
+    if (INVALID_SOCKET != fd) {
+        if ((true == force) || (0 != (closesocket_ondestroy & flags))) {
+            close_socket(fd, true, 0);
+        }
+        fd = INVALID_SOCKET;
+    }
 }
 
 }  // namespace net

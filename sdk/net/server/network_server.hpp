@@ -69,7 +69,9 @@ typedef struct _network_multiplexer_context_t network_multiplexer_context_t;
  * @details The server separates socket event production from stream consumption:
  *          transport bytes are queued first, then registered network_protocol handlers
  *          identify and assemble application messages before the user callback runs.
- *          Socket creation is delegated to the configured server_socket implementation.
+ *          Protocol-owned control output is forwarded as opaque bytes; the server does
+ *          not interpret protocol-specific status or message semantics. Socket creation
+ *          is delegated to the configured server_socket implementation.
  * @remarks
  *  Server Prototype 1. NetServer (2010) supports windows only
  *  Server Prototype 2. network_server (2015) supports windows, linux
@@ -366,7 +368,7 @@ class HOTPLACE_NET_API network_server {
      * @brief   accept
      * @param[in] handle - (network_multiplexer_context_t*)
      * @param[in] socket_handle - (socket_context_t*)
-     * @param[in] cli_socket - (handle_t)
+     * @param[in] session_id - (session_id_t)
      * @param[in] client_addr - (sockaddr_storage_t*)
      * @return  error code (see error.hpp)
      * @remarks
@@ -376,11 +378,11 @@ class HOTPLACE_NET_API network_server {
     /**
      * @brief   connection-close detected
      * @param[in] handle - (network_multiplexer_context_t*)
-     * @param[in] cli_socket - (handle_t)
+     * @param[in] session_id - (session_id_t)
      * @return  error code (see error.hpp)
      */
-    /** @brief Remove and release the session associated with a closed client socket. */
-    return_t session_closed(network_multiplexer_context_t* handle, handle_t cli_socket);
+    /** @brief Remove and release the session associated with a completed session identity. */
+    return_t session_closed(network_multiplexer_context_t* handle, session_id_t session_id);
 
    private:
 #if defined __linux__

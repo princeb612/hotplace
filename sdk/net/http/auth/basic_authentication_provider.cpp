@@ -36,7 +36,7 @@ bool basic_authentication_provider::try_auth(http_authentication_resolver* resol
         std::string token_scheme;
         request->get_http_header().get_token("Authorization", 0, token_scheme);
 
-        if (0 == strcmp("Basic", token_scheme.c_str())) {
+        if (http_authentication_scheme_equal(token_scheme, "Basic")) {
             ret_value = resolver->basic_authenticate(this, session, request, response);
         }
     }

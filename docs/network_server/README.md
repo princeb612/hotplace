@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1149            │
-│ Source base : Revision 1149          │
+│ Edition 1 · Revision 1150            │
+│ Source base : Revision 1150          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
@@ -683,6 +683,41 @@ network_server callback
 ```
 
 The callback boundary is therefore different from the socket-read boundary: data reaches the application after stream and protocol processing.
+
+#### HTTP/1.1 Expect: 100-continue boundary
+
+HTTP/1.1 request framing has one useful exception to the simple “incomplete message waits for more bytes” model. When the headers are complete, `Expect: 100-continue` is supported, and the framed body is still pending, the HTTP protocol returns a header-complete state. This is not a complete application request:
+
+```text
+socket / TLS input
+       │
+       ▼
+_stream raw queue
+       │
+       ▼
+http_protocol::read_stream()
+       │
+       ├── body already queued and complete
+       │       └── publish complete request; no 100
+       │
+       └── headers complete, body pending
+               │
+               ▼
+          http_protocol session feature
+          records one-shot control output
+               │
+               ▼
+          network_server forwards opaque
+          protocol control bytes
+               │
+               ▼
+          client sends body (possibly across several reads)
+               │
+               ▼
+          framing completes -> _request -> callback
+```
+
+The raw stream keeps the original header/body bytes in `_stream`; it does not place a partial request in `_request`. The generic stream passes parser progress to the selected protocol's per-connection session extension. The HTTP implementation owns the one-shot Expect state and produces the corresponding control bytes: it suppresses 100 if already-queued nodes complete the body, prevents duplicate 100 responses across fragmented body reads, and resets the gate after completion so a pipelined request can independently request 100. Unsupported expectations and HTTP/1.0 use of `100-continue` produce an HTTP-owned `417 Expectation Failed` response and a close action without dispatch. `network_server` does not inspect HTTP state or construct HTTP responses; it forwards the opaque control output and applies the requested close action. A failed control write also causes generic session closure.
 
 #### Relation to TLS and Protocol Framing
 

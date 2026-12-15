@@ -1,7 +1,7 @@
 # HTTP Server
 
-> Edition 1 · Revision 1149  
-> Source base : Revision 1149  
+> Edition 1 · Revision 1150
+> Source base : Revision 1150
 > Documented with GPT-6 — concepts, learning & examples
 
 ## Context
@@ -34,7 +34,7 @@ application handler
 ```
 
 The first learning step is to keep three responsibilities distinct:
-transport execution, HTTP framing, and application routing.
+transport execution, HTTP framing, and application routing. For HTTP/1.1, the `Expect: 100-continue` exchange makes that boundary visible: the server may complete header parsing before it has a complete request body, but it must not call the application handler with a partial request.
 
 ## Learning Path
 
@@ -251,20 +251,38 @@ server_socket / network_server
 network_session / network_stream
   │
   ▼
-HTTP/1.1 recognition and request parsing
+HTTP/1.1 framing
   │
-  ▼
-http_router
+  ├── complete request ──► http_router ──► application handler
   │
-  ▼
-application handler
-  │
-  ▼
-http_response
-  │
-  ▼
-network_session → TLS → TCP
+  └── Expect: 100-continue + body pending
+         │
+         ▼
+     header-complete state
+         │
+         ├── body already queued ──► complete request (no interim response)
+         │
+         └── body still pending
+                │
+                ▼
+           http_protocol session feature creates 100 Continue
+                │
+                ▼
+           network_server forwards protocol control bytes
+                │
+                ▼
+           client sends body
+                │
+                ▼
+           complete request ──► http_router ──► application handler
+
+Unsupported expectation / HTTP/1.0 Expect
+         │
+         ▼
+     417 Expectation Failed + connection close
 ```
+
+If the server cannot write the interim response, it marks the session for closure rather than leaving the client waiting.
 
 ### HTTP/2 over HTTPS
 

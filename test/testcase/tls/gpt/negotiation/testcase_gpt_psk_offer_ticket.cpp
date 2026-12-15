@@ -362,6 +362,9 @@ static void test_tls13_psk_offer_hrr_declines_incompatible_ticket_hash(const bin
         _test_case.test(hrr_mismatch_ret, __FUNCTION__, "verify the PSK binder before simulating the HRR continuation");
         if (errorcode_t::success == hrr_mismatch_ret) {
             auto& hrr_mismatch_protection = hrr_mismatch_server.get_tls_protection();
+            // The simulated HRR has already selected SHA-384. ClientHello2
+            // and the final ServerHello must retain this fixed cipher suite.
+            hrr_mismatch_protection.set_cipher_suite(0x1302);
             hrr_mismatch_protection.set_flow(tls_flow_t::hello_retry_request);
             hrr_mismatch_server.update_session_status(session_status_hello_retry_request);
 

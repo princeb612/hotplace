@@ -10,6 +10,7 @@
 
 #include <hotplace/sdk/base/nostd/memory.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
+#include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/io/system/multiplexer.hpp>
 #include <hotplace/sdk/io/system/socket.hpp>
@@ -23,6 +24,8 @@ typedef struct _multiplexer_iocp_context_t : public multiplexer_context_t {
     uint32 signature;
     HANDLE handle_iocp;
     multiplexer_controller_context_t* handle_controller;
+    int listen_socktype;
+    critical_section lock;
 } multiplexer_iocp_context_t;
 
 multiplexer_iocp::multiplexer_iocp() {}
@@ -53,6 +56,7 @@ return_t multiplexer_iocp::open(multiplexer_context_t** handle, size_t concurren
         context->signature = MULTIPLEXER_IOCP_CONTEXT_SIGNATURE;
         context->handle_iocp = handle_iocp;
         context->handle_controller = handle_controller;
+        context->listen_socktype = 0;
 
         *handle = context.get();
 
@@ -158,7 +162,15 @@ return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, handle_
         ret = controller.event_loop_new(context->handle_controller, &token_handle);
 
         int socktype = 0;
-        typeof_socket((socket_t)listenfd, socktype);
+        {
+            critical_section_guard guard(context->lock);
+            if (INVALID_SOCKET != (socket_t)listenfd) {
+                typeof_socket((socket_t)listenfd, socktype);
+                context->listen_socktype = socktype;
+            } else {
+                socktype = context->listen_socktype;
+            }
+        }
         bool is_dgram = (SOCK_DGRAM == socktype);
 
         BOOL bRet = TRUE;

@@ -488,9 +488,10 @@ return_t protection_context::select_from(const protection_context& other, tls_se
                 (0xffff != session_keyvalue.get(session_server_psk_selected_identity)) && (0 == session_keyvalue.get(session_server_psk_is_resumption));
             const uint16 external_psk_cipher_suite = t_narrow_cast<uint16>(session_keyvalue.get(session_server_psk_cipher_suite));
             const bool after_hrr = (tls_flow_t::hello_retry_request == session->get_tls_protection().get_flow());
+            const uint16 hrr_cipher_suite = after_hrr ? session->get_tls_protection().get_cipher_suite() : 0;
 
             auto lambda_select_cs = [this, &tlsadvisor, &cs_map, &clispecs, &spec, &is_supported_transport_version, external_psk_selected, external_psk_cipher_suite,
-                                     after_hrr](tls_version_t ver) -> bool {
+                                     after_hrr, hrr_cipher_suite](tls_version_t ver) -> bool {
                 auto select_suite = [this, &tlsadvisor, &clispecs, &spec, &is_supported_transport_version, ver](uint16 cs) -> bool {
                     auto hint = tlsadvisor->hintof_cipher_suite(cs);
                     spec = ver;
@@ -523,7 +524,19 @@ return_t protection_context::select_from(const protection_context& other, tls_se
                     return true;
                 };
 
-                if ((tls1_3 == ver) && external_psk_selected && (false == after_hrr)) {
+                if ((tls1_3 == ver) && after_hrr) {
+                    // RFC 8446 4.1.4: HRR fixes the cipher suite for the rest
+                    // of the handshake. ClientHello2 cannot renegotiate it,
+                    // including when the selected PSK is a resumption ticket.
+                    for (const auto& cs : cs_map[ver]) {
+                        if (cs == hrr_cipher_suite) {
+                            return select_suite(cs);
+                        }
+                    }
+                    return false;
+                }
+
+                if ((tls1_3 == ver) && external_psk_selected) {
                     bool selected_preferred_suite = false;
                     for (const auto& cs : cs_map[ver]) {
                         if (cs == external_psk_cipher_suite) {
@@ -548,7 +561,7 @@ return_t protection_context::select_from(const protection_context& other, tls_se
 
             bool test = false;
             test = lambda_select_cs(tls1_3);
-            if ((session_type_t::tls == session_type) || (session_type_t::dtls == session_type)) {  // not QUIC, QUIC2
+            if ((false == after_hrr) && ((session_type_t::tls == session_type) || (session_type_t::dtls == session_type))) {  // not QUIC, QUIC2
                 if ((false == test) && (tls1_2 >= selection_minspec)) {
                     test = lambda_select_cs(tls1_2);
                 }

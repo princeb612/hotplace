@@ -10,9 +10,18 @@ file (GLOB SOURCE_FILES
     basic/*.cpp
     hpack/*.cpp
     http/*.cpp
+    gpt/*.cpp
+    gpt/framing/*.cpp
+    gpt/connection/*.cpp
     qpack/*.cpp
 )
-file (GLOB HEADER_FILES *.hpp ${PROJECT_SOURCE_DIR}/*.hpp)
+file (GLOB HEADER_FILES
+    *.hpp
+    ${PROJECT_SOURCE_DIR}/*.hpp
+    gpt/*.hpp
+    gpt/framing/*.hpp
+    gpt/connection/*.hpp
+)
 
 file (GLOB DATA_FILES
     *.yml

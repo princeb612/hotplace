@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1150                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -36,7 +36,7 @@ The reusable `payload` codec belongs to `sdk/io/basic`. It describes field layou
 
 ### Shared HTTP objects
 
-`http_uri`, `http_header`, `http_request`, and `http_response` are the shared HTTP semantic model, not HTTP/2 frame classes. A request carries URI/method/header/body data; an HTTP/2 response also retains the stream context required by the response path.
+`http_uri`, `http_header`, `http_request`, and `http_response` are the shared HTTP semantic model, not HTTP/2 frame classes. A request carries URI/method, initial header fields, body data, and a distinct HTTP/2 trailer-field collection exposed by `get_http_trailer()`; an HTTP/2 response also retains the stream context required by the response path.
 
 ### Session objects
 
@@ -44,7 +44,7 @@ The reusable `payload` codec belongs to `sdk/io/basic`. It describes field layou
 network_session
   ├─ raw network_stream
   └─ optional http2_session
-       ├─ stream ID -> flags / partial headers / body state
+       ├─ stream ID -> flags / initial fields / body / trailer fields
        └─ HPACK dynamic-table state
 
 http2_protocol : network_protocol
@@ -106,20 +106,52 @@ one complete framing unit delivered to http_server::consume()
   (initial preface + SETTINGS together; subsequent frames individually)
   -> http2_session::consume()
   -> _headers[stream_id] holds the in-progress http_request
-  -> HEADERS / CONTINUATION: decode this frame's fragment into that request
-  -> DATA: append this frame's body bytes
-  -> _flags[stream_id] |= frame flags
+  -> HEADERS / CONTINUATION: decode into initial fields or the separate trailer collection
+  -> initial header block END_HEADERS: mark the initial field section complete
+  -> DATA: append decoded content octets (padding is excluded by the DATA frame decoder)
+  -> validate Content-Length against accumulated DATA content octets
+       overrun -> RST_STREAM(PROTOCOL_ERROR), erase this stream, do not dispatch
+       END_STREAM with mismatch -> RST_STREAM(PROTOCOL_ERROR), do not dispatch
   -> accumulated flags contain END_HEADERS and END_STREAM?
        yes -> copy request to caller; erase _headers/_flags entry
        no  -> return no request for this frame
   -> http_server invokes the configured callback only for a non-null request
 ```
 
-The source does not build a separate byte buffer named as an assembled header block in `http2_session`: each HEADERS or CONTINUATION frame is handed to its compressed-header reader, and decoded fields are added to the same stream-indexed `http_request` while the HPACK dynamic table is shared by the session. The decoded pseudo-headers remain in the common header collection; `http_request::get_method()` reads `:method`, while `:path` is also opened into `http_uri`. DATA frames append body content. Completion is tracked by OR-ing frame flags for that stream; the request is copied out only after **both** `END_HEADERS` and `END_STREAM` have been observed. `RST_STREAM` clears the stored stream state without returning a request. This describes the current implementation's request-exposure predicate, not a claim that every HTTP/2 stream-state or conformance rule is validated here.
+The source does not build a separate byte buffer named as an assembled header block in `http2_session`: each HEADERS or CONTINUATION frame is handed to its compressed-header reader, and decoded initial fields or trailer fields are appended to separate collections on the same stream-indexed `http_request` while the HPACK dynamic table is shared by the session. The initial pseudo-headers remain in the common header collection; `http_request::get_method()` reads `:method`, while `:path` is also opened into `http_uri`. Later HEADERS blocks are retained through `http_request::get_http_trailer()` and are not merged into the initial header collection. DATA frames append decoded body content; padding octets do not enter the request body. When the initial field section is complete, a present Content-Length is parsed as a decimal value; identical repeated field lines are accepted, while malformed, overflowing, or conflicting values are rejected. The session counts accumulated DATA content octets, resets only the affected stream with RST_STREAM/PROTOCOL_ERROR on an overrun or an END_STREAM underrun, and does not publish the malformed request. A valid request is copied out only after the stream has observed `END_HEADERS` and `END_STREAM`. This describes the current implementation's request-exposure predicate and the HTTP-IG-46 message checks; other stream-state and protocol conformance rules remain separately scoped.
 
 The frame parser, HPACK decoder, and `http2_session` therefore have separate responsibilities. A valid frame can be a control frame rather than a request fragment; an individual decoded header fragment does not by itself complete a request; and a completed request still needs the HTTP server callback before application routing occurs.
 
 The router is not reached directly by the frame parser. The HTTP server's consume path must receive a completed HTTP request and dispatch it through the configured application callback; the application may call `http_router` or handle the request itself.
+
+### Content-Length and trailer-field separation
+
+RFC 9113 §8.1.1 ties the request's Content-Length to the sum of DATA frame content octets. The HTTP/2 DATA decoder removes the optional Pad Length and padding before exposing `get_data()`; only those decoded application bytes are appended to `http_request::get_content()`.
+
+```text
+initial HEADERS block
+  -> initial request fields
+  -> Content-Length declaration
+             |
+             v
+DATA frame 1 -> decoded content bytes --+
+DATA frame 2 -> decoded content bytes --+--> accumulated body octets
+             |                                  |
+             |                                  +--> greater than declared
+             |                                  |       -> RST_STREAM(PROTOCOL_ERROR)
+             |                                  |
+             |                                  +--> END_STREAM
+             |                                          exact match -> complete
+             |                                          mismatch    -> RST_STREAM
+             v
+trailing HEADERS block
+  -> http_request::get_http_trailer()
+  -> never merged into get_http_header()
+```
+
+A missing Content-Length imposes no length comparison. A zero value is valid when the request ends without DATA. Identical repeated decimal Content-Length field lines are treated as one agreed value; conflicting, empty, non-decimal, comma-combined, or overflowing values are rejected. The stream reset is scoped to that request stream; it does not require closing the HTTP/2 connection.
+
+The GPT study group `testcase_gpt_http2_message.cpp` exercises these boundaries with independent `http2_session` instances. It covers zero-length completion, multi-frame bodies, identical and conflicting repeated lengths, absent length, padded DATA, trailer separation, short and long bodies, malformed length values, and successful use of a later stream after a reset. See [HTTP GPT testcases](../../../../test/testcase/net/gpt/README.md#http2-inbound-request-message-assembly--content-length-and-trailers).
 
 ### Enabling HTTP/2
 

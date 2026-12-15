@@ -17,15 +17,16 @@
 #include <hotplace/sdk/net/http/types.hpp>
 #include <list>
 #include <map>
+#include <vector>
 
 namespace hotplace {
 namespace net {
 
 /**
  * @brief HTTP header field collection.
- * @details Maintains field names and values for request/response serialization. Use
- *          add() to append or replace a field, get() to retrieve it, and get_headers()
- *          to serialize the collection.
+ * @details Maintains ordered field lines for request/response serialization. add()
+ *          inserts a field only when its name is absent; append() preserves another
+ *          occurrence. get() returns the first value and get_all() returns all values.
  * @example
  *          http_header header;
  *          header.add("Content-Type", "application/json");
@@ -39,7 +40,7 @@ class HOTPLACE_NET_API http_header {
     virtual ~http_header();
 
     /**
-     * @brief   Add or update a named HTTP header field.
+     * @brief   Add a named HTTP field only when that name is not already present.
      * @param[in] name - (const std::string&)
      * @param[in] value - (const std::string&)
      * @return  *this
@@ -47,6 +48,13 @@ class HOTPLACE_NET_API http_header {
      *          header.add ("WWW-Authenticate", "Basic realm=\"protected\"");
      */
     http_header& add(const std::string& name, const std::string& value);
+
+    /**
+     * @brief   Append another field line with the same name.
+     * @details Preserves repeated field-line order. Use this when parsing a wire
+     *          message; field-specific combination rules remain the caller's concern.
+     */
+    http_header& append(const std::string& name, const std::string& value);
 
     /**
      * @brief   clear
@@ -86,6 +94,14 @@ class HOTPLACE_NET_API http_header {
      */
     std::string get(const std::string& name, std::string& value) const;
     std::string get(const std::string& name) const;
+    /** @brief Retrieve every occurrence of a field, in original field-line order. */
+    std::vector<std::string> get_all(const std::string& name) const;
+    /**
+     * @brief Retrieve a comma-separated field value from repeated field lines.
+     * @details Use only for fields whose definition permits list recombination.
+     *          Do not use for fields such as Set-Cookie; use get_all() instead.
+     */
+    std::string get_list_value(const std::string& name) const;
     /**
      * @brief   contains
      * @param[in] name - (const std::string&)
@@ -127,7 +143,7 @@ class HOTPLACE_NET_API http_header {
    protected:
    private:
     typedef std::list<std::string> http_header_list_t;
-    typedef std::map<std::string, std::string> http_header_map_t;
+    typedef std::map<std::string, std::vector<std::string>> http_header_map_t;
     http_header_list_t _names;
     http_header_map_t _headers;
     uint8 _version;

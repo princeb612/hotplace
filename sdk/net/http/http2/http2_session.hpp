@@ -20,10 +20,14 @@ namespace hotplace {
 namespace net {
 
 /**
- * @brief HTTP/2 connection session state.
- * @details Keep one session per HTTP/2 connection. consume() processes received frames,
- *          maintains request fragments by stream identifier, and exposes a completed
- *          http_request only when its header/body state is ready.
+ * @brief Server-side HTTP/2 connection session state.
+ * @details Keep one session per HTTP/2 server connection. consume() processes frames
+ *          received from the client, maintains request fragments by stream identifier,
+ *          checks a present Content-Length against decoded DATA content octets, and keeps
+ *          trailing HEADERS in the request's separate trailer collection. A completed
+ *          request is exposed only after the stream completion flags are observed.
+ *          Client-originated PUSH_PROMISE frames are connection errors because a client
+ *          cannot initiate server push.
  * @example
  *          http2_session session;
  *          http_request* request = nullptr;
@@ -68,6 +72,7 @@ class HOTPLACE_NET_API http2_session {
     flags_t _flags;
     headers_t _headers;  // map<stream_identifier, http_request>
     hpack_dynamic_table _hpack_dyntable;
+    uint32 _last_stream_id;  // highest request stream identifier processed by this server
     bool _enable_push;
 };
 

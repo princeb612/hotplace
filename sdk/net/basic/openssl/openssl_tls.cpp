@@ -802,7 +802,19 @@ return_t openssl_tls::send(socket_context_t* handle, int mode, const char* data,
             }
 
             if (tls_io_flag_t::send_socket_send & mode) {
-                ::send(handle->fd, buf.data(), ret_read, 0);
+                int flags = 0;
+#if defined __linux__
+                flags = MSG_NOSIGNAL;
+#endif
+                int ret_send = ::send(handle->fd, buf.data(), ret_read, flags);
+                if (ret_send < 0) {
+                    ret = get_lasterror(ret_send);
+                    __leave2;
+                }
+                if (ret_send != ret_read) {
+                    ret = errorcode_t::send_failure;
+                    __leave2;
+                }
             }
         }
     }

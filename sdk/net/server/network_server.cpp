@@ -18,6 +18,8 @@
  * Date         Name                Description
  */
 
+#include <atomic>
+#include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/signalwait_threads.hpp>
 #include <hotplace/sdk/net/basic/naive/naive_tcp_server_socket.hpp>
@@ -67,6 +69,7 @@ struct _network_multiplexer_context_t {
     signalwait_threads consumer_threads;
 
     network_session_manager session_manager;
+    network_io_tracker io_tracker;
     t_mlfq<network_session> event_queue;
 
     network_protocol_group protocol_group;
@@ -75,6 +78,7 @@ struct _network_multiplexer_context_t {
     critical_section accept_queue_lock;
 
     ACCEPT_CONTROL_CALLBACK_ROUTINE accept_control_handler;
+    std::atomic<bool> shutting_down;
 
     _network_multiplexer_context_t()
         : signature(0),
@@ -85,7 +89,8 @@ struct _network_multiplexer_context_t {
           // listen_sock(INVALID_SOCKET),
           listen_handle(nullptr),
           svr_socket(nullptr),
-          accept_control_handler(nullptr) {}
+          accept_control_handler(nullptr),
+          shutting_down(false) {}
 };
 
 network_server::network_server() {}
@@ -345,24 +350,35 @@ return_t network_server::event_loop_run(network_multiplexer_context_t* handle, u
             __leave2;
         }
 
+        if (SOCK_DGRAM == handle->svr_socket->socket_type()) {
+            // Bind the UDP listener and arm its first receive before starting
+            // producer workers. The IOCP may queue a completion immediately;
+            // the workers can consume it as soon as they start.
+            socket_t listen_sock = handle->listen_handle->fd;
+            network_session* dgram_session = nullptr;
+            ret = handle->session_manager.get_dgram_session(&dgram_session, (handle_t)listen_sock, handle->svr_socket, nullptr);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            if (nullptr == dgram_session) {
+                ret = errorcode_t::not_specified;
+                __leave2;
+            }
+
+            dgram_session->set_io_tracker(&handle->io_tracker);
+            ret = mplexer.bind(handle->mplexer_handle, (handle_t)listen_sock, (void*)(arch_t)dgram_session->get_session_id());
+            if (errorcode_t::success == ret) {
+                ret = dgram_session->ready_to_read();  // MSG_PEEK
+            }
+            dgram_session->release();
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        }
+
         /* if a thread count of producer_threads reachs max-concurrent, no more thread is created. */
         for (uint32 i = 0; i < concurrent_loop; i++) {
             handle->producer_threads.create();
-        }
-
-        if (SOCK_DGRAM == handle->svr_socket->socket_type()) {
-            // (epoll, iocp) bind udp.socket - mplexer.bind(mplexer_handle, (handle_t)sock, session_object);
-            // (windows) async read
-
-            // auto scheme = handle->svr_socket->get_scheme();
-            socket_t listen_sock = handle->listen_handle->fd;
-            network_session* dgram_session = nullptr;
-            handle->session_manager.get_dgram_session(&dgram_session, (handle_t)listen_sock, handle->svr_socket, nullptr);
-            if (dgram_session) {
-                mplexer.bind(handle->mplexer_handle, (handle_t)listen_sock, dgram_session);
-                dgram_session->ready_to_read();  // MSG_PEEK
-                dgram_session->release();
-            }
         }
     }
     __finally2 {}
@@ -454,19 +470,55 @@ return_t network_server::close(network_multiplexer_context_t* handle) {
         }
 
         server_socket* svr_socket = handle->svr_socket;
-        svr_socket->close(handle->listen_handle);
+        handle->shutting_down.store(true);
+        handle->listen_handle->close_fd(true);
 
-        /* stop all threads */
+        /* Finish application callbacks before retiring the sessions they may still use. */
+        handle->consumer_threads.signal_and_wait_all();
+
+        /* Stop accept-side workers before retiring the sessions they may still be creating. */
 #if defined _WIN32 || defined _WIN64
         handle->accept_threads.signal_and_wait_all();
 #endif
         cleanup_tls_accept(handle);
         handle->tls_accept_threads.signal_and_wait_all();
+
+        handle->session_manager.shutdown();
+
+#if defined _WIN32 || defined _WIN64
+        /*
+         * The service facade may already have stopped the producer workers.
+         * Restart one temporarily to consume cancellation completions while the
+         * IOCP handle and its cached listener type are still available.
+         */
+        if ((0 == handle->producer_threads.running()) && (0 != handle->io_tracker.pending())) {
+            ret = handle->producer_threads.create();
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        }
+#endif
+
+        handle->io_tracker.wait();
         handle->producer_threads.signal_and_wait_all();
-        handle->consumer_threads.signal_and_wait_all();
+
+        /* Drop queued references after producers and consumers have stopped. */
+        while (handle->event_queue.size()) {
+            int priority = 0;
+            network_session* session_object = nullptr;
+            ret = handle->event_queue.pop(&priority, &session_object, 1);
+            if (errorcode_t::success == ret) {
+                if (session_object) {
+                    session_object->release();
+                }
+            } else {
+                break;
+            }
+        }
 
         handle->protocol_group.clear();
 
+        svr_socket->close(handle->listen_handle);
         svr_socket->release();
 
         mplexer.close(handle->mplexer_handle);
@@ -776,13 +828,17 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
 
     // void* handle = data_array[0];
 
+    if (true == context->shutting_down.load()) {
+        return ret;
+    }
+
     if (multiplexer_event_type_t::mux_connect == type) {
         svr.accept_routine(context);
     } else if (multiplexer_event_type_t::mux_read == type) {
-        int sockcli = (int)(long)data_array[1];
+        session_id_t session_id = (session_id_t)(arch_t)data_array[1];
 
         network_session* session_object = nullptr;
-        ret = context->session_manager.find(sockcli, &session_object); /* reference increased, call release later */
+        ret = context->session_manager.find(session_id, &session_object); /* reference increased, call release later */
         if (errorcode_t::success == ret) {
             /* consumer_routine (decrease), close_if_not_referenced (delete) */
             ret = session_object->produce(&context->event_queue, nullptr, 0);
@@ -792,13 +848,14 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
             if (errorcode_t::success == ret) {
                 // do nothing
             } else {
-                svr.session_closed(context, sockcli); /* call session_object->release() inside of closed */
+                svr.session_closed(context, session_id); /* call session_object->release() inside of closed */
             }
         }
     } else if (multiplexer_event_type_t::mux_dgram == type) {
         // auto scheme = context->svr_socket->get_scheme();
+        session_id_t dgram_session_id = (session_id_t)(arch_t)data_array[1];
         network_session* dgram_session = nullptr;
-        context->session_manager.get_dgram_session(&dgram_session, (handle_t)context->listen_handle->fd, context->svr_socket, nullptr);
+        context->session_manager.find(dgram_session_id, &dgram_session);
         if (dgram_session) {
             if (context->svr_socket->support_tls()) {
                 sockaddr_storage_t* addr = &dgram_session->socket_info()->cli_addr;
@@ -816,54 +873,53 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
             dgram_session->release(); /* find, refcount-- */
         }
     } else if (multiplexer_event_type_t::mux_disconnect == type) {
-        int sockcli = (int)(long)data_array[1];
-        svr.session_closed(context, sockcli);
+        session_id_t session_id = (session_id_t)(arch_t)data_array[1];
+        if (0 != session_id) {
+            svr.session_closed(context, session_id);
+        }
     }
 
 #elif defined _WIN32 || defined _WIN64
 
     uint32 transferred = (uint32)(arch_t)data_array[1];
-    network_session* session_object = (network_session*)data_array[2];
-    if (multiplexer_event_type_t::mux_read == type) {
-        /* consumer_routine (decrease), close_if_not_referenced (delete) */
-        ret = session_object->produce(&context->event_queue, (byte_t*)session_object->wsabuf_read()->buf, transferred);
-        if (errorcode_t::success == ret) {
-            /* asynchronous */
-            ret = session_object->ready_to_read();
-            if (errorcode_t::success != ret) {
-                return_t read_error = ret;
-                svr.session_closed(context, (handle_t)session_object->socket_info()->event_handle->fd);
-                ret = read_error;
-            }
-        } else {
-            svr.session_closed(context, (handle_t)session_object->socket_info()->event_handle->fd);
-        }
-    } else if (multiplexer_event_type_t::mux_disconnect == type) {
-        svr.session_closed(context, (handle_t)session_object->socket_info()->event_handle->fd);
-    } else if (multiplexer_event_type_t::mux_dgram == type) {
-        // auto scheme = context->svr_socket->get_scheme();
-        // dgram_session is bound to listenfd
-        network_session* dgram_session = nullptr;
-        context->session_manager.get_dgram_session(&dgram_session, (handle_t)context->listen_handle->fd, context->svr_socket, nullptr);
-        if (dgram_session) {
-            byte_t* buffer = (byte_t*)dgram_session->get_buffer()->bin.data();
-            sockaddr_storage_t* addr = &dgram_session->socket_info()->cli_addr;  // the address space is bound to dgram_session
-            if (context->svr_socket->support_tls()) {
-                // dtls_session is bound to addr
-                network_session* dtls_session = nullptr;
-                context->session_manager.get_dgram_cookie_session(&dtls_session, (handle_t)context->listen_handle->fd, addr, context->svr_socket, nullptr);
-                if (dtls_session) {
-                    dtls_session->produce(&context->event_queue, buffer, transferred, addr);
-                    dtls_session->release();
+    session_id_t session_id = (session_id_t)(arch_t)data_array[2];
+    OVERLAPPED* overlapped = (OVERLAPPED*)data_array[3];
+    network_session* session_object = network_session::from_overlapped(overlapped);
+    if (nullptr != session_object) {
+        if ((session_object->get_session_id() == session_id) && (false == context->shutting_down.load()) && (false == session_object->is_retired())) {
+            if (multiplexer_event_type_t::mux_read == type) {
+                ret = session_object->produce(&context->event_queue, (byte_t*)session_object->wsabuf_read()->buf, transferred);
+                if (errorcode_t::success == ret) {
+                    ret = session_object->ready_to_read();
+                    if (errorcode_t::success != ret) {
+                        return_t read_error = ret;
+                        svr.session_closed(context, session_id);
+                        ret = read_error;
+                    }
+                } else {
+                    svr.session_closed(context, session_id);
                 }
-            } else {
-                dgram_session->produce(&context->event_queue, buffer, transferred, addr);
+            } else if (multiplexer_event_type_t::mux_disconnect == type) {
+                svr.session_closed(context, session_id);
+            } else if (multiplexer_event_type_t::mux_dgram == type) {
+                network_session* dgram_session = session_object;
+                byte_t* buffer = (byte_t*)dgram_session->get_buffer()->bin.data();
+                sockaddr_storage_t* addr = &dgram_session->socket_info()->cli_addr;
+                if (context->svr_socket->support_tls()) {
+                    network_session* dtls_session = nullptr;
+                    context->session_manager.get_dgram_cookie_session(&dtls_session, (handle_t)context->listen_handle->fd, addr, context->svr_socket, nullptr);
+                    if (dtls_session) {
+                        dtls_session->produce(&context->event_queue, buffer, transferred, addr);
+                        dtls_session->release();
+                    }
+                } else {
+                    dgram_session->produce(&context->event_queue, buffer, transferred, addr);
+                }
+                dgram_session->ready_to_read();
             }
-            dgram_session->ready_to_read();  // MSG_PEEK
-            dgram_session->release();
         }
+        session_object->complete_io();
     }
-
 #endif
 
     return ret;
@@ -949,6 +1005,28 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
                 temp->release();
             }
 
+            basic_stream protocol_output;
+            bool close_after_protocol_output = false;
+            return_t output_ret = session_object->getstream()->take_protocol_output(&protocol_output, &close_after_protocol_output);
+            if (errorcode_t::success == output_ret) {
+                if (protocol_output.size()) {
+                    return_t send_ret = session_object->send(protocol_output.data(), protocol_output.size());
+                    if (errorcode_t::success != send_ret) {
+                        // A peer cannot make progress after a failed or partial protocol control write.
+                        session_object->getstream()->set_close_after_write();
+                    }
+                }
+                if (close_after_protocol_output) {
+                    session_object->getstream()->set_close_after_write();
+                }
+            } else {
+                session_object->getstream()->set_close_after_write();
+            }
+
+            if (session_object->getstream()->close_after_write()) {
+                session_closed(handle, session_object->get_session_id());
+            }
+
             session_object->release();
         }
     } else {
@@ -989,18 +1067,25 @@ return_t network_server::session_accepted(network_multiplexer_context_t* handle,
             __leave2;
         }
 
+        if (true == handle->shutting_down.load()) {
+            handle->svr_socket->close(socket_handle);
+            __leave2;
+        }
+
         network_session* session_object;
         ret = handle->session_manager.connected(event_socket, client_addr, handle->svr_socket, socket_handle, &session_object);
         if (errorcode_t::success != ret) {
             __leave2;
         }
 
+        session_object->set_io_tracker(&handle->io_tracker);
+
         /* associate with multiplex object (iocp, epoll) */
-        ret = mplexer.bind(handle->mplexer_handle, event_socket, session_object);
+        ret = mplexer.bind(handle->mplexer_handle, event_socket, (void*)(arch_t)session_object->get_session_id());
         if (errorcode_t::success != ret) {
             return_t bind_error = ret;
             network_session* failed_session = nullptr;
-            if (errorcode_t::success == handle->session_manager.ready_to_close(event_socket, &failed_session)) {
+            if (errorcode_t::success == handle->session_manager.ready_to_close(session_object->get_session_id(), &failed_session)) {
                 /* bind failed before connect; release without mux_disconnect */
                 failed_session->release();
             }
@@ -1019,7 +1104,7 @@ return_t network_server::session_accepted(network_multiplexer_context_t* handle,
         ret = session_object->ready_to_read();
         if (errorcode_t::success != ret) {
             return_t read_error = ret;
-            session_closed(handle, event_socket);
+            session_closed(handle, session_object->get_session_id());
             ret = read_error;
             __leave2;
         }
@@ -1030,12 +1115,12 @@ return_t network_server::session_accepted(network_multiplexer_context_t* handle,
     return ret;
 }
 
-return_t network_server::session_closed(network_multiplexer_context_t* handle, handle_t event_socket) {
+return_t network_server::session_closed(network_multiplexer_context_t* handle, session_id_t session_id) {
     // see producer_routine
     return_t ret = errorcode_t::success;
 
     __try2 {
-        if (nullptr == handle || INVALID_SOCKET == (socket_t)event_socket) {
+        if (nullptr == handle || 0 == session_id) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
@@ -1046,8 +1131,10 @@ return_t network_server::session_closed(network_multiplexer_context_t* handle, h
 
         network_session* session_object = nullptr;
         /* remove from session manager, prevent double free(concurrent epoll_wait) */
-        ret = handle->session_manager.ready_to_close(event_socket, &session_object);
+        ret = handle->session_manager.ready_to_close(session_id, &session_object);
         if (errorcode_t::success == ret) {
+            session_object->retire();
+
             /* no more associated, control_delete */
             mplexer.unbind(handle->mplexer_handle, (handle_t)session_object->socket_info()->event_handle->fd, nullptr);
 
@@ -1057,8 +1144,8 @@ return_t network_server::session_closed(network_multiplexer_context_t* handle, h
             dispatch_data[0] = (void*)session_object->socket_info();
             handle->callback_routine(multiplexer_event_type_t::mux_disconnect, 4, dispatch_data, nullptr, handle->callback_param);
 
-            /* end-of-life. if reference counter is 0, close a socket and delete an instance */
-            /* and release socket_handle here */
+            /* The socket closes now; outstanding operations retain the session/context storage. */
+            session_object->close_socket_handle();
             session_object->release();
         }
     }

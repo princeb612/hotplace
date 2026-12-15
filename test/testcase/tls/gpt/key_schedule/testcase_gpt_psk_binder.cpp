@@ -557,17 +557,13 @@ static void test_tls13_psk_binder_server_validates_offers() {
                     {
                         tls13_resumption_ticket expired_ticket;
                         expired_ticket.identity = unknown_ticket;
-                        // This expired SHA-384 ticket is incompatible with the
-                        // 32-byte SHA-256 binder in this offer. Expiration
-                        // cleanup must still happen before binder compatibility
-                        // filtering skips the candidate.
-                        expired_ticket.psk = binary_t(48, 0x33);
+                        expired_ticket.psk = resumption_psk;
                         expired_ticket.lifetime = ticket_lifetime;
                         expired_ticket.timestamp =
                             static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) -
                             (static_cast<uint64>(ticket_lifetime) * 1000 + 1000);
                         expired_ticket.version = static_cast<uint16>(tls1_3);
-                        expired_ticket.cipher_suite = 0x1302;
+                        expired_ticket.cipher_suite = 0x1301;
 
                         tls13_resumption_ticket valid_ticket;
                         valid_ticket.identity = ticket;
