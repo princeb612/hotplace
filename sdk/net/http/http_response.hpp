@@ -35,8 +35,6 @@ class HOTPLACE_NET_API http_response {
    public:
     http_response();
     http_response(http_request* request);
-    /** @brief Construct a response parser with a stable snapshot of its originating request method. */
-    explicit http_response(const std::string& request_method);
     http_response(const http_response& object);
     virtual ~http_response();
 
@@ -123,7 +121,6 @@ class HOTPLACE_NET_API http_response {
    private:
     http_router* _router;
     http_request* _request;
-    std::string _request_method;
     http_header _header;
     std::string _content_type;
     basic_stream _content;

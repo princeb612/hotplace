@@ -291,9 +291,6 @@ static void test_tls13_server_prefers_external_psk_hash_compatible_cipher_suite(
         tls_session server;
         server.set_type(session_type_t::tls);
         if (after_hrr) {
-            // HRR fixes the cipher suite. Model the selected SHA-384 suite,
-            // rather than setting only the flow and leaving the suite unset.
-            server.get_tls_protection().set_cipher_suite(0x1302);
             server.get_tls_protection().set_flow(tls_flow_t::hello_retry_request);
         }
         auto& keyvalue = server.get_keyvalue();

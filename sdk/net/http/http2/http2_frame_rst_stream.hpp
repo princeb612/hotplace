@@ -31,8 +31,6 @@ class HOTPLACE_NET_API http2_frame_rst_stream : public http2_frame {
     http2_frame_rst_stream(const http2_frame_rst_stream& other);
     virtual ~http2_frame_rst_stream();
 
-    /** @brief Set the stream-scoped error code. */
-    http2_frame_rst_stream& set_errorcode(uint32 errorcode);
     /** @brief Dump the stream identifier and reset error code. */
     virtual void dump(stream_t* s);
 

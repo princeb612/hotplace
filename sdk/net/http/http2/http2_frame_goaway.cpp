@@ -73,11 +73,6 @@ void http2_frame_goaway::dump(stream_t* s) {
     }
 }
 
-http2_frame_goaway& http2_frame_goaway::set_last_id(uint32 last_id) {
-    _last_id = last_id & 0x7fffffff;
-    return *this;
-}
-
 http2_frame_goaway& http2_frame_goaway::set_errorcode(uint32 errorcode) {
     _errorcode = errorcode;
     return *this;

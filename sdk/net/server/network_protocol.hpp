@@ -22,26 +22,14 @@ namespace net {
 
 /** Progress states returned by a network_protocol stream parser. */
 enum protocol_state_t {
-    invalid = 0,        /* unknown state */
-    ident,              /* iskindof returns IDENT */
-    header,             /* header complete; body pending, not a complete message */
-    data,               /* data complete */
-    complete,           /* all data complete */
-    complete_close,     /* complete message; close the connection after its response */
-    forged,             /* forgery */
-    crash,              /* reserved */
-    large,              /* constraints */
-    expectation_failed, /* protocol expectation cannot be satisfied; send a final rejection */
-};
-
-/** Per-connection extension supplied by a concrete protocol implementation. */
-class network_protocol_session {
-   public:
-    virtual ~network_protocol_session() {}
-    /** Receive a parser progress event for this connection. */
-    virtual void on_state(protocol_state_t state) = 0;
-    /** Transfer protocol-generated control bytes and the requested close action. */
-    virtual return_t take_control_output(basic_stream* output, bool* close_after_write) = 0;
+    invalid = 0, /* unknown state */
+    ident,       /* iskindof returns IDENT */
+    header,      /* header completed */
+    data,        /* data complete */
+    complete,    /* all data complete */
+    forged,      /* forgery */
+    crash,       /* reserved */
+    large,       /* constraints */
 };
 
 /** Constraint identifiers configured on a network_protocol implementation. */
@@ -53,9 +41,8 @@ enum protocol_constraints_t {
 /**
  * @brief Base interface for an incremental network-protocol interpreter.
  * @details is_kind_of() identifies a protocol from the bytes currently available;
- *          read_stream() consumes buffered input and reports parser progress. A concrete
- *          protocol may create a per-connection session extension for protocol-owned state
- *          and opaque control output. Concrete interpreters supply protocol_id().
+ *          read_stream() consumes buffered input and reports whether a header, message,
+ *          or complete request is ready. Concrete interpreters supply protocol_id().
  * @example
  *          if (protocol->use_alpn()) {
  *              ret = protocol->is_kind_of(buffer, available);
@@ -82,11 +69,6 @@ class HOTPLACE_NET_API network_protocol {
      * @param[out] priority - (int* optional)
      */
     virtual return_t read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority = nullptr);
-    /**
-     * @brief Create per-connection protocol state.
-     * @return An owned protocol session extension, or nullptr when no extension is needed.
-     */
-    virtual network_protocol_session* create_session() const;
     /**
      * @brief   Set or retrieve a protocol-specific input constraint.
      */

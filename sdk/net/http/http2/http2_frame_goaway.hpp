@@ -41,8 +41,6 @@ class HOTPLACE_NET_API http2_frame_goaway : public http2_frame {
      * @brief   set error code
      * @param[in] errorcode - (uint32) see h2_errorcodes_t
      */
-    /** @brief Set the last processed stream identifier (31-bit value) in the GOAWAY payload. */
-    http2_frame_goaway& set_last_id(uint32 last_id);
     http2_frame_goaway& set_errorcode(uint32 errorcode);
 
     /** @brief Set optional diagnostic bytes carried after the error code. */

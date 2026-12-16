@@ -62,50 +62,15 @@ client_socket* http_client::try_connect() {
     return client;
 }
 
-namespace {
-
-std::string make_http_request_target(const std::string& url, const std::string& parsed_uri) {
-    std::string target = parsed_uri;
-    const size_t scheme_separator = url.find("://");
-    if (std::string::npos != scheme_separator) {
-        const size_t authority_start = scheme_separator + 3;
-        const size_t target_start = url.find_first_of("/?#", authority_start);
-        if ((std::string::npos == target_start) || ('#' == url[target_start])) {
-            return "/";
-        }
-
-        // Use the original escaped path/query. split_url() decodes percent escapes
-        // before exposing uri, so it cannot distinguish an encoded %23 from a
-        // literal fragment delimiter after parsing.
-        const size_t fragment_start = url.find('#', target_start);
-        target = url.substr(target_start, (std::string::npos == fragment_start) ? std::string::npos : fragment_start - target_start);
-    } else {
-        const size_t fragment_start = target.find('#');
-        if (std::string::npos != fragment_start) {
-            target.erase(fragment_start);
-        }
-    }
-
-    // HTTP origin-form requires an absolute path, including for a query-only URL.
-    if (target.empty() || ('?' == target.front())) {
-        target.insert(0, "/");
-    }
-    return target;
-}
-
-}  // namespace
-
 http_client& http_client::request(const std::string& url, http_response** response) {
     url_info_t url_info;
     split_url(url.c_str(), &url_info);
 
-    const std::string request_target = make_http_request_target(url, url_info.uri);
     http_request request;
     request.get_http_header().add("Host", basic_stream("%s:%i", url_info.host.c_str(), url_info.port).c_str());
-    request.compose(http_method_t::HTTP_GET, request_target, "");
+    request.compose(http_method_t::HTTP_GET, url_info.uri, "");
 
-    set_url(url_info);
-    return do_request_and_response(_url_info, request, response);
+    return do_request_and_response(url_info, request, response);
 }
 
 http_client& http_client::request(http_request& request, http_response** response) { return do_request_and_response(_url_info, request, response); }
@@ -134,22 +99,10 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
         request.get_request(request_stream);
 
         size_t cbsent = 0;
-        size_t request_offset = 0;
-        while (request_offset < request_stream.size()) {
-            cbsent = 0;
-            ret = client->send(request_stream.c_str() + request_offset, request_stream.size() - request_offset, &cbsent);
-            if (errorcode_t::success != ret) {
-                break;
-            }
-            if ((0 == cbsent) || (cbsent > request_stream.size() - request_offset)) {
-                ret = errorcode_t::internal_error;
-                break;
-            }
-            request_offset += cbsent;
-        }
+        ret = client->send(request_stream.c_str(), request_stream.size(), &cbsent);
         if (errorcode_t::success == ret) {
             network_protocol_group group;
-            http_protocol http(http_message_type_t::response, request.get_method());
+            http_protocol http;
             network_stream stream_read;
             network_stream stream_interpreted;
             group.add(&http);
@@ -159,83 +112,24 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
             size_t sizeread = 0;
             buf.resize(bufsize);
 
-            return_t read_result = client->read(buf.data(), bufsize, &sizeread);
-            bool response_complete = false;
-            bool response_parse_failed = false;
+            ret = client->read(buf.data(), bufsize, &sizeread);
 
-            // A successful TCP read only means that this read operation returned.
-            // Keep feeding every received chunk to the HTTP framer until a complete
-            // final response (or a response parse error) is observed.
-            while ((errorcode_t::success == read_result) || (errorcode_t::more_data == read_result) || (errorcode_t::closed == read_result)) {
-                if (errorcode_t::closed == read_result) {
-                    // EOF is part of HTTP response framing when neither
-                    // Content-Length nor chunked Transfer-Encoding is present.
-                    http.set_end_of_stream();
-                    ret = stream_read.write(&group, &stream_interpreted);
-                    if ((errorcode_t::success != ret) && (errorcode_t::more_data != ret)) {
-                        break;
-                    }
-                } else if (sizeread) {
-                    ret = stream_read.produce((byte_t*)buf.data(), sizeread);
-                    if (errorcode_t::success != ret) {
-                        break;
-                    }
+            stream_read.produce((byte_t*)buf.data(), sizeread);
+            while (errorcode_t::more_data == ret) {
+                ret = client->more(buf.data(), bufsize, &sizeread);
 
-                    ret = stream_read.write(&group, &stream_interpreted);
-                    if ((errorcode_t::success != ret) && (errorcode_t::more_data != ret)) {
-                        break;
-                    }
-                }
-
-                network_stream_data* data = nullptr;
-                stream_interpreted.consume(&data);
-                while (data) {
-                    network_stream_data* current = data;
-                    data = data->next();
-
-                    if (false == response_complete) {
-                        http_response* candidate = new http_response(request.get_method());
-                        return_t parsed = candidate->open((char*)current->content(), current->size());
-                        if (errorcode_t::success == parsed) {
-                            const int status_code = candidate->status_code();
-                            const bool interim = (100 <= status_code && status_code < 200 && 101 != status_code);
-                            if (interim) {
-                                candidate->release();
-                            } else {
-                                resp = candidate;
-                                response_complete = true;
-                            }
-                        } else {
-                            candidate->release();
-                            ret = parsed;
-                            response_complete = true;
-                            response_parse_failed = true;
-                        }
-                    }
-
-                    // consume() transfers a linked chain; release every node,
-                    // including nodes after the final response in the same read.
-                    current->release();
-                }
-
-                if (response_complete || (errorcode_t::closed == read_result)) {
-                    break;
-                }
-
-                // more() only drains bytes already pending in the transport
-                // reader. A successful short read requires a new read() operation.
-                // Neither result says that the HTTP message itself is complete.
-                if (errorcode_t::more_data == read_result) {
-                    read_result = client->more(buf.data(), bufsize, &sizeread);
-                } else {
-                    read_result = client->read(buf.data(), bufsize, &sizeread);
-                }
+                stream_read.produce((byte_t*)buf.data(), sizeread);
             }
 
-            if (resp) {
+            stream_read.write(&group, &stream_interpreted);
+            network_stream_data* data = nullptr;
+            stream_interpreted.consume(&data);
+            if (data) {
+                resp = new http_response;
+                resp->open((char*)data->content(), data->size());
                 *response = resp;
-            } else if (false == response_parse_failed && errorcode_t::success == ret) {
-                ret = read_result;
+
+                data->release();
             }
         }
     }
@@ -245,12 +139,7 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
 }
 
 http_client& http_client::close() {
-    if (_tls_client_socket) {
-        _tls_client_socket->close();
-    }
-    if (_client_socket) {
-        _client_socket->close();
-    }
+    _tls_client_socket->close();
     return *this;
 }
 

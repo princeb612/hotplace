@@ -83,10 +83,6 @@ class HOTPLACE_NET_API http_authentication_resolver {
     bool digest_authenticate(http_authentication_provider* provider, network_session* session, http_request* request, http_response* response);
     /**
      * @brief   Register the callback used to validate Bearer tokens.
-     * @details The callback receives only syntactically valid Bearer credentials. It may add a
-     *          WWW-Authenticate error challenge to response. For an insufficient_scope policy
-     *          denial, prepare the HTTP 403 response and challenge before returning false; the
-     *          Bearer provider preserves that explicit application response.
      * @param[in] resolver - (authenticate_handler_t)
      */
     http_authentication_resolver& bearer_resolver(authenticate_handler_t resolver);

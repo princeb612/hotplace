@@ -81,21 +81,14 @@ int main(int argc, char** argv) {
         testcase_testvector_hpack();
 
         testcase_http();
-
-        // HTTP/2 verification order: frame encoding, frame-level field decoding,
-        // server-session semantics, then capture-vector protocol consumption.
+        testcase_http_gpt();
         testcase_http2_frame();
-        testcase_http2_push_promise();
-        testcase_http2_session();
         testcase_testvector_http2();
 
         // QPACK
         testcase_rfc9204();
         testcase_capacity();
         testcase_qpack_stream();
-
-        // GPT
-        testcase_gpt();
     }
     __finally2 {
         openssl_cleanup();

@@ -71,9 +71,9 @@ return_t http_uri::set_query(const char* query) {
             __leave2;
         }
 
-        _query = query;
-        _query_kv.clear();
-        ret = to_keyvalue(_query, _query_kv);
+        // _query = query;
+
+        ret = to_keyvalue(query, _query_kv);
     }
     __finally2 {}
     return ret;
@@ -81,9 +81,7 @@ return_t http_uri::set_query(const char* query) {
 
 return_t http_uri::set_query(const std::string& query) {
     return_t ret = errorcode_t::success;
-    _query = query;
-    _query_kv.clear();
-    ret = to_keyvalue(_query, _query_kv);
+    ret = to_keyvalue(query, _query_kv);
     return ret;
 }
 

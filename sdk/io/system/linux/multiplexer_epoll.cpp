@@ -148,7 +148,7 @@ return_t multiplexer_epoll::bind(multiplexer_context_t* handle, handle_t eventso
         struct epoll_event ev;
         memset(&ev, 0, sizeof(ev));
         ev.events = EPOLLIN | EPOLLHUP | EPOLLRDHUP;
-        ev.data.u64 = (uint64_t)(arch_t)data;
+        ev.data.fd = eventsource;
         int ret_epoll_ctl = epoll_ctl(context->epoll_fd, EPOLL_CTL_ADD, eventsource, &ev);
         if (ret_epoll_ctl < 0) {
             ret = errno;
@@ -254,15 +254,16 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
                 CALLBACK_CONTROL callback_control = CONTINUE_CONTROL;
                 void* data_vector[4] = {nullptr};
                 data_vector[0] = handle;
-                arch_t event_data = (arch_t)context->events[i].data.u64;
-                data_vector[1] = (void*)(arch_t)event_data;
+                data_vector[1] = (void*)(arch_t)context->events[i].data.fd;
 
                 if (context->events[i].events & EPOLLIN) {
                     multiplexer_event_type_t type = multiplexer_event_type_t::mux_read;
-                    if (0 == event_data && is_listen_socket) {
-                        type = multiplexer_event_type_t::mux_connect;
-                    } else if (is_dgram) {
-                        type = multiplexer_event_type_t::mux_dgram;
+                    if (context->events[i].data.fd == listenfd) {
+                        if (is_listen_socket) {
+                            type = multiplexer_event_type_t::mux_connect;
+                        } else if (is_dgram) {
+                            type = multiplexer_event_type_t::mux_dgram;
+                        }
                     }
                     event_callback_routine(type, 2, data_vector, &callback_control, parameter);
                 } else if (context->events[i].events & (EPOLLHUP | EPOLLRDHUP | EPOLLERR)) {

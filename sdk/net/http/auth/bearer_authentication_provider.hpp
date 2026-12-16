@@ -19,7 +19,7 @@ namespace net {
 
 /**
  * @brief HTTP Bearer-token authentication provider.
- * @details Validates the complete RFC 6750 Authorization credential syntax before delegating
+ * @details Reads the Bearer credential from the Authorization request header and delegates
  *          token validation to the resolver's Bearer credential store or callback.
  * @example
  *          bearer_authentication_provider provider("api");
@@ -40,7 +40,7 @@ class HOTPLACE_NET_API bearer_authentication_provider : public http_authenticati
      */
     virtual bool try_auth(http_authentication_resolver* resolver, network_session* session, http_request* request, http_response* response);
     /**
-     * @brief   Prepare a Bearer challenge (400 for malformed syntax, otherwise 401), or preserve an explicit application 4xx policy challenge.
+     * @brief   Continue with an authenticated response or issue a Bearer challenge.
      * @param[in] session - (network_session*)
      * @param[in] request - (http_request*)
      * @param[in] response - (http_response*)

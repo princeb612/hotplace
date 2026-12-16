@@ -8,7 +8,6 @@
  * Date         Name                Description
  */
 
-#include <cstring>
 #include <hotplace/sdk/base/basic/dump_memory.hpp>
 #include <hotplace/sdk/base/nostd/list.hpp>
 #include <hotplace/sdk/base/nostd/memory.hpp>
@@ -20,16 +19,9 @@
 namespace hotplace {
 namespace net {
 
-network_stream::network_stream() : _close_after_write(false), _protocol(nullptr), _protocol_session(nullptr) {}
+network_stream::network_stream() {}
 
-network_stream::~network_stream() {
-    if (_protocol_session) {
-        delete _protocol_session;
-    }
-    if (_protocol) {
-        _protocol->release();
-    }
-}
+network_stream::~network_stream() {}
 
 return_t network_stream::produce(byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr) {
     return_t ret = errorcode_t::success;
@@ -51,33 +43,6 @@ return_t network_stream::produce(byte_t* buf_read, size_t size_buf_read, const s
     __finally2 {}
 
     return ret;
-}
-
-bool network_stream::close_after_write() {
-    critical_section_guard guard(_lock);
-    return _close_after_write;
-}
-
-return_t network_stream::take_protocol_output(basic_stream* output, bool* close_after_write) {
-    return_t ret = errorcode_t::success;
-    if (nullptr == output || nullptr == close_after_write) {
-        ret = errorcode_t::invalid_parameter;
-    } else {
-        *close_after_write = false;
-        ret = output->clear();
-        if (errorcode_t::success == ret) {
-            critical_section_guard guard(_lock);
-            if (_protocol_session) {
-                ret = _protocol_session->take_control_output(output, close_after_write);
-            }
-        }
-    }
-    return ret;
-}
-
-void network_stream::set_close_after_write() {
-    critical_section_guard guard(_lock);
-    _close_after_write = true;
 }
 
 bool network_stream::ready() {
@@ -142,15 +107,6 @@ return_t network_stream::write(network_protocol_group* protocol_group, network_s
         }
 
         critical_section_guard guard(_lock);
-
-        if (_close_after_write) {
-            for (network_stream_data* buffer_object : _queue) {
-                buffer_object->release();
-            }
-            _queue.clear();
-            ret = errorcode_t::closed;
-            __leave2;
-        }
 
         if (true == _queue.empty()) {
             ret = errorcode_t::empty;
@@ -225,53 +181,26 @@ return_t network_stream::do_writep(network_protocol_group* protocol_group, netwo
             auto lambda_deleter = [](network_protocol* object) -> void { object->release(); };  // reference counter --
             auto protocol_ptr = custom::make_promise_on_destruction<network_protocol>(protocol, lambda_deleter);
 
-            if (_protocol != protocol_ptr.get()) {
-                if (_protocol_session) {
-                    delete _protocol_session;
-                    _protocol_session = nullptr;
-                }
-                if (_protocol) {
-                    _protocol->release();
-                }
-                _protocol = protocol_ptr.get();
-                _protocol->addref();
-                _protocol_session = _protocol->create_session();
-            }
-
             protocol_ptr.get()->read_stream(&bufstream, &message_size, &state, &priority);
-            if (_protocol_session) {
-                _protocol_session->on_state(state);
-            }
-            if (_run) {
-                switch (state) {
-                    case protocol_state_t::header:
-                        // Keep scanning queued input: the body may already be in a later transport node.
-                        break;
-                    case protocol_state_t::expectation_failed:
-                        _run = false;
-                        break;
-                    case protocol_state_t::complete:
-                    case protocol_state_t::complete_close: {
-                        if (protocol_state_t::complete_close == state) {
-                            _close_after_write = true;
-                        }
-                        target->produce(bufstream.data(), message_size, buffer_object->get_sockaddr());
-                        _run = false;
+            switch (state) {
+                case protocol_state_t::complete: {
+                    target->produce(bufstream.data(), message_size, buffer_object->get_sockaddr());
+                    _run = false;
 #if defined DEBUG
-                        if (istraceable(trace_category_t::trace_category_net)) {
-                            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume,
-                                              [&](basic_stream& dbs) -> void { dbs.println("* protocol complete %zi out of %zi", message_size, bufstream.size()); });
-                        }
+                    if (istraceable(trace_category_t::trace_category_net)) {
+                        trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume,
+                                          [&](basic_stream& dbs) -> void { dbs.println("* protocol complete %zi out of %zi", message_size, bufstream.size()); });
+                    }
 #endif
-                    } break;
-                    case protocol_state_t::forged:
-                    case protocol_state_t::crash:
-                    case protocol_state_t::large:
-                        _run = false;
-                        break;
-                    default:
-                        break;
-                }
+
+                } break;
+                case protocol_state_t::forged:
+                case protocol_state_t::crash:
+                case protocol_state_t::large: {
+                    _run = false;
+                } break;
+                default:
+                    break;
             }
 
             if (false == _run) {
@@ -290,9 +219,7 @@ return_t network_stream::do_writep(network_protocol_group* protocol_group, netwo
     }  // for-loop
 
     switch (state) {
-        case protocol_state_t::complete:
-        case protocol_state_t::complete_close: {
-            const bool close_after_write = (protocol_state_t::complete_close == state);
+        case protocol_state_t::complete: {
             size_t content_pos = 0;
             size_t content_size = 0;
             for (auto iter = _queue.begin(); iter != _queue.end();) {
@@ -303,38 +230,24 @@ return_t network_stream::do_writep(network_protocol_group* protocol_group, netwo
                     buffer_object->release();
                     _queue.erase(iter++);
                     if (message_size == content_size) {
-                        if (false == close_after_write && iter != _queue.end()) {
+                        if (iter != _queue.end()) {
                             ret = errorcode_t::more_data;
                         }
                         break;
                     }
                 } else if ((content_pos <= message_size) && (message_size < content_size)) {
-                    if (close_after_write) {
-                        for (auto discard = iter; discard != _queue.end(); ++discard) {
-                            (*discard)->release();
-                        }
-                        _queue.erase(iter, _queue.end());
-                    } else {
-                        size_t remain = content_size - message_size;
-                        byte_t* ptr = bufstream.data() + message_size;
-                        buffer_object->assign(ptr, remain);
-                        buffer_object->set_priority(priority);  // set stream priority
-                        ret = errorcode_t::more_data;           // while (more_data == do_write(...));
-                    }
+                    size_t remain = content_size - message_size;
+                    byte_t* ptr = bufstream.data() + message_size;
+                    buffer_object->assign(ptr, remain);
+                    buffer_object->set_priority(priority);  // set stream priority
+                    ret = errorcode_t::more_data;           // while (more_data == do_write(...));
                     break;
                 }
-            }
-            if (close_after_write) {
-                for (network_stream_data* buffer_object : _queue) {
-                    buffer_object->release();
-                }
-                _queue.clear();
             }
         } break;
         case protocol_state_t::forged:
         case protocol_state_t::crash:
         case protocol_state_t::large:
-        case protocol_state_t::expectation_failed:
             for (network_stream_data* buffer_object : _queue) {
                 buffer_object->release();
             }

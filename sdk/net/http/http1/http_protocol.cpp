@@ -21,122 +21,14 @@ namespace net {
 
 namespace {
 
-class http_protocol_session : public network_protocol_session {
-   public:
-    http_protocol_session() : _continue_sent(false), _close_after_write(false), _control_response(control_response_t::none) {}
-
-    void on_state(protocol_state_t state) override {
-        switch (state) {
-            case protocol_state_t::header:
-                if (false == _continue_sent) {
-                    _control_response = control_response_t::continue_response;
-                    _continue_sent = true;
-                }
-                break;
-            case protocol_state_t::complete:
-            case protocol_state_t::complete_close:
-                _continue_sent = false;
-                _control_response = control_response_t::none;
-                break;
-            case protocol_state_t::expectation_failed:
-                _continue_sent = false;
-                _control_response = control_response_t::expectation_failed;
-                _close_after_write = true;
-                break;
-            case protocol_state_t::forged:
-                _continue_sent = false;
-                _control_response = control_response_t::bad_request;
-                _close_after_write = true;
-                break;
-            case protocol_state_t::crash:
-            case protocol_state_t::large:
-                _continue_sent = false;
-                _control_response = control_response_t::none;
-                _close_after_write = true;
-                break;
-            default:
-                break;
-        }
-    }
-
-    return_t take_control_output(basic_stream* output, bool* close_after_write) override {
-        return_t ret = errorcode_t::success;
-        if (nullptr == output || nullptr == close_after_write) {
-            ret = errorcode_t::invalid_parameter;
-        } else {
-            static const char continue_response[] = "HTTP/1.1 100 Continue\r\n\r\n";
-            static const char expectation_failed[] = "HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-            static const char bad_request[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-            const char* response = nullptr;
-            size_t response_size = 0;
-
-            *close_after_write = false;
-            ret = output->clear();
-            if (errorcode_t::success == ret) {
-                switch (_control_response) {
-                    case control_response_t::continue_response:
-                        response = continue_response;
-                        response_size = sizeof(continue_response) - 1;
-                        break;
-                    case control_response_t::expectation_failed:
-                        response = expectation_failed;
-                        response_size = sizeof(expectation_failed) - 1;
-                        break;
-                    case control_response_t::bad_request:
-                        response = bad_request;
-                        response_size = sizeof(bad_request) - 1;
-                        break;
-                    default:
-                        break;
-                }
-                if (response) {
-                    ret = output->write(response, response_size);
-                }
-                if (errorcode_t::success == ret) {
-                    _control_response = control_response_t::none;
-                    *close_after_write = _close_after_write;
-                    _close_after_write = false;
-                }
-            }
-        }
-        return ret;
-    }
-
-   private:
-    enum class control_response_t {
-        none,
-        continue_response,
-        expectation_failed,
-        bad_request,
-    };
-
-    bool _continue_sent;
-    bool _close_after_write;
-    control_response_t _control_response;
-};
-
-}  // namespace
-
-namespace detail {
 class http_message_framing {
     struct framing_headers_t {
         bool has_content_length;
         size_t content_length;
         bool has_transfer_encoding;
         std::vector<std::string> transfer_codings;
-        bool has_expect_100_continue;
-        bool has_unsupported_expectation;
-        bool connection_close;
-        bool connection_keep_alive;
 
-        framing_headers_t()
-            : has_content_length(false),
-              content_length(0),
-              has_transfer_encoding(false),
-              has_expect_100_continue(false),
-              has_unsupported_expectation(false),
-              connection_close(false),
-              connection_keep_alive(false) {}
+        framing_headers_t() : has_content_length(false), content_length(0), has_transfer_encoding(false) {}
     };
 
     enum chunked_parse_state_t {
@@ -146,8 +38,7 @@ class http_message_framing {
     };
 
    public:
-    explicit http_message_framing(const std::string& message, bool close_after_message, const std::string& request_method = std::string(), bool end_of_stream = false)
-        : _message(message), _close_after_message(close_after_message), _request_method(request_method), _end_of_stream(end_of_stream) {}
+    explicit http_message_framing(const std::string& message) : message_(message) {}
 
     void parse(size_t header_end, size_t stream_size, size_t* request_size, protocol_state_t* state) const {
         framing_headers_t headers;
@@ -156,33 +47,7 @@ class http_message_framing {
             return;
         }
 
-        if (_close_after_message && headers.has_unsupported_expectation) {
-            *state = protocol_state_t::expectation_failed;
-            return;
-        }
-        if (_close_after_message && headers.has_expect_100_continue && false == is_http11_request()) {
-            *state = protocol_state_t::expectation_failed;
-            return;
-        }
-
         const size_t body_begin = header_end + 4;
-        if (false == _close_after_message) {
-            int status_code = 0;
-            if (false == parse_http_response_status_code(&status_code)) {
-                *state = protocol_state_t::forged;
-                return;
-            }
-
-            const bool response_to_head = ("HEAD" == _request_method);
-            const bool informational = (100 <= status_code && status_code < 200);
-            const bool successful_connect = ("CONNECT" == _request_method && 200 <= status_code && status_code < 300);
-            if (response_to_head || informational || 204 == status_code || 304 == status_code || successful_connect) {
-                *request_size = body_begin;
-                *state = protocol_state_t::complete;
-                return;
-            }
-        }
-
         if (headers.has_transfer_encoding) {
             size_t chunked_count = 0;
             for (size_t i = 0; i < headers.transfer_codings.size(); ++i) {
@@ -205,9 +70,7 @@ class http_message_framing {
                 *state = protocol_state_t::forged;
             } else if (chunked_complete == chunked_state) {
                 *request_size = framed_size;
-                *state = completed_request_state(headers);
-            } else if (_close_after_message && headers.has_expect_100_continue) {
-                *state = protocol_state_t::header;
+                *state = protocol_state_t::complete;
             }
             return;
         }
@@ -221,23 +84,17 @@ class http_message_framing {
             const size_t message_size = body_begin + headers.content_length;
             if (message_size <= stream_size) {
                 *request_size = message_size;
-                *state = completed_request_state(headers);
-            } else if (_close_after_message && headers.has_expect_100_continue && 0 < headers.content_length) {
-                *state = protocol_state_t::header;
+                *state = protocol_state_t::complete;
             }
             return;
         }
 
-        if (_close_after_message) {
-            *request_size = body_begin;
-            *state = completed_request_state(headers);
-        } else if (_end_of_stream) {
-            *request_size = stream_size;
-            *state = protocol_state_t::complete;
-        }
+        *request_size = body_begin;
+        *state = protocol_state_t::complete;
     }
 
    private:
+
     static std::string trim_http_ows(const std::string& value) {
         size_t begin = 0;
         size_t end = value.size();
@@ -291,18 +148,6 @@ class http_message_framing {
                     valid = false;
                     break;
                 }
-            }
-        }
-        return valid;
-    }
-
-    static bool valid_http_field_value(const std::string& value) {
-        bool valid = true;
-        for (size_t i = 0; i < value.size(); ++i) {
-            const unsigned char ch = static_cast<unsigned char>(value[i]);
-            if ('\t' != ch && ' ' != ch && (0x21 > ch || 0x7e < ch) && 0x80 > ch) {
-                valid = false;
-                break;
             }
         }
         return valid;
@@ -382,9 +227,7 @@ class http_message_framing {
         return valid;
     }
 
-    static bool is_http_quoted_text(unsigned char ch) {
-        return ('\t' == ch || ' ' == ch || 0x21 == ch || (0x23 <= ch && ch <= 0x5b) || (0x5d <= ch && ch <= 0x7e) || 0x80 <= ch);
-    }
+    static bool is_http_quoted_text(unsigned char ch) { return ('\t' == ch || ' ' == ch || 0x21 == ch || (0x23 <= ch && ch <= 0x5b) || (0x5d <= ch && ch <= 0x7e) || 0x80 <= ch); }
 
     static bool is_http_quoted_pair_char(unsigned char ch) { return ('\t' == ch || ' ' == ch || (0x21 <= ch && ch <= 0x7e) || 0x80 <= ch); }
 
@@ -634,153 +477,43 @@ class http_message_framing {
         return valid;
     }
 
-    bool parse_http_response_status_code(int* status_code) const {
-        bool valid = (nullptr != status_code);
-        const size_t line_end = _message.find("\r\n");
-        if (std::string::npos == line_end) {
-            valid = false;
-        }
-
-        if (valid) {
-            const std::string status_line = _message.substr(0, line_end);
-            const size_t version_end = status_line.find(' ');
-            const size_t status_begin = (std::string::npos == version_end) ? status_line.size() : version_end + 1;
-            if (std::string::npos == version_end || 0 == version_end || status_line.size() < status_begin + 3) {
-                valid = false;
-            } else {
-                int parsed = 0;
-                for (size_t i = status_begin; i < status_begin + 3; ++i) {
-                    const unsigned char ch = static_cast<unsigned char>(status_line[i]);
-                    if ('0' > ch || ch > '9') {
-                        valid = false;
-                        break;
-                    }
-                    parsed = parsed * 10 + (ch - '0');
-                }
-                if (valid && status_line.size() > status_begin + 3 && ' ' != status_line[status_begin + 3]) {
-                    valid = false;
-                }
-                if (valid) {
-                    *status_code = parsed;
-                }
-            }
-        }
-        return valid;
-    }
-
-    bool is_http11_request() const {
-        const size_t line_end = _message.find("\r\n");
-        if (std::string::npos == line_end) {
-            return false;
-        }
-
-        const std::string request_line = _message.substr(0, line_end);
-        static const std::string http11_version = " HTTP/1.1";
-        return request_line.size() >= http11_version.size() &&
-               request_line.compare(request_line.size() - http11_version.size(), http11_version.size(), http11_version) == 0;
-    }
-
-    protocol_state_t completed_request_state(const framing_headers_t& headers) const {
-        const bool close_requested = (headers.has_transfer_encoding && headers.has_content_length) || headers.connection_close ||
-                                     (false == is_http11_request() && false == headers.connection_keep_alive);
-        return (_close_after_message && close_requested) ? protocol_state_t::complete_close : protocol_state_t::complete;
-    }
-
-    static bool parse_http_connection_options(const std::string& value, framing_headers_t* headers) {
-        bool valid = (nullptr != headers) && (false == value.empty());
-        size_t item_begin = 0;
-
-        while (valid && item_begin <= value.size()) {
-            size_t item_end = value.find(',', item_begin);
-            if (std::string::npos == item_end) {
-                item_end = value.size();
-            }
-
-            const std::string item = trim_http_ows(value.substr(item_begin, item_end - item_begin));
-            if (item.empty()) {
-                valid = false;
-                break;
-            }
-
-            for (unsigned char ch : item) {
-                if (false == is_http_token_char(ch)) {
-                    valid = false;
-                    break;
-                }
-            }
-            if (false == valid) {
-                break;
-            }
-
-            const std::string option = lowercase_http_token(item);
-            if ("close" == option) {
-                headers->connection_close = true;
-            } else if ("keep-alive" == option) {
-                headers->connection_keep_alive = true;
-            }
-
-            if (item_end == value.size()) {
-                break;
-            }
-            item_begin = item_end + 1;
-        }
-
-        return valid;
-    }
-
-    static bool parse_http_expectation_list(const std::string& value, framing_headers_t* headers) {
-        bool valid = (nullptr != headers);
-        size_t item_begin = 0;
-        bool quoted = false;
-        bool escaped = false;
-
-        for (size_t i = 0; valid && i <= value.size(); ++i) {
-            const bool at_end = (i == value.size());
-            const char ch = at_end ? '\0' : value[i];
-
-            if (quoted) {
-                if (escaped) {
-                    escaped = false;
-                } else if ('\\' == ch) {
-                    escaped = true;
-                } else if ('"' == ch) {
-                    quoted = false;
-                } else if (at_end) {
-                    valid = false;
-                }
-            } else if ('"' == ch) {
-                quoted = true;
-            } else if (',' == ch || at_end) {
-                const std::string item = trim_http_ows(value.substr(item_begin, i - item_begin));
-                if (item.empty()) {
-                    valid = false;
-                    break;
-                }
-                if ("100-continue" == lowercase_http_token(item)) {
-                    headers->has_expect_100_continue = true;
-                } else {
-                    headers->has_unsupported_expectation = true;
-                }
-                item_begin = i + 1;
-            }
-        }
-
-        return valid && false == quoted && false == escaped;
-    }
-
     bool parse_framing_headers(size_t header_end, framing_headers_t* headers) const {
         bool valid = (nullptr != headers);
-        size_t line_begin = _message.find("\r\n");
-        std::string pending_field_name;
-        std::string pending_field_value;
+        size_t line_begin = message_.find("\r\n");
 
-        auto consume_pending_field = [&]() {
-            if (false == valid || pending_field_name.empty()) {
-                return;
+        if (std::string::npos == line_begin || line_begin > header_end) {
+            valid = false;
+        } else {
+            line_begin += 2;
+        }
+
+        while (valid && line_begin < header_end) {
+            size_t line_end = message_.find("\r\n", line_begin);
+            if (std::string::npos == line_end || line_end > header_end) {
+                valid = false;
+                break;
             }
 
-            const std::string field_name = lowercase_http_token(pending_field_name);
-            const std::string field_value = trim_http_ows(pending_field_value);
+            if (line_end == line_begin) {
+                break;
+            }
+
+            const std::string line = message_.substr(line_begin, line_end - line_begin);
+            const size_t colon = line.find(':');
+            if (std::string::npos == colon || 0 == colon) {
+                valid = false;
+                break;
+            }
+
+            const std::string raw_field_name = line.substr(0, colon);
+            if (false == valid_http_field_name(raw_field_name)) {
+                valid = false;
+                break;
+            }
+
+            const std::string field_name = lowercase_http_token(raw_field_name);
+            const std::string field_value = trim_http_ows(line.substr(colon + 1));
+
             if ("content-length" == field_name) {
                 size_t value_begin = 0;
                 while (value_begin <= field_value.size()) {
@@ -811,117 +544,25 @@ class http_message_framing {
             } else if ("transfer-encoding" == field_name) {
                 headers->has_transfer_encoding = true;
                 valid = parse_http_transfer_coding_list(field_value, &headers->transfer_codings);
-            } else if ("expect" == field_name) {
-                valid = parse_http_expectation_list(field_value, headers);
-            } else if ("connection" == field_name) {
-                valid = parse_http_connection_options(field_value, headers);
-            }
-
-            pending_field_name.clear();
-            pending_field_value.clear();
-        };
-
-        if (std::string::npos == line_begin || line_begin > header_end) {
-            valid = false;
-        } else {
-            line_begin += 2;
-        }
-
-        while (valid && line_begin < header_end) {
-            size_t line_end = _message.find("\r\n", line_begin);
-            if (std::string::npos == line_end || line_end > header_end) {
-                valid = false;
-                break;
-            }
-
-            if (line_end == line_begin) {
-                break;
-            }
-
-            const std::string line = _message.substr(line_begin, line_end - line_begin);
-            if ((' ' == line[0]) || ('\t' == line[0])) {
-                if (pending_field_name.empty()) {
-                    valid = false;
-                    break;
-                }
-
-                size_t fold_pos = 0;
-                while ((fold_pos < line.size()) && ((' ' == line[fold_pos]) || ('\t' == line[fold_pos]))) {
-                    ++fold_pos;
-                }
-                const std::string continuation = line.substr(fold_pos);
-                if (false == valid_http_field_value(continuation)) {
-                    valid = false;
-                    break;
-                }
-                // Collapse the field's trailing OWS and the continuation's leading RWS to one SP.
-                while ((false == pending_field_value.empty()) && ((' ' == pending_field_value.back()) || ('\t' == pending_field_value.back()))) {
-                    pending_field_value.pop_back();
-                }
-                pending_field_value += ' ';
-                pending_field_value += continuation;
-            } else {
-                consume_pending_field();
-                if (false == valid) {
-                    break;
-                }
-
-                const size_t colon = line.find(':');
-                if (std::string::npos == colon || 0 == colon) {
-                    valid = false;
-                    break;
-                }
-
-                const std::string raw_field_name = line.substr(0, colon);
-                if (false == valid_http_field_name(raw_field_name)) {
-                    valid = false;
-                    break;
-                }
-
-                const std::string raw_field_value = line.substr(colon + 1);
-                if (false == valid_http_field_value(raw_field_value)) {
-                    valid = false;
-                    break;
-                }
-
-                pending_field_name = raw_field_name;
-                pending_field_value = raw_field_value;
             }
 
             line_begin = line_end + 2;
         }
 
-        consume_pending_field();
         return valid;
     }
 
-   public:
-    return_t decode_chunked_body(size_t body_begin, std::string* decoded_body) const {
-        if (nullptr == decoded_body) {
-            return errorcode_t::invalid_parameter;
-        }
-        decoded_body->clear();
-        size_t message_size = 0;
-        const chunked_parse_state_t state = parse_chunked_body(body_begin, &message_size, decoded_body);
-        if (chunked_complete == state) {
-            return errorcode_t::success;
-        }
-        decoded_body->clear();
-        return (chunked_invalid == state) ? errorcode_t::bad_data : errorcode_t::more_data;
-    }
-
-   private:
-    chunked_parse_state_t parse_chunked_body(size_t body_begin, size_t* message_size, std::string* decoded_body = nullptr) const {
+    chunked_parse_state_t parse_chunked_body(size_t body_begin, size_t* message_size) const {
         chunked_parse_state_t result = chunked_incomplete;
         size_t cursor = body_begin;
 
-        while (cursor <= _message.size()) {
-            const size_t line_end = _message.find("\r\n", cursor);
+        while (cursor <= message_.size()) {
+            const size_t line_end = message_.find("\r\n", cursor);
             if (std::string::npos == line_end) {
                 break;
             }
 
-            const std::string chunk_line = _message.substr(cursor, line_end - cursor);
+            const std::string chunk_line = message_.substr(cursor, line_end - cursor);
             size_t chunk_size = 0;
             if (false == parse_http_chunk_size_line(chunk_line, &chunk_size)) {
                 result = chunked_invalid;
@@ -931,8 +572,8 @@ class http_message_framing {
             cursor = line_end + 2;
             if (0 == chunk_size) {
                 bool trailers_valid = true;
-                while (cursor <= _message.size()) {
-                    const size_t trailer_end = _message.find("\r\n", cursor);
+                while (cursor <= message_.size()) {
+                    const size_t trailer_end = message_.find("\r\n", cursor);
                     if (std::string::npos == trailer_end) {
                         trailers_valid = false;
                         break;
@@ -945,10 +586,9 @@ class http_message_framing {
                         break;
                     }
 
-                    const std::string trailer = _message.substr(cursor, trailer_end - cursor);
+                    const std::string trailer = message_.substr(cursor, trailer_end - cursor);
                     const size_t colon = trailer.find(':');
-                    if (std::string::npos == colon || false == valid_http_field_name(trailer.substr(0, colon)) ||
-                        false == valid_http_field_value(trailer.substr(colon + 1))) {
+                    if (std::string::npos == colon || false == valid_http_field_name(trailer.substr(0, colon))) {
                         result = chunked_invalid;
                         trailers_valid = false;
                         break;
@@ -961,21 +601,17 @@ class http_message_framing {
                 break;
             }
 
-            if (cursor > _message.size() || chunk_size > _message.size() - cursor) {
+            if (cursor > message_.size() || chunk_size > message_.size() - cursor) {
                 break;
             }
-            const size_t chunk_data_begin = cursor;
             cursor += chunk_size;
 
-            if (_message.size() - cursor < 2) {
+            if (message_.size() - cursor < 2) {
                 break;
             }
-            if (0 != _message.compare(cursor, 2, "\r\n")) {
+            if (0 != message_.compare(cursor, 2, "\r\n")) {
                 result = chunked_invalid;
                 break;
-            }
-            if (nullptr != decoded_body) {
-                decoded_body->append(_message, chunk_data_begin, chunk_size);
             }
             cursor += 2;
         }
@@ -983,24 +619,11 @@ class http_message_framing {
         return result;
     }
 
-    const std::string& _message;
-    bool _close_after_message;
-    std::string _request_method;
-    bool _end_of_stream;
+    const std::string& message_;
 };
+}  // namespace
 
-return_t decode_http1_chunked_body(const std::string& message, size_t body_begin, std::string* decoded_body) {
-    http_message_framing framing(message, false);
-    return framing.decode_chunked_body(body_begin, decoded_body);
-}
-}  // namespace detail
-
-http_protocol::http_protocol() : http_protocol(http_message_type_t::request) {}
-
-http_protocol::http_protocol(http_message_type_t type) : http_protocol(type, std::string()) {}
-
-http_protocol::http_protocol(http_message_type_t type, const std::string& request_method)
-    : network_protocol(), _message_type(type), _request_method(request_method), _end_of_stream(false) {}
+http_protocol::http_protocol() : network_protocol() {}
 
 http_protocol::~http_protocol() {}
 
@@ -1091,17 +714,13 @@ return_t http_protocol::read_stream(basic_stream* stream, size_t* request_size, 
             __leave2;
         }
 
-        detail::http_message_framing framing(message, http_message_type_t::request == _message_type, _request_method, _end_of_stream);
+        http_message_framing framing(message);
         framing.parse(header_end, stream_size, request_size, state);
     }
     __finally2 {}
 
     return ret;
 }
-
-network_protocol_session* http_protocol::create_session() const { return (http_message_type_t::request == _message_type) ? new http_protocol_session : nullptr; }
-
-void http_protocol::set_end_of_stream(bool value) { _end_of_stream = value; }
 
 const char* http_protocol::protocol_id() const { return "http"; }
 

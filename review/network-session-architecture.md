@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1150
-- Source base : Revision 1150
+- Source revision: 1149
+- Source base : Revision 1149
 - Review question: how does the session boundary separate network lifecycle from protocol-specific wire construction and reconstruction?
 
 ## 1. Perspective
@@ -121,28 +121,6 @@ one or more data flows
 ```
 
 `network_session` maintains two `network_stream` instances: `_stream` receives raw data chunks, while `_request` holds data after protocol interpretation. `network_session::consume()` reads from `_stream` through `_request.read(protocol_group, &_stream)` and then returns the completed request buffers. `network_stream::write()` uses `network_protocol_group` to identify a protocol and call its `read_stream()` method; it can retain incomplete input, emit complete messages, or discard input classified as forged, crash, or too large.
-
-### HTTP/1.1 Expect control boundary
-
-For HTTP/1.1 `Expect: 100-continue`, the stream has a control state that is deliberately not a complete application message. When headers are complete but the framed body is still pending, `http_protocol::read_stream()` returns `protocol_state_t::header`. The bytes remain in `_stream`; `_request` does not receive a partial request. A one-shot signal is consumed by `network_server`, which sends `100 Continue` before the client is expected to transmit the body.
-
-```text
-raw _stream bytes
-      │
-      ▼
-HTTP header complete / body pending
-      │
-      ▼
-one-shot 100 Continue signal
-      │
-      ▼
-network_server sends interim response
-      │
-      ▼
-body arrives -> complete framing -> _request -> callback
-```
-
-The stream continues scanning transport nodes already queued for the current consume pass. If those nodes complete the body, it clears the pending signal and sends no unnecessary 100. A fragmented body does not repeat the signal, and request completion resets the gate so a later pipelined request can request its own interim response. Unsupported expectations and HTTP/1.0 use of `100-continue` return `expectation_failed`, resulting in a final 417 response and connection closure without publishing a partial request. If the interim 100 write fails, the server marks the session for closure so the peer cannot remain blocked waiting for an unsent response.
 
 ```text
 network_session
@@ -573,7 +551,7 @@ network stream
 protocol semantics
 ```
 
-Server-side accept handling and event producer/consumer roles connect the session lifecycle to I/O processing. At Revision 1150, the common `network_server` path covers TCP/UDP and the TLS/DTLS session model, with an HTTP/1.1 header/body control boundary for `Expect: 100-continue` and final 417 rejection for expectations the server cannot meet. The UDP event path obtains generic datagram sessions through `get_dgram_session()`; `network_session_manager::get_quic_session()` is declared but has no implementation and is not used by `network_server`. QUIC packet/session machinery exists separately, but full QUIC-specific session integration is not complete.
+Server-side accept handling and event producer/consumer roles connect the session lifecycle to I/O processing. At Revision 1149, the common `network_server` path covers TCP/UDP and the TLS/DTLS session model. The UDP event path obtains generic datagram sessions through `get_dgram_session()`; `network_session_manager::get_quic_session()` is declared but has no implementation and is not used by `network_server`. QUIC packet/session machinery exists separately, but full QUIC-specific session integration is not complete.
 
 The HTTP/3 boundary is similarly split: `http_server_builder` can start an H3/QUIC listener, but `http_server::consume()` still dispatches HTTP/1.1 and HTTP/2 only. Listener configuration should not be confused with an end-to-end HTTP/3 server path.
 

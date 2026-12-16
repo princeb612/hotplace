@@ -15,11 +15,7 @@
 #include <hotplace/sdk/net/types.hpp>
 
 namespace hotplace {
-class basic_stream;
 namespace net {
-
-class network_protocol;
-class network_protocol_session;
 
 /**
  * @brief Reference-counted node containing one received byte range.
@@ -90,9 +86,7 @@ class HOTPLACE_NET_API network_stream_data {
  * @brief Thread-safe queue of network_stream_data nodes.
  * @details produce() appends received bytes. consume() transfers the head node to the
  *          caller, while read()/write() move data between raw and protocol-composed
- *          streams using the registered network_protocol_group. The selected protocol
- *          may supply a per-connection extension; the stream forwards parser progress
- *          and exposes its opaque control output without interpreting protocol semantics.
+ *          streams using the registered network_protocol_group.
  */
 class HOTPLACE_NET_API network_stream {
    public:
@@ -140,12 +134,6 @@ class HOTPLACE_NET_API network_stream {
      * @return error code (see error.hpp)
      */
     return_t write(network_protocol_group* protocol, network_stream* target);
-    /** @brief Return whether the stream has a terminal protocol condition and its session must be retired. */
-    bool close_after_write();
-    /** @brief Transfer protocol-specific control output without interpreting its payload. */
-    return_t take_protocol_output(basic_stream* output, bool* close_after_write);
-    /** @brief Mark the session for closure after the current response is written. */
-    void set_close_after_write();
 
    protected:
     /**
@@ -167,9 +155,6 @@ class HOTPLACE_NET_API network_stream {
    private:
     critical_section _lock;
     network_stream_list_t _queue;
-    bool _close_after_write;
-    network_protocol* _protocol;
-    network_protocol_session* _protocol_session;
 };
 
 }  // namespace net

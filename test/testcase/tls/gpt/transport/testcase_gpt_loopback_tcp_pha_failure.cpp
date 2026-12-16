@@ -315,21 +315,15 @@ static void test_tls13_pha_certificate_verify_failure_sends_protected_alert_loop
         if (errorcode_t::success != ret) {
             break;
         }
+        ret = state.accepted_context_closed.wait(5000);
+        _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
+
         _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
+        _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
         _test_case.assert(server_session->is_terminal(), function_name, "mark the server session terminal after alert flush");
         _test_case.assert(false == server_session->is_pha_certificate_response_active(), function_name, "retire the active PHA response after alert flush");
         _test_case.assert(server_session->get_pending_certificate_request_contexts().empty(), function_name, "retire pending PHA request contexts after alert flush");
         _test_case.assert(0 == server_session->get_session_status(), function_name, "reset handshake status only after protected alert delivery");
-
-        // Release the test's retained session reference before waiting for
-        // adapter close: the network_session destructor owns that callback.
-        auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
-        if (nullptr != retained_session) {
-            retained_session->release();
-        }
-        ret = state.accepted_context_closed.wait(5000);
-        _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
-        _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
     } while (false);
 
     if (true == peer_connected) {
@@ -571,21 +565,15 @@ static void test_tls13_pha_finished_failure_sends_protected_alert_loopback_tcp()
         if (errorcode_t::success != ret) {
             break;
         }
+        ret = state.accepted_context_closed.wait(5000);
+        _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
+
         _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
+        _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
         _test_case.assert(server_session->is_terminal(), function_name, "mark the server session terminal after alert flush");
         _test_case.assert(false == server_session->is_pha_certificate_response_active(), function_name, "retire the active PHA response after alert flush");
         _test_case.assert(server_session->get_pending_certificate_request_contexts().empty(), function_name, "retire pending PHA request contexts after alert flush");
         _test_case.assert(0 == server_session->get_session_status(), function_name, "reset handshake status only after protected alert delivery");
-
-        // Release the test's retained session reference before waiting for
-        // adapter close: the network_session destructor owns that callback.
-        auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
-        if (nullptr != retained_session) {
-            retained_session->release();
-        }
-        ret = state.accepted_context_closed.wait(5000);
-        _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
-        _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
     } while (false);
 
     if (true == peer_connected) {

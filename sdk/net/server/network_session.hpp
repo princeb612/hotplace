@@ -12,8 +12,6 @@
 #ifndef __HOTPLACE_SDK_NET_SERVER_NETWORKSESSION__
 #define __HOTPLACE_SDK_NET_SERVER_NETWORKSESSION__
 
-#include <hotplace/sdk/base/system/critical_section.hpp>
-#include <hotplace/sdk/base/system/semaphore.hpp>
 #include <hotplace/sdk/io/system/mlfq.hpp>
 #include <hotplace/sdk/net/basic/types.hpp>
 #include <hotplace/sdk/net/http/http2/http2_session.hpp>  // http2_session
@@ -21,49 +19,6 @@
 
 namespace hotplace {
 namespace net {
-
-/**
- * @brief Tracks outstanding overlapped I/O submissions for one network-server context.
- */
-class network_io_tracker {
-   public:
-    network_io_tracker() : _pending(0) {}
-
-    void begin() {
-        critical_section_guard guard(_lock);
-        ++_pending;
-    }
-
-    void end() {
-        bool signal = false;
-        {
-            critical_section_guard guard(_lock);
-            if (0 < _pending) {
-                --_pending;
-                signal = (0 == _pending);
-            }
-        }
-        if (signal) {
-            _signal.signal();
-        }
-    }
-
-    size_t pending() {
-        critical_section_guard guard(_lock);
-        return _pending;
-    }
-
-    void wait() {
-        while (0 != pending()) {
-            _signal.wait(10);
-        }
-    }
-
-   private:
-    critical_section _lock;
-    semaphore _signal;
-    size_t _pending;
-};
 
 /**
  * @brief Application/session metadata associated with one network_session.
@@ -92,7 +47,6 @@ class HOTPLACE_NET_API network_session_data : public skey_value {
  */
 class HOTPLACE_NET_API network_session {
     friend class network_server;
-    friend class network_session_manager;
 
    public:
     /**
@@ -142,7 +96,7 @@ class HOTPLACE_NET_API network_session {
      * @brief Queue or send application bytes through the session's server socket.
      * @param[in] data_ptr - (const char*)
      * @param[in] size_data - (size_t)
-     * @return  error code (see error.hpp); `send_failure` when the socket accepted fewer bytes than requested
+     * @return  error code (see error.hpp)
      */
     return_t send(const char* data_ptr, size_t size_data);
     return_t send(const byte_t* data_ptr, size_t size_data);
@@ -213,19 +167,11 @@ class HOTPLACE_NET_API network_session {
 
     return_t dgram_get_sockaddr(sockaddr_storage_t* addr);
 
-    /** @brief Return the stable logical identity, independent of the current socket handle. */
-    session_id_t get_session_id() const;
-#if defined _WIN32 || defined _WIN64
-    /** @brief Recover the pinned Session from its embedded overlapped receive context. */
-    static network_session* from_overlapped(OVERLAPPED* overlapped);
-#endif
-
    protected:
     return_t produce_stream(t_mlfq<network_session>* q, byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr = nullptr);
     return_t produce_dgram(t_mlfq<network_session>* q, byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr = nullptr);
 
    private:
-    const session_id_t _session_id;
     netsession_t _session;
     network_stream _stream;
     network_stream _request;
@@ -235,25 +181,15 @@ class HOTPLACE_NET_API network_session {
 
     t_shared_reference<network_session> _shared;
     critical_section _lock;
-    bool _retired;
-    network_io_tracker* _io_tracker;
-
-    void set_io_tracker(network_io_tracker* tracker);
-    void complete_io();
-    void retire();
-    void close_socket_handle();
-    bool is_retired();
 };
 
 /**
  * @brief Manager for stream, UDP, DTLS-cookie, and QUIC network sessions.
- * @details Maintains a Session-ID lookup map for active sessions and a peer-address map for DTLS cookie sessions.
+ * @details Maintains separate lookup maps for connected sockets and datagram peers.
  *          Methods returning a network_session** provide a referenced object that the
  *          caller must release.
  */
 class HOTPLACE_NET_API network_session_manager {
-    friend class network_server;
-
    public:
     network_session_manager();
     ~network_session_manager();
@@ -274,36 +210,36 @@ class HOTPLACE_NET_API network_session_manager {
                        network_session** ptr_session_object);
     /**
      * @brief   [TCP/TLS] find a network session
-     * @param[in] session_id - (session_id_t)
+     * @param[in] event_socket - (handle_t)
      * @param[out] ptr_session_object - (network_session**) referenced, call release
      * @return  error code (see error.hpp)
      * @example
-     *          network_session* session = session_manager.find (session_id);
+     *          network_session* session = session_manager.find (event_socket);
      *          if (nullptr != session)
      *          {
      *              session->release (); // decrease reference counter
      *          }
      */
-    return_t find(session_id_t session_id, network_session** ptr_session_object);
+    return_t find(handle_t event_socket, network_session** ptr_session_object);
     /**
-     * @brief   [TCP/TLS] operator[session_id]
+     * @brief   [TCP/TLS] operator[socket]
      * @return  error code (see error.hpp)
      * @remarks
      * @example
-     *          network_session* session = session_manager[session_id];
+     *          network_session* session = session_manager[event_socket];
      *          if (nullptr != session)
      *          {
      *              session->release (); // decrease reference counter
      *          }
      */
-    network_session* operator[](session_id_t session_id);
+    network_session* operator[](handle_t event_socket);
     /**
      * @brief   [TCP/TLS] remove from session list
-     * @param[in] session_id - (session_id_t)
+     * @param[in] event_socket - (handle_t)
      * @param[out] ptr_session_object - (network_session**)
      * @return  error code (see error.hpp)
      */
-    return_t ready_to_close(session_id_t session_id, network_session** ptr_session_object);
+    return_t ready_to_close(handle_t event_socket, network_session** ptr_session_object);
 
     /**
      * @brief   [UDP] handle udp data without cookie secret
@@ -335,7 +271,7 @@ class HOTPLACE_NET_API network_session_manager {
     void shutdown();
 
    private:
-    typedef std::map<session_id_t, network_session*> network_session_map_t;
+    typedef std::map<handle_t, network_session*> network_session_map_t;
     typedef std::map<binary_t, network_session*> dgram_session_map_t;
     typedef std::map<binary_t, network_session*> quic_session_map_t;
 
@@ -343,7 +279,6 @@ class HOTPLACE_NET_API network_session_manager {
     network_session_map_t _session_map;
     dgram_session_map_t _dgram_session_map;
     server_conf* _server_conf;
-    session_id_t _dgram_session_id;
 };
 
 typedef struct netsocket_t net_session_socket_t;

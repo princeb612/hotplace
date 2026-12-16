@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1106                    │
-│ Source Basis Revision: 1150                  │
+│ Source base : Revision 1149                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -201,16 +201,12 @@ socket readiness/completion
        _stream -> network_stream framing loop
        protocol_group selects interpreter
        protocol::read_stream determines message size/state
-       header + HTTP Expect -> protocol-owned session records interim control output; retain raw bytes
-       expectation_failed -> protocol-owned rejection output + close action
        complete message -> _request
   -> user callback with message and session context
   -> HTTP/application dispatch
 ```
 
 One read is not one message. TCP can split a message across reads or combine several messages into one read. The stream layer accumulates queued nodes, invokes protocol framing, emits complete messages, and retains any trailing bytes needed for a subsequent message. If a protocol reports an incomplete prefix/message, the stream waits for more input; malformed, failed, or oversized states follow the stream's invalid-input cleanup path.
-
-HTTP/1.1 `Expect: 100-continue` adds an intentional header-only control boundary. When the request headers are complete but a framed body is still pending, `http_protocol` reports `protocol_state_t::header`; its per-connection `network_protocol_session` records a one-shot HTTP 100 control response. The raw stream retains the bytes and forwards parser progress to that protocol-owned session. The stream scans later transport nodes already queued for the same consume pass; if they complete the body, the HTTP session clears its pending 100 output. Otherwise, after the consume pass, `network_server::consumer_routine()` retrieves and transmits the opaque control bytes. It does not identify HTTP, construct a status line, or interpret the response. The one-shot signal is not repeated across partial body reads and resets after a completed request so a following pipelined request can request its own 100. No application callback runs until the body arrives and the full request is framed. Unsupported expectations and HTTP/1.0 use of this expectation produce HTTP-owned 417 control output and a close action; the generic server transmits the bytes and applies the close action without interpreting them. If the control write fails, the generic server closes the session. `network_session::send()` reports a successful socket call with a short byte count as `send_failure`, so a partial control response follows the same close path instead of being reported as fully sent.
 
 With no protocol registered, the stream can transfer queued data directly. With protocols registered, the protocol group selects an interpreter and framing controls how data is placed in the request stream. The consumer callback is the boundary where completed transport data is handed to higher-level behavior.
 
@@ -237,7 +233,7 @@ Do not infer a generic QUIC session-manager path from the current `network_sessi
 
 ### HTTP connection
 
-`http_server` configures and owns the `network_server` integration, registers HTTP protocol handling, and supplies HTTP-specific callbacks and routing. `http_server_builder` chooses the socket adapter, addresses, TLS/certificates, protocol options, and concurrency settings. The network layer handles socket/session/event work; the HTTP layer interprets requests and dispatches application behavior. For HTTP/1.1 Expect handling, the HTTP protocol's per-connection session creates the interim or rejection bytes. The generic network server only transmits those opaque bytes and applies the requested close action; `http_server` still receives only complete requests.
+`http_server` configures and owns the `network_server` integration, registers HTTP protocol handling, and supplies HTTP-specific callbacks and routing. `http_server_builder` chooses the socket adapter, addresses, TLS/certificates, protocol options, and concurrency settings. The network layer handles socket/session/event work; the HTTP layer interprets requests and dispatches application behavior.
 
 ### Applet progression
 

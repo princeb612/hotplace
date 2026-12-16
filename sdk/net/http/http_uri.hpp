@@ -101,8 +101,6 @@ class HOTPLACE_NET_API http_uri {
     void release();
 
    private:
-    friend class http_request;
-
     std::string _uri;
     std::string _uripath;
     std::string _query;

@@ -22,11 +22,6 @@ http2_frame_rst_stream::http2_frame_rst_stream(const http2_frame_rst_stream& oth
 
 http2_frame_rst_stream::~http2_frame_rst_stream() {}
 
-http2_frame_rst_stream& http2_frame_rst_stream::set_errorcode(uint32 errorcode) {
-    _errorcode = errorcode;
-    return *this;
-}
-
 return_t http2_frame_rst_stream::do_read_body(const byte_t* stream, size_t size, size_t& pos) {
     return_t ret = errorcode_t::success;
 

@@ -14,33 +14,19 @@
 
 #include <hotplace/sdk/net/http/types.hpp>
 #include <hotplace/sdk/net/server/network_protocol.hpp>  // network_protocol
-#include <string>
 
 namespace hotplace {
+class basic_stream;
 namespace net {
-
-namespace detail {
-// Shared HTTP/1 chunk decoder used by protocol framing and request parsing.
-return_t decode_http1_chunked_body(const std::string& message, size_t body_begin, std::string* decoded_body);
-}  // namespace detail
-
-enum class http_message_type_t {
-    request,
-    response,
-};
 
 /**
  * @brief   HTTP/1.x protocol interpreter.
- * @details Implements the network_protocol interface for HTTP/1.x detection and framing.
- *          It also supplies per-connection HTTP feature state for interim and rejection
- *          control responses without placing HTTP semantics in the generic network layer.
+ * @details Implements the network_protocol interface so the network server can detect
+ *          HTTP/1.x traffic and determine when a complete request is available.
  */
 class HOTPLACE_NET_API http_protocol : public network_protocol {
    public:
     http_protocol();
-    explicit http_protocol(http_message_type_t type);
-    /** @brief Construct a response parser with the originating request method for body-length precedence. */
-    http_protocol(http_message_type_t type, const std::string& request_method);
     virtual ~http_protocol();
     /**
      * @brief   Identify whether the supplied bytes begin an HTTP/1.x message.
@@ -61,19 +47,10 @@ class HOTPLACE_NET_API http_protocol : public network_protocol {
      * @remarks
      */
     virtual return_t read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority = nullptr);
-    /** @brief Create the HTTP-specific per-connection feature state used by the network protocol pipeline. */
-    virtual network_protocol_session* create_session() const;
-    /** @brief Mark transport EOF so close-delimited HTTP responses can be completed. */
-    void set_end_of_stream(bool value = true);
     /**
      * @brief   id
      */
     virtual const char* protocol_id() const;
-
-   private:
-    http_message_type_t _message_type;
-    std::string _request_method;
-    bool _end_of_stream;
 };
 
 }  // namespace net

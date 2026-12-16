@@ -12,7 +12,6 @@
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
-#include <hotplace/sdk/net/http/http_response.hpp>
 #include <hotplace/sdk/net/http/http_server.hpp>
 #include <hotplace/sdk/net/server/network_session.hpp>
 
@@ -200,19 +199,8 @@ return_t http_server::consume(uint32 type, uint32 data_count, void* data_array[]
 
     if (mux_read == type || mux_dgram == type) {
         if (errorcode_t::success == get_http_protocol().is_kind_of(buf, bufsize)) {  // HTTP/1.1
-            ret = request.open(buf, bufsize);
-            if (errorcode_t::success == ret) {
-                dispatch_data[4] = &request;
-            } else if (errorcode_t::not_supported == ret) {
-                network_session* session = (network_session*)data_array[3];
-                if (nullptr != session) {
-                    http_response response(&request);
-                    response.get_http_header().add("Connection", "close");
-                    response.compose(501, "text/plain", "Unsupported Transfer-Encoding");
-                    ret = response.respond(session);
-                    session->getstream()->set_close_after_write();
-                }
-            }
+            request.open(buf, bufsize);
+            dispatch_data[4] = &request;
         } else if (get_server_conf().get(netserver_config_t::serverconf_enable_h2)) {
             network_session* session = (network_session*)data_array[3];
             if (session) {

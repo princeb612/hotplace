@@ -8,7 +8,6 @@
  * Date         Name                Description
  */
 
-#include <atomic>
 #include <hotplace/sdk/base/basic/dump_memory.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/basic/openssl/types.hpp>
@@ -21,21 +20,7 @@
 namespace hotplace {
 namespace net {
 
-static std::atomic<session_id_t> g_next_session_id(1);
-
-static session_id_t next_session_id() {
-    session_id_t session_id = g_next_session_id.fetch_add(1);
-    while (0 == session_id) {
-        session_id = g_next_session_id.fetch_add(1);
-    }
-    return session_id;
-}
-
-network_session::network_session(server_socket* serversocket, const sockaddr_storage_t* addr)
-    : _session_id(next_session_id()), _http2_session(nullptr), _retired(false), _io_tracker(nullptr) {
-#if defined _WIN32 || defined _WIN64
-    _session.buf.owner = this;
-#endif
+network_session::network_session(server_socket* serversocket, const sockaddr_storage_t* addr) : _http2_session(nullptr) {
     _shared.make_share(this);
     if (addr) {
         memcpy(&_session.netsock.cli_addr, addr, sizeof(sockaddr_storage_t));
@@ -43,17 +28,6 @@ network_session::network_session(server_socket* serversocket, const sockaddr_sto
     serversocket->addref();
     _session.svr_socket = serversocket;
 }
-
-session_id_t network_session::get_session_id() const { return _session_id; }
-
-#if defined _WIN32 || defined _WIN64
-network_session* network_session::from_overlapped(OVERLAPPED* overlapped) {
-    if (nullptr == overlapped) {
-        return nullptr;
-    }
-    return reinterpret_cast<netbuffer_t*>(overlapped)->owner;
-}
-#endif
 
 network_session::~network_session() {
     if (_http2_session) {
@@ -120,59 +94,82 @@ return_t network_session::ready_to_read() {
     return_t ret = errorcode_t::success;
 
 #if defined _WIN32 || defined _WIN64
-    bool release_operation = false;
-    {
-        critical_section_guard guard(_lock);
-        if (false == _retired) {
-            /* Pin the session and register the operation before submitting overlapped I/O. */
-            addref();
-            if (_io_tracker) {
-                _io_tracker->begin();
-            }
+    /* asynchronous read */
+    int type = get_server_socket()->socket_type();
+    socket_t sock = _session.netsock.get_event_socket();
+    WSABUF& wsabuf = _session.buf.wsabuf;
+    OVERLAPPED& ov = _session.buf.overlapped;
+    if (SOCK_STREAM == type) {
+        DWORD dwFlags = 0;
+        DWORD dwRecvBytes = 0;
 
-            int type = get_server_socket()->socket_type();
-            socket_t sock = _session.netsock.get_event_socket();
-            WSABUF& wsabuf = _session.buf.wsabuf;
-            OVERLAPPED& ov = _session.buf.overlapped;
-            DWORD& flags = _session.buf.flags;
-
-            memset(&ov, 0, sizeof(OVERLAPPED));
-            flags = 0;
-
-            if (SOCK_STREAM == type) {
-                if (SOCKET_ERROR == WSARecv(sock, &wsabuf, 1, nullptr, &flags, &ov, nullptr)) {
-                    int error = WSAGetLastError();
-                    if (WSA_IO_PENDING != error) {
-                        ret = error;
-                        release_operation = true;
-                    }
-                }
-            } else if (SOCK_DGRAM == type) {
-                if (get_server_socket()->support_tls()) {
-                    /* MSG_PEEK obtains the peer address; all overlapped arguments use persistent storage. */
-                    flags = MSG_PEEK;
-                }
-                int& addrlen = _session.buf.addrlen;
-                addrlen = sizeof(sockaddr_storage_t);
-                if (SOCKET_ERROR == WSARecvFrom(sock, &wsabuf, 1, nullptr, &flags, (sockaddr*)&socket_info()->cli_addr, &addrlen, &ov, nullptr)) {
-                    int error = WSAGetLastError();
-                    if (WSA_IO_PENDING != error) {
-                        ret = error;
-                        release_operation = true;
-                    }
-                }
-            } else {
-                ret = errorcode_t::not_supported;
-                release_operation = true;
+        if (SOCKET_ERROR == WSARecv(sock, &wsabuf, 1, &dwRecvBytes, &dwFlags, &ov, nullptr)) {
+            int error = WSAGetLastError();
+            if (WSA_IO_PENDING != error) {
+                ret = error;
             }
         }
-    }
+    } else if (SOCK_DGRAM == type) {
+        DWORD flags = 0;
+        if (get_server_socket()->support_tls()) {
+            /**
+             * MSG_PEEK to get the peer address
+             * - design OVERLAPPED structure ex. { OVERLAPPED, socket address, ...}
+             * - call WSARecvFrom using MSG_PEEK, OVERLAPPED structure
+             * - GetQueuedCompletionStatus
+             *
+             * cookie = HMAC(key, address, port)
+             * - manage DTLS session by cookie
+             * - copy the peer address into DTLS session
+             * - set cookie of hello_verify_request
+             */
 
-    if (release_operation) {
-        if (_io_tracker) {
-            _io_tracker->end();
+            /**
+             *  DTLS IOCP (blocking io, no SO_RCVTIMEO)
+             *  1. recvfrom, flag = 0
+             *      Client: SSL_connect
+             *      Server: int flag = 0;
+             *      Server: WSARecvFrom(..., &flags, &ov, ...)
+             *      Server: GetQueuedCompletionStatus
+             *      Server:     00000000 : 16 FE FF 00 00 00 00 00 00 00 00 00 C0 01 00 00 | ................
+             *      Server:     ; handshake 0x16, DTLS1_VERSION 0xFEFF (DTLS1_2_VERSION 0xFEFD)
+             *      Server: DTLSv1_listen
+             *      Server:     recvfrom - hang
+             *      Client: SSL_connect
+             *      Server: DTLSv1_listen
+             *      Server:     recvfrom - resume
+             *                  SSL_get_state -> TLS_ST_SR_CLNT_HELLO
+             *      Server: SSL_accept
+             *                  SSL_get_state -> TLS_ST_OK
+             *      Client: SSL_write
+             *      Server: SSL_read
+             *      Server: WSARecvFrom(..., &flags, &ov, ...)
+             *  2. recvfrom, flag = MSG_PEEK
+             *      Client: SSL_connect
+             *      Server: int flag = MSG_PEEK;
+             *      Server: WSARecvFrom(..., &flags, &ov, ...)
+             *      Server: GetQueuedCompletionStatus
+             *      Server: DTLSv1_listen
+             *                  SSL_get_state -> TLS_ST_SR_CLNT_HELLO
+             *      Server: SSL_accept
+             *                  SSL_get_state -> TLS_ST_OK
+             *      Client: SSL_write
+             *      Server: SSL_read
+             *      Server: WSARecvFrom(..., &flags, &ov, ...)
+             *      Client: SSL_write
+             *      Server: GetQueuedCompletionStatus
+             *      Server: SSL_read
+             *      Server: WSARecvFrom(..., &flags, &ov, ...)
+             */
+            flags = MSG_PEEK;
         }
-        release();
+        int addrlen = sizeof(sockaddr_storage_t);
+        if (SOCKET_ERROR == WSARecvFrom(sock, &wsabuf, 1, nullptr, &flags, (sockaddr*)&socket_info()->cli_addr, &addrlen, &ov, nullptr)) {
+            int error = WSAGetLastError();
+            if (WSA_IO_PENDING != error) {
+                ret = error;
+            }
+        }
     }
 #endif
     return ret;
@@ -188,9 +185,6 @@ return_t network_session::send(const char* data_ptr, size_t size_data) {
         }
         size_t cbsent = 0;
         ret = get_server_socket()->send(_session.netsock.event_handle, data_ptr, size_data, &cbsent);
-        if ((errorcode_t::success == ret) && (cbsent != size_data)) {
-            ret = errorcode_t::send_failure;
-        }
     }
     __finally2 {}
     return ret;
@@ -235,32 +229,6 @@ int network_session::addref() { return _shared.addref(); }
 
 int network_session::release() { return _shared.delref(); }
 
-void network_session::set_io_tracker(network_io_tracker* tracker) { _io_tracker = tracker; }
-
-void network_session::complete_io() {
-    if (_io_tracker) {
-        _io_tracker->end();
-    }
-    release();
-}
-
-void network_session::retire() {
-    critical_section_guard guard(_lock);
-    _retired = true;
-}
-
-void network_session::close_socket_handle() {
-    critical_section_guard guard(_lock);
-    if (_session.netsock.event_handle) {
-        _session.netsock.event_handle->close_fd();
-    }
-}
-
-bool network_session::is_retired() {
-    critical_section_guard guard(_lock);
-    return _retired;
-}
-
 return_t network_session::produce(t_mlfq<network_session>* q, byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr) {
     // const sockaddr_storage_t* addr
     // (epoll) nullptr
@@ -271,9 +239,6 @@ return_t network_session::produce(t_mlfq<network_session>* q, byte_t* buf_read, 
     __try2 {
         if (nullptr == q) {
             ret = errorcode_t::invalid_parameter;
-            __leave2;
-        }
-        if (true == _retired) {
             __leave2;
         }
 

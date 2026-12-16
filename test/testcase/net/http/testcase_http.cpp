@@ -209,139 +209,6 @@ void test_response_parse() {
     _test_case.assert("8be41306f5b9bb30019350c33b182858" == kv["opaque"], __FUNCTION__, "opaque from WWW-Authenticate");
 }
 
-void test_response_stream_framing() {
-    _test_case.begin("response stream framing");
-
-    network_protocol_group group;
-    http_protocol http(http_message_type_t::response, "GET");
-    group.add(&http);
-
-    network_stream stream_read;
-    network_stream stream_interpreted;
-
-    const std::string first =
-        "HTTP/1.1 100 Continue\r\n"
-        "\r\n"
-        "HTTP/1.1 103 Early Hints\r\n"
-        "Link: </style.css>; rel=preload\r\n"
-        "\r\n"
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Length: 4\r\n"
-        "\r\n"
-        "te";
-    const std::string second = "st";
-
-    return_t ret = stream_read.produce((byte_t*)first.data(), first.size());
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "append partial response stream");
-
-    ret = stream_read.write(&group, &stream_interpreted);
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "interpret first TCP read");
-
-    network_stream_data* data = nullptr;
-    stream_interpreted.consume(&data);
-
-    size_t interim_count = 0;
-    bool received_continue = false;
-    bool received_early_hints = false;
-    while (data) {
-        network_stream_data* current = data;
-        data = data->next();
-
-        http_response response("GET");
-        ret = response.open((char*)current->content(), current->size());
-        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "parse complete interim response");
-        if (errorcode_t::success == ret) {
-            ++interim_count;
-            received_continue = received_continue || (100 == response.status_code());
-            received_early_hints = received_early_hints || (103 == response.status_code());
-        }
-
-        current->release();
-    }
-
-    _test_case.assert(2 == interim_count, __FUNCTION__, "consume each completed interim response");
-    _test_case.assert(received_continue, __FUNCTION__, "receive 100 Continue");
-    _test_case.assert(received_early_hints, __FUNCTION__, "receive 103 Early Hints");
-
-    ret = stream_read.produce((byte_t*)second.data(), second.size());
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "append remaining response body");
-
-    ret = stream_read.write(&group, &stream_interpreted);
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "complete response across TCP reads");
-
-    data = nullptr;
-    stream_interpreted.consume(&data);
-    size_t final_count = 0;
-    while (data) {
-        network_stream_data* current = data;
-        data = data->next();
-
-        http_response response("GET");
-        ret = response.open((char*)current->content(), current->size());
-        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "parse final response");
-        if (errorcode_t::success == ret) {
-            ++final_count;
-            _test_case.assert(200 == response.status_code(), __FUNCTION__, "final response follows interim responses");
-            _test_case.assert(4 == response.content_size(), __FUNCTION__, "final response body size");
-            _test_case.assert("test" == std::string(response.content(), response.content_size()), __FUNCTION__, "final response body");
-        }
-
-        current->release();
-    }
-
-    _test_case.assert(1 == final_count, __FUNCTION__, "consume one final response");
-}
-
-void test_response_stream_eof_framing() {
-    _test_case.begin("response stream EOF framing");
-
-    network_protocol_group group;
-    http_protocol http(http_message_type_t::response, "GET");
-    group.add(&http);
-
-    network_stream stream_read;
-    network_stream stream_interpreted;
-    const std::string response =
-        "HTTP/1.1 200 OK\r\n"
-        "Connection: close\r\n"
-        "Content-Type: text/plain\r\n"
-        "\r\n"
-        "close-delimited-body";
-
-    return_t ret = stream_read.produce((byte_t*)response.data(), response.size());
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "append close-delimited response");
-
-    ret = stream_read.write(&group, &stream_interpreted);
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "wait for EOF before completing response");
-
-    network_stream_data* data = nullptr;
-    stream_interpreted.consume(&data);
-    _test_case.assert(nullptr == data, __FUNCTION__, "do not complete close-delimited body at header end");
-
-    http.set_end_of_stream();
-    ret = stream_read.write(&group, &stream_interpreted);
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "complete response when transport EOF is signaled");
-
-    stream_interpreted.consume(&data);
-    _test_case.assert(nullptr != data, __FUNCTION__, "consume close-delimited response after EOF");
-    if (data) {
-        http_response parsed("GET");
-        ret = parsed.open((char*)data->content(), data->size());
-        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "parse close-delimited response");
-        if (errorcode_t::success == ret) {
-            _test_case.assert(200 == parsed.status_code(), __FUNCTION__, "close-delimited response status");
-            _test_case.assert("close-delimited-body" == std::string(parsed.content(), parsed.content_size()), __FUNCTION__, "preserve the complete close-delimited body");
-        }
-
-        network_stream_data* current = data;
-        while (current) {
-            network_stream_data* next = current->next();
-            current->release();
-            current = next;
-        }
-    }
-}
-
 void test_uri_form_encoded_body_parameter() {
     _test_case.begin("uri");
     const OPTION& option = _cmdline->value();
@@ -351,13 +218,13 @@ void test_uri_form_encoded_body_parameter() {
     basic_stream request_stream1;
     basic_stream request_stream2;
 
-    request1.compose(http_method_t::HTTP_POST, "/auth/bearer?client_id=clientid", "");  // RFC 6750 form-body parameter
+    request1.compose(http_method_t::HTTP_GET, "/auth/bearer?client_id=clientid", "");  // reform if body is empty
     request1.get_http_header().add("Accept-Encoding", "gzip, deflate");
     request1.get_request(request_stream1);
 
     // another way
     request2.get_http_header().clear().add("Content-Type", "application/x-www-form-urlencoded").add("Accept-Encoding", "gzip, deflate");
-    request2.compose(http_method_t::HTTP_POST, "/auth/bearer", "client_id=clientid");
+    request2.compose(http_method_t::HTTP_GET, "/auth/bearer", "client_id=clientid");
     request2.get_request(request_stream2);
 
     if (option.verbose) {
@@ -369,10 +236,6 @@ void test_uri_form_encoded_body_parameter() {
     skey_value& kv2 = request2.get_http_uri().get_query_keyvalue();
 
     _test_case.assert(request_stream1 == request_stream2, __FUNCTION__, "form encoded body parameter");
-    _test_case.assert(std::string("/auth/bearer") == request1.get_http_uri().get_uri(), __FUNCTION__,
-                      "move query parameters into the form body without retaining them in the request-target");
-    _test_case.assert(std::string("/auth/bearer") == request2.get_http_uri().get_uri(), __FUNCTION__,
-                      "keep the request-target path when form parameters are supplied in the body");
     _test_case.assert(kv1.get("client_id") == "clientid", __FUNCTION__, "client_id");
     _test_case.assert(kv2.get("client_id") == "clientid", __FUNCTION__, "client_id");
 }
@@ -469,14 +332,6 @@ void test_basic_authentication() {
     _test_case.assert((errorcode_t::success == ret), __FUNCTION__, "Basic Authentication Scheme (positive case)");
     ret = test_resolver("user", "password1");
     _test_case.assert((errorcode_t::success != ret), __FUNCTION__, "Basic Authentication Scheme (negative case)");
-
-    request.get_http_header().clear();
-    request.open("GET / HTTP/1.1");
-    const std::string authorization = format("Basic %s", base64_encode("user:password").c_str());
-    request.get_http_header().add("Authorization", authorization).append("Authorization", authorization);
-    response.close();
-    const bool duplicate_authorization = resolver.resolve(&provider, &session, &request, &response);
-    _test_case.assert(false == duplicate_authorization, __FUNCTION__, "duplicate Authorization field lines are rejected");
 }
 
 /**
@@ -1013,171 +868,6 @@ void test_bearer_token() {
     _test_case.test(ret, __FUNCTION__, "bearer");
 }
 
-void test_http1_repeated_field_names_are_case_insensitive() {
-    _test_case.begin("HTTP/1.1 repeated field names are matched case-insensitively");
-
-    http_request request;
-    const std::string request_text =
-        "GET / HTTP/1.1\r\n"
-        "X-Repeat: one\r\n"
-        "x-repeat: two\r\n"
-        "X-REPEAT: three\r\n"
-        "\r\n";
-    const return_t ret = request.open(request_text);
-    const auto values = request.get_http_header().get_all("x-RePeAt");
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "request.parse");
-    _test_case.assert(3 == values.size(), __FUNCTION__, "request.mixed_case_field_names_preserved");
-    _test_case.assert((values.size() > 0) && ("one" == values[0]), __FUNCTION__, "request.first_occurrence");
-    _test_case.assert((values.size() > 1) && ("two" == values[1]), __FUNCTION__, "request.second_occurrence");
-    _test_case.assert((values.size() > 2) && ("three" == values[2]), __FUNCTION__, "request.third_occurrence");
-}
-
-void test_http1_header_collection_repeated_values() {
-    _test_case.begin("HTTP/1.1 header collection retains repeated field values");
-
-    http_header header;
-    header.add("X-Repeat", "one").append("X-Repeat", "two");
-    const auto values = header.get_all("X-Repeat");
-    _test_case.assert(2 == values.size(), __FUNCTION__, "get_all.count");
-    _test_case.assert((values.size() > 0) && ("one" == values[0]), __FUNCTION__, "get_all.first");
-    _test_case.assert((values.size() > 1) && ("two" == values[1]), __FUNCTION__, "get_all.second");
-    _test_case.assert("one" == header.get("X-Repeat"), __FUNCTION__, "get.first_value_compatibility");
-}
-
-void test_http1_header_serialization_preserves_field_line_order() {
-    _test_case.begin("HTTP/1.1 header serialization preserves interleaved field-line order");
-
-    http_header header;
-    header.append("X-First", "one").append("X-Second", "two").append("X-First", "three");
-    std::string serialized;
-    header.get_headers(serialized);
-    _test_case.assert("X-First: one\r\nX-Second: two\r\nX-First: three\r\n" == serialized, __FUNCTION__, "serialization.global_field_line_order");
-}
-
-void test_http1_list_field_combination_preserves_occurrence_order() {
-    _test_case.begin("HTTP/1.1 list-valued fields combine in occurrence order");
-
-    http_header list_header;
-    list_header.append("Accept-Encoding", "gzip").append("Accept-Encoding", "deflate");
-    _test_case.assert("gzip, deflate" == list_header.get_list_value("Accept-Encoding"), __FUNCTION__, "list_field.combined_in_order");
-
-    http_header empty_list_header;
-    empty_list_header.append("X-List", "").append("X-List", "value");
-    _test_case.assert(", value" == empty_list_header.get_list_value("X-List"), __FUNCTION__, "list_field.empty_occurrence_separator");
-}
-
-void test_http1_request_repeated_fields_roundtrip() {
-    _test_case.begin("HTTP/1.1 request parsing and serialization preserve repeated field lines");
-
-    http_request request;
-    const std::string request_text =
-        "GET / HTTP/1.1\r\n"
-        "X-Repeat: one\r\n"
-        "Accept-Encoding: gzip\r\n"
-        "X-Repeat: two\r\n"
-        "Accept-Encoding: deflate\r\n"
-        "\r\n";
-    return_t ret = request.open(request_text);
-    const auto request_values = request.get_http_header().get_all("X-Repeat");
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "request.parse");
-    _test_case.assert(2 == request_values.size(), __FUNCTION__, "request.repeated_field_lines");
-    _test_case.assert((request_values.size() > 0) && ("one" == request_values[0]), __FUNCTION__, "request.repeated_field_first");
-    _test_case.assert((request_values.size() > 1) && ("two" == request_values[1]), __FUNCTION__, "request.repeated_field_second");
-    _test_case.assert("gzip, deflate" == request.get_http_header().get_list_value("Accept-Encoding"), __FUNCTION__, "request.accept_encoding_list");
-
-    std::string request_headers;
-    request.get_http_header().get_headers(request_headers);
-    _test_case.assert("X-Repeat: one\r\nAccept-Encoding: gzip\r\nX-Repeat: two\r\nAccept-Encoding: deflate\r\n" == request_headers, __FUNCTION__,
-                      "request.serialization.field_line_order");
-
-    http_request reparsed;
-    ret = reparsed.open("GET / HTTP/1.1\r\n" + request_headers + "\r\n");
-    const auto reparsed_values = reparsed.get_http_header().get_all("X-Repeat");
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "request.roundtrip.parse");
-    _test_case.assert(2 == reparsed_values.size(), __FUNCTION__, "request.roundtrip.repeated_field_count");
-    _test_case.assert((reparsed_values.size() > 0) && ("one" == reparsed_values[0]), __FUNCTION__, "request.roundtrip.first");
-    _test_case.assert((reparsed_values.size() > 1) && ("two" == reparsed_values[1]), __FUNCTION__, "request.roundtrip.second");
-}
-
-void test_http1_repeated_transfer_encoding_fields_preserve_order() {
-    _test_case.begin("HTTP/1.1 repeated Transfer-Encoding fields are consumed in wire order");
-
-    http_request request;
-    const std::string request_text =
-        "POST / HTTP/1.1\r\n"
-        "Transfer-Encoding: gzip\r\n"
-        "Transfer-Encoding: chunked\r\n"
-        "\r\n"
-        "0\r\n"
-        "\r\n";
-    const return_t ret = request.open(request_text);
-    const auto transfer_encoding_values = request.get_http_header().get_all("Transfer-Encoding");
-    _test_case.assert(errorcode_t::not_supported == ret, __FUNCTION__, "request.unsupported_combined_transfer_encoding");
-    _test_case.assert(2 == transfer_encoding_values.size(), __FUNCTION__, "request.transfer_encoding_lines_preserved");
-    _test_case.assert("gzip, chunked" == request.get_http_header().get_list_value("Transfer-Encoding"), __FUNCTION__, "request.transfer_encoding_combined_in_wire_order");
-}
-
-void test_http1_ambiguous_content_type_does_not_trigger_form_decoding() {
-    _test_case.begin("HTTP/1.1 repeated Content-Type fields preserve the body without form decoding");
-
-    http_request request;
-    const std::string request_text =
-        "POST /submit HTTP/1.1\r\n"
-        "Content-Type: text/plain\r\n"
-        "Content-Type: application/x-www-form-urlencoded\r\n"
-        "Content-Length: 3\r\n"
-        "\r\n"
-        "a=b";
-    const return_t ret = request.open(request_text);
-    const auto content_types = request.get_http_header().get_all("Content-Type");
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "request.parse");
-    _test_case.assert(2 == content_types.size(), __FUNCTION__, "request.content_type_occurrences_preserved");
-    _test_case.assert((content_types.size() > 0) && ("text/plain" == content_types[0]), __FUNCTION__, "request.content_type_first");
-    _test_case.assert((content_types.size() > 1) && ("application/x-www-form-urlencoded" == content_types[1]), __FUNCTION__, "request.content_type_second");
-    const char* query = request.get_http_uri().get_query();
-    _test_case.assert((nullptr != query) && ('\0' == query[0]), __FUNCTION__, "request.ambiguous_content_type_does_not_trigger_form_decoding");
-    _test_case.assert("a=b" == request.get_content(), __FUNCTION__, "request.ambiguous_content_type_keeps_original_body");
-}
-
-void test_http1_response_set_cookie_fields_remain_separate() {
-    _test_case.begin("HTTP/1.1 Set-Cookie field lines remain separate through response roundtrip");
-
-    http_response response;
-    const std::string response_text =
-        "HTTP/1.1 200 OK\r\n"
-        "Set-Cookie: a=1\r\n"
-        "set-cookie: b=2\r\n"
-        "Content-Length: 0\r\n"
-        "\r\n";
-    return_t ret = response.open(response_text);
-    const auto cookies = response.get_http_header().get_all("Set-Cookie");
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "response.parse");
-    _test_case.assert(2 == cookies.size(), __FUNCTION__, "response.set_cookie_lines_preserved");
-    _test_case.assert((cookies.size() > 0) && ("a=1" == cookies[0]), __FUNCTION__, "response.set_cookie_first");
-    _test_case.assert((cookies.size() > 1) && ("b=2" == cookies[1]), __FUNCTION__, "response.set_cookie_second");
-
-    basic_stream serialized;
-    response.get_response(serialized);
-    http_response reparsed;
-    ret = reparsed.open(serialized);
-    const auto reparsed_cookies = reparsed.get_http_header().get_all("Set-Cookie");
-    _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "response.roundtrip.parse");
-    _test_case.assert(2 == reparsed_cookies.size(), __FUNCTION__, "response.roundtrip.set_cookie_count");
-    _test_case.assert((reparsed_cookies.size() > 0) && ("a=1" == reparsed_cookies[0]), __FUNCTION__, "response.roundtrip.set_cookie_first");
-    _test_case.assert((reparsed_cookies.size() > 1) && ("b=2" == reparsed_cookies[1]), __FUNCTION__, "response.roundtrip.set_cookie_second");
-}
-
-void test_http1_repeated_field_lines() {
-    test_http1_repeated_field_names_are_case_insensitive();
-    test_http1_header_collection_repeated_values();
-    test_http1_header_serialization_preserves_field_line_order();
-    test_http1_list_field_combination_preserves_occurrence_order();
-    test_http1_request_repeated_fields_roundtrip();
-    test_http1_repeated_transfer_encoding_fields_preserve_order();
-    test_http1_ambiguous_content_type_does_not_trigger_form_decoding();
-    test_http1_response_set_cookie_fields_remain_separate();
-}
-
 void test_http() {
     const OPTION& option = _cmdline->value();
 
@@ -1187,17 +877,12 @@ void test_http() {
     test_uri2();
     test_escape_url();
 
-    // headers
-    test_http1_repeated_field_lines();
-
     // request
     test_request();
 
     // response
     test_response_compose();
     test_response_parse();
-    test_response_stream_framing();
-    test_response_stream_eof_framing();
 
     // authenticate
     test_basic_authentication();

@@ -91,18 +91,23 @@ return_t zlib_inflate(zlib_windowbits_t windowbits, byte_t const* input, size_t 
     return_t ret = errorcode_t::success;
 
     __try2 {
-        output.clear();
         if (nullptr == input) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
 
+        output.resize(0);
+
+        int rc = Z_OK;
+        binary_t buffer;
         z_stream infstream = {};
         infstream.zalloc = Z_NULL;
         infstream.zfree = Z_NULL;
         infstream.opaque = Z_NULL;
         infstream.avail_in = t_narrow_cast(size);
         infstream.next_in = (byte_t*)input;
+
+        buffer.resize(1 << 10);
 
         int wbit = MAX_WBITS;
         switch (windowbits) {
@@ -116,42 +121,23 @@ return_t zlib_inflate(zlib_windowbits_t windowbits, byte_t const* input, size_t 
                 break;
         }
 
-        int rc = inflateInit2(&infstream, wbit);
-        if (Z_OK != rc) {
-            ret = errorcode_t::bad_data;
-            __leave2;
-        }
-
-        binary_t buffer(1 << 10);
+        inflateInit2(&infstream, wbit);
         do {
             infstream.avail_out = t_narrow_cast(buffer.size());
             infstream.next_out = buffer.data();
 
-            const uLong total_out_before = infstream.total_out;
-            const uInt avail_in_before = infstream.avail_in;
             rc = inflate(&infstream, Z_NO_FLUSH);
 
-            const size_t produced = static_cast<size_t>(infstream.total_out - total_out_before);
-            if (produced) {
-                output.insert(output.end(), buffer.data(), buffer.data() + produced);
+            auto size = output.size();
+            if (size < infstream.total_out) {
+                output.insert(output.end(), buffer.data(), buffer.data() + infstream.total_out - size);
             }
-
-            if (Z_STREAM_END == rc) {
-                break;
-            }
-            if (Z_OK != rc || (avail_in_before == infstream.avail_in && 0 == produced)) {
-                ret = errorcode_t::bad_data;
-                break;
-            }
-        } while (true);
-
-        const int end_rc = inflateEnd(&infstream);
-        if (errorcode_t::success == ret && Z_OK != end_rc) {
-            ret = errorcode_t::bad_data;
-        }
-        if (errorcode_t::success != ret) {
-            output.clear();
-        }
+            // cooltime = zlib_get_cooltime ();
+            // if (cooltime) {
+            //    msleep (cooltime);
+            //}
+        } while (Z_OK == rc);
+        inflateEnd(&infstream);
     }
     __finally2 {}
 

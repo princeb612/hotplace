@@ -119,19 +119,9 @@ static void test_tls12_server_send_retires_through_network_event_loop_loopback_t
 
         ret = state.disconnected.wait(3000);
         _test_case.test(ret, function_name, "receive the network_server disconnect callback from epoll/IOCP");
-        if (errorcode_t::success != ret) {
-            break;
-        }
-        _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
-
-        // Drop the observation reference so network_session destruction can
-        // invoke the adapter close callback before this test waits for it.
-        auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
-        if (nullptr != retained_session) {
-            retained_session->release();
-        }
         ret = state.accepted_context_closed.wait(3000);
         _test_case.test(ret, function_name, "release the accepted socket_context_t after session_closed");
+        _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
         _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
     } while (false);
 
@@ -144,8 +134,12 @@ static void test_tls12_server_send_retires_through_network_event_loop_loopback_t
         server_context = nullptr;
     }
 
-    // server.close() joins the event-loop threads after session retirement.
-    // The captured TLS session reference was released before awaiting adapter close.
+    // server.close() joins the event-loop threads. Only then is it safe to
+    // release the test's independent reference to the captured TLS session.
+    auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
+    if (nullptr != retained_session) {
+        retained_session->release();
+    }
 }
 
 void testcase_gpt_loopback_tcp_tls12_retirement_event_loop() { test_tls12_server_send_retires_through_network_event_loop_loopback_tcp(); }

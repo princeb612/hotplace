@@ -478,21 +478,12 @@ static void test_tls13_server_finished_failure_retires_network_session_loopback_
 
         ret = state.disconnected.wait(5000);
         _test_case.test(ret, function_name, "receive the network_server disconnect callback after the fatal Finished error");
-        if (errorcode_t::success != ret) {
-            break;
-        }
-        _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
-        _test_case.assert(server_session->is_terminal(), function_name, "mark the server TLS session terminal before network retirement");
-
-        // The test-held reference otherwise delays network_session destruction
-        // and therefore delays the adapter close callback being observed below.
-        auto retained_session = state.session.exchange(nullptr, std::memory_order_acq_rel);
-        if (nullptr != retained_session) {
-            retained_session->release();
-        }
         ret = state.accepted_context_closed.wait(5000);
         _test_case.test(ret, function_name, "close the accepted socket context through network_session retirement");
+
+        _test_case.assert(1 == state.disconnect_count.load(std::memory_order_acquire), function_name, "dispatch exactly one disconnect callback");
         _test_case.assert(1 == state.accepted_context_close_count.load(std::memory_order_acquire), function_name, "close the accepted socket context exactly once");
+        _test_case.assert(server_session->is_terminal(), function_name, "mark the server TLS session terminal before network retirement");
     } while (false);
 
     if (true == peer_connected) {

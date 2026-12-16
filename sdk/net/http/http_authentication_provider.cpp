@@ -23,12 +23,7 @@ http_authentication_provider::~http_authentication_provider() {}
 
 std::string http_authentication_provider::get_challenge(http_request* request) const {
     std::string token_auth;
-    if (request) {
-        const auto values = request->get_http_header().get_all("Authorization");
-        if (1 == values.size()) {
-            token_auth = values.front();
-        }
-    }
+    request->get_http_header().get("Authorization", token_auth);
     return token_auth;
 }
 

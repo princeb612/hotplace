@@ -17,9 +17,6 @@
 namespace hotplace {
 namespace net {
 
-/** Stable logical Session identity; it is independent of the OS socket handle. */
-typedef arch_t session_id_t;
-
 /** Flags describing ownership and I/O mode for a socket_context_t. */
 enum socket_context_flag_t {
     closesocket_ondestroy = (1 << 0),
@@ -81,7 +78,6 @@ enum socket_scheme_t : uint32 {
 };
 
 class tls_session;
-class network_session;
 struct socket_context_t {
     socket_t fd;   // socket
     uint32 flags;  // see socket_context_flag_t
@@ -93,7 +89,6 @@ struct socket_context_t {
     socket_context_t();
     socket_context_t(socket_t s, uint32 f = closesocket_ondestroy);
     ~socket_context_t();
-    void close_fd(bool force = false);
 };
 
 #define DEFAULT_NET_BUFFER_SIZE 1500
@@ -107,28 +102,18 @@ struct HOTPLACE_NET_API netbuffer_t {
     // assign per socket
     OVERLAPPED overlapped;
     WSABUF wsabuf;
-    DWORD flags;
-    int addrlen;
-    network_session* owner;  // recover the pinned Session from an IOCP completion
 #endif
 
     std::vector<char> bin;
     size_t bufsize;
 
-    netbuffer_t() {
-#if defined _WIN32 || defined _WIN64
-        owner = nullptr;
-#endif
-        set_bufsize(DEFAULT_NET_BUFFER_SIZE);
-    }
+    netbuffer_t() { set_bufsize(DEFAULT_NET_BUFFER_SIZE); }
     void init() {
 #if defined __linux__
         buffer = bin.data();
         buflen = bin.size();
 #elif defined _WIN32 || defined _WIN64
         memset(&overlapped, 0, sizeof(OVERLAPPED));
-        flags = 0;
-        addrlen = sizeof(sockaddr_storage_t);
         wsabuf.len = t_narrow_cast(bin.size());
         wsabuf.buf = bin.data();
 #endif
