@@ -278,7 +278,9 @@ return_t openssl_tls::connectto(socket_context_t** handle, socket_t fd, const so
     return ret;
 }
 
-return_t openssl_tls::tls_handshake(socket_context_t** handle, socket_t fd) {
+return_t openssl_tls::tls_handshake(socket_context_t** handle, socket_t fd) { return tls_handshake(handle, fd, false); }
+
+return_t openssl_tls::tls_handshake(socket_context_t** handle, socket_t fd, bool preserve_socket_on_failure) {
     return_t ret = errorcode_t::success;
     socket_context_t* context = nullptr;
 
@@ -318,6 +320,11 @@ return_t openssl_tls::tls_handshake(socket_context_t** handle, socket_t fd) {
     }
     __finally2 {
         if (errorcode_t::success != ret) {
+            if (preserve_socket_on_failure && context) {
+                /* Leave the accepted descriptor for server_socket::tls_accept_fails(). */
+                context->flags &= ~socket_context_flag_t::closesocket_ondestroy;
+                context->fd = INVALID_SOCKET;
+            }
             close(context);
         }
     }

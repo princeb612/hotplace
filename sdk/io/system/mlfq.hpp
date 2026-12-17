@@ -16,7 +16,6 @@
 #include <hotplace/sdk/io/types.hpp>
 #include <map>
 #include <queue>
-#include <set>
 
 namespace hotplace {
 namespace io {
@@ -132,8 +131,13 @@ class t_mlfq {
     size_t size();
 
    protected:
-    typedef typename std::queue<TYPENAME_T*> mlfq_queue_t;  // control by reference counter (see binder operation)
-    typedef typename std::set<TYPENAME_T*> mlfq_set_t;
+    struct mlfq_entry_t {
+        TYPENAME_T* source;
+        bool active;
+
+        explicit mlfq_entry_t(TYPENAME_T* value) : source(value), active(true) {}
+    };
+    typedef typename std::queue<mlfq_entry_t> mlfq_queue_t;
     typedef typename std::map<int, mlfq_queue_t> mlfq_map_t;
 
    private:
@@ -141,7 +145,6 @@ class t_mlfq {
     semaphore _semaphore;
     critical_section _lock;
     mlfq_map_t _mfq;
-    mlfq_set_t _workingset;
     size_t _size;
     int _mode[5];
 };
@@ -180,9 +183,7 @@ return_t t_mlfq<TYPENAME_T, BINDER_T>::post(int pri, TYPENAME_T* source, void* p
         auto pib = _mfq.insert(std::make_pair(pri, clean_q));
         auto qit = pib.first;
         mlfq_queue_t& q = qit->second;
-        q.push(source);
-
-        _workingset.insert(source);
+        q.push(mlfq_entry_t(source));
         _semaphore.signal();
     }
     __finally2 {}
@@ -222,22 +223,18 @@ return_t t_mlfq<TYPENAME_T, BINDER_T>::get(int* pri, TYPENAME_T** source, uint32
                 if (false == rit->second.empty()) {
                     ret = errorcode_t::success;
 
-                    TYPENAME_T* object = rit->second.front();  // gotcha
+                    mlfq_entry_t entry = rit->second.front();
+                    rit->second.pop();
+                    _size--;
 
-                    // search a workingset
-                    auto workset_iter = _workingset.find(object);
-                    if (_workingset.end() == workset_iter) {
+                    if (false == entry.active) {
                         ret = errorcode_t::canceled;
                     } else {
                         *pri = rit->first;
-                        *source = object;
+                        *source = entry.source;
+                        ret = errorcode_t::success;
                     }
-                    rit->second.pop();  // remove from queue
-                    _size--;
-
-                    if (errorcode_t::success == ret) {
-                        break;
-                    }
+                    break;
                 }
             }
         } else {
@@ -257,18 +254,31 @@ template <typename TYPENAME_T, typename BINDER_T>
 return_t t_mlfq<TYPENAME_T, BINDER_T>::cancel(TYPENAME_T* source, void* param) {
     return_t ret = errorcode_t::success;
 
-    // delete from workingset
     critical_section_guard guard(_lock);
-    auto iter = _workingset.find(source);
-    if (_workingset.end() != iter) {
+    size_t canceled = 0;
+    for (auto& pair : _mfq) {
+        mlfq_queue_t& q = pair.second;
+        mlfq_queue_t retained;
+        while (false == q.empty()) {
+            mlfq_entry_t entry = q.front();
+            q.pop();
+            if (entry.active && source == entry.source) {
+                entry.active = false;
+                canceled++;
+            }
+            retained.push(entry);
+        }
+        q.swap(retained);
+    }
+    for (size_t i = 0; i < canceled; i++) {
         _binder.binder(mlfq_binder_operation_t::binder_p, source, param);  // reference counter --
-        _workingset.erase(iter);
     }
     return ret;
 }
 
 template <typename TYPENAME_T, typename BINDER_T>
 size_t t_mlfq<TYPENAME_T, BINDER_T>::size() {
+    critical_section_guard guard(_lock);
     return _size;
 }
 
@@ -280,20 +290,16 @@ return_t t_mlfq<TYPENAME_T, BINDER_T>::clear(void* param) {
     for (auto& pair : _mfq) {
         auto& q = pair.second;
         while (false == q.empty()) {
-            TYPENAME_T* source = q.front();
+            mlfq_entry_t entry = q.front();
             q.pop();
-
-            auto iter = _workingset.find(source);
-            if (_workingset.end() != iter) {
-                _binder.binder(mlfq_binder_operation_t::binder_p, source, param);  // reference counter --
-                _workingset.erase(iter);
+            if (entry.active) {
+                _binder.binder(mlfq_binder_operation_t::binder_p, entry.source, param);  // reference counter --
             }
 
             // no signals to handler
         }
     }
     _size = 0;
-    _workingset.clear();
     return ret;
 }
 

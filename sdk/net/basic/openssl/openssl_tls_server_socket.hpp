@@ -41,6 +41,7 @@ class HOTPLACE_NET_API openssl_tls_server_socket : public naive_tcp_server_socke
      * @param[in] cli_socket - (socket_t)
      */
     virtual return_t tls_accept(socket_context_t** handle, socket_t cli_socket);
+    virtual return_t tls_accept_fails(socket_t socket);
     /**
      * @brief   Interrupt or stop a pending TLS accept operation.
      */

@@ -56,7 +56,7 @@ return_t server_socket::dtls_handshake(netsession_t* sess) {
 
 return_t server_socket::tls_accept(socket_context_t** handle, socket_t listen_socket) { return errorcode_t::do_nothing; }
 
-return_t server_socket::tls_accept_fails(socket_t socket) { return errorcode_t::do_nothing; }
+return_t server_socket::tls_accept_fails(socket_t socket) { return close_socket(socket, true, 0); }
 
 return_t server_socket::tls_stop_accept() { return errorcode_t::do_nothing; }
 

@@ -27,6 +27,7 @@ typedef struct _multiplexer_event_loop_controller_context_t : public multiplexer
     uint32 signature;
     critical_section lock;
     multiplexer_event_loop_controler_map_t control;
+    size_t pending_breaks;
 } multiplexer_event_loop_controller_context_t;
 
 multiplexer_controller::multiplexer_controller() {}
@@ -44,6 +45,7 @@ return_t multiplexer_controller::open(multiplexer_controller_context_t** handle)
 
         auto context = custom::make_unique<multiplexer_event_loop_controller_context_t>();
         context->signature = MULTIPLEXER_EVENT_LOOP_CONTROLLER_CONTEXT_SIGNATURE;
+        context->pending_breaks = 0;
 
         *handle = context.get();
 
@@ -94,9 +96,12 @@ return_t multiplexer_controller::event_loop_new(multiplexer_controller_context_t
 
         critical_section_guard guard(context->lock);
 
-        auto pib = context->control.emplace(tid, 1);
+        uint32 run_state = (context->pending_breaks ? 0 : 1);
+        auto pib = context->control.emplace(tid, run_state);
         if (false == pib.second) {
             ret = errorcode_t::already_exist;
+        } else if (context->pending_breaks) {
+            --context->pending_breaks;
         }
 
         if (nullptr != token_handle) {
@@ -161,6 +166,11 @@ return_t multiplexer_controller::event_loop_break_concurrent(multiplexer_control
             __leave2;
         }
 
+        /* signal */
+
+        size_t fulfilled = 0;
+        critical_section_guard guard(context->lock);
+
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_internal)) {
             trace_debug_event(trace_category_t::trace_category_internal, trace_event_t::trace_event_multiplexer,
@@ -168,18 +178,37 @@ return_t multiplexer_controller::event_loop_break_concurrent(multiplexer_control
         }
 #endif
 
-        /* signal */
-
-        size_t i = 0;
-        critical_section_guard guard(context->lock);
+        /*
+         * Count already-broken registrations first. A repeated stop request
+         * is already satisfied by those event loops and must not stop another
+         * active loop merely because its registration is still present.
+         */
         for (auto& pair : context->control) {
-            if (i >= concurrent) {
+            if (fulfilled >= concurrent) {
+                break;
+            }
+            if (0 == pair.second) {
+                ++fulfilled;
+            }
+        }
+
+        /*
+         * Stop only as many still-running registrations as are needed to
+         * satisfy the requested concurrency. event_loop_run() may not have
+         * registered all workers yet, so unmatched requests are retained.
+         */
+        for (auto& pair : context->control) {
+            if (fulfilled >= concurrent) {
                 break;
             }
             if (pair.second) {
                 pair.second = 0;
-                i++;
+                ++fulfilled;
             }
+        }
+
+        if (fulfilled < concurrent) {
+            context->pending_breaks += concurrent - fulfilled;
         }
     }
     __finally2 {}

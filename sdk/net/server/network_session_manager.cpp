@@ -107,6 +107,10 @@ return_t network_session_manager::ready_to_close(handle_t event_socket, network_
             ret = errorcode_t::not_found;
         } else {
             network_session* session_object = iter->second;
+            if (false == session_object->begin_retirement()) {
+                ret = errorcode_t::invalid_context;
+                __leave2;
+            }
             *ptr_session_object = session_object;
 
             _session_map.erase(iter);
@@ -115,6 +119,26 @@ return_t network_session_manager::ready_to_close(handle_t event_socket, network_
     __finally2 {}
 
     return ret;
+}
+
+void network_session_manager::take_all_for_retirement(retirement_batch_t& batch) {
+    critical_section_guard guard(_session_lock);
+
+    /*
+     * A registered entry is still ACTIVE: ready_to_close() marks it RETIRING
+     * and erases it under this same lock. Transfer both maps atomically so
+     * shutdown has one owner for each manager reference.
+     */
+    for (auto& item : _session_map) {
+        bool stream_socket = (SOCK_STREAM == item.second->get_server_socket()->socket_type());
+        item.second->begin_retirement(stream_socket);
+    }
+    for (auto& item : _dgram_session_map) {
+        item.second->begin_retirement(false);
+    }
+
+    batch.sessions.swap(_session_map);
+    batch.datagram_sessions.swap(_dgram_session_map);
 }
 
 void network_session_manager::shutdown() {

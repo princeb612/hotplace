@@ -86,7 +86,8 @@ class HOTPLACE_NET_API network_stream_data {
  * @brief Thread-safe queue of network_stream_data nodes.
  * @details produce() appends received bytes. consume() transfers the head node to the
  *          caller, while read()/write() move data between raw and protocol-composed
- *          streams using the registered network_protocol_group.
+ *          streams using the registered network_protocol_group. The stream owns one
+ *          reference per queued node and releases any nodes still queued at destruction.
  */
 class HOTPLACE_NET_API network_stream {
    public:

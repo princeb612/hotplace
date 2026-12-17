@@ -129,7 +129,11 @@ class HOTPLACE_IO_API multiplexer_iocp {
     /**
      * @brief   break event_loop_run method
      * @param[in] handle - (multiplexer_context_t*)
-     * @param[in] concurrent - (size_t) call event_loop_break
+     * @param[in] concurrent - (size_t) number of event loops to stop; requests
+     *                          also cover loops whose worker has started but
+     *                          has not registered its controller token yet.
+     *                          Already-broken registrations satisfy repeated
+     *                          requests and do not cause additional loops to stop
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break_concurrent(multiplexer_context_t* handle, size_t concurrent);
@@ -217,7 +221,7 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @brief   bind
      * @param[in] handle - (multiplexer_context_t*) handle
      * @param[in] eventsource - (handle_t) client socket
-     * @param[in] data - (void*) can be nullptr
+     * @param[in] data - (void*) optional epoll registration identity; it is not exposed in the callback vector
      * @return  error code (see error.hpp)
      */
     return_t bind(multiplexer_context_t* handle, handle_t eventsource, void* data);
@@ -225,7 +229,7 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @brief   unbind
      * @param[in] handle - (multiplexer_context_t*) handle
      * @param[in] eventsource - (handle_t) client socket
-     * @param[in] data - (void*) can be nullptr
+     * @param[in] data - (void*) optional registration identity; epoll rejects a non-matching identity without removing a replacement registration
      * @return  error code (see error.hpp)
      */
     return_t unbind(multiplexer_context_t* handle, handle_t eventsource, void* data);

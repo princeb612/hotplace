@@ -51,7 +51,7 @@ class test_network_server_socket : public trial_tls_server_socket {
     }
 
     virtual return_t close(socket_context_t* handle) override {
-        const bool accepted_context = (nullptr != handle) && (nullptr != _state) && (handle->fd == _state->accepted_fd.load(std::memory_order_acquire));
+        const bool accepted_context = (nullptr != handle) && (nullptr != _state) && (handle == _state->transport.load(std::memory_order_acquire));
         return_t ret = trial_tls_server_socket::close(handle);
         if (true == accepted_context) {
             _state->accepted_context_close_count.fetch_add(1, std::memory_order_acq_rel);

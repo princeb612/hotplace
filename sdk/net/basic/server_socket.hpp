@@ -73,19 +73,15 @@ class HOTPLACE_NET_API server_socket : public basic_socket {
      */
     virtual return_t tls_accept(socket_context_t** handle, socket_t listen_socket);
     /**
-     * @brief   Handle a socket after tls_accept() has failed.
-     * @param[in] socket - (socket_t) Socket whose failed TLS accept is being handled.
+     * @brief   Close a socket after TLS accept failure or queued shutdown cancellation.
+     * @param[in] socket - (socket_t) Raw accepted socket to close.
      * @remarks
-     *          case.1
-     *            tls_accept
-     *              if fails close_socket
-     *            tls_accept_fails
-     *              do nothing
-     *          case.2
-     *            tls_accept
-     *              return errorcode (not success)
-     *            tls_accept_fails
-     *              close_socket here
+     *          The server calls tls_accept_fails() exactly once for a failed
+     *          tls_accept() or a queued TLS socket discarded during shutdown.
+     *          The adapter must leave the raw accepted socket open until that
+     *          callback, then close it there. This gives shutdown one stable
+     *          owner while it interrupts an in-flight TLS accept with shutdown()
+     *          and waits for the worker to finish.
      */
     virtual return_t tls_accept_fails(socket_t socket);
     /**

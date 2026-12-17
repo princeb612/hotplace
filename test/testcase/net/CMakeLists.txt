@@ -11,7 +11,16 @@ file (GLOB SOURCE_FILES
     hpack/*.cpp
     http/*.cpp
     gpt/*.cpp
+    gpt/session/*.cpp
     qpack/*.cpp
+)
+# Linux-only tests
+file (GLOB SOURCE_FILES_LINUX
+    gpt/linux/*.cpp
+)
+# Windows-only tests
+file (GLOB SOURCE_FILES_WINDOWS
+    gpt/windows/*.cpp
 )
 file (GLOB HEADER_FILES *.hpp ${PROJECT_SOURCE_DIR}/*.hpp gpt/*.hpp)
 
@@ -21,6 +30,14 @@ file (GLOB DATA_FILES
     hpack/*.yml
     http/*.yml
 )
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set (SOURCE_FILES ${SOURCE_FILES} ${SOURCE_FILES_LINUX})
+    set (PLATFORM_LIB_SDK_BASE dl)
+elseif (WIN32)
+    set (SOURCE_FILES ${SOURCE_FILES} ${SOURCE_FILES_WINDOWS})
+    set (PLATFORM_LIB_SDK_BASE ws2_32)
+endif ()
 
 if(NOT ${CMAKE_VERSION} VERSION_LESS "3.8.0")
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${SOURCE_FILES})

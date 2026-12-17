@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1151                  │
 │ Documented with GPT-6                        │
 │ — testcase inputs, procedures & verification │
 └──────────────────────────────────────────────┘
@@ -14,7 +14,7 @@
 
 ## 1. What
 
-`test/testcase/net/` is the network testcase group. Its entry point, `sample.cpp`, registers separate tests for IP address ACLs, HPACK/Huffman and RFC 7541 behavior, HTTP/HTTP/2 parsing and frame handling, and QPACK/RFC 9204 behavior. The directory is not one end-to-end network interoperability test: each child test exercises a narrower API or vector path.
+`test/testcase/net/` is the network testcase group. Its entry point, `sample.cpp`, registers separate tests for IP address ACLs, network Session reference lifetime, HPACK/Huffman and RFC 7541 behavior, RFC 9112 HTTP/1.1 message framing, HTTP/2 parsing and frame handling, and QPACK/RFC 9204 behavior. The directory is not one end-to-end network interoperability test: each child test exercises a narrower API or vector path.
 
 The YAML-backed paths use two distinct models:
 
@@ -27,9 +27,9 @@ The group also includes tests that do not use these YAML schemas, such as the ex
 
 ### 2.1 Test dispatch and build inputs
 
-1. The network testcase entry point in `sample.cpp` creates the shared command-line and testcase harness.
-2. It dispatches the network testcase functions: `testcase_acl()`; `testcase_huffman()` and `testcase_rfc7541()`; `testcase_testvector_hpack()`; `testcase_http()`, `testcase_http2_frame()`, and `testcase_testvector_http2()`; and `testcase_capacity()`, `testcase_qpack_stream()`, and `testcase_rfc9204()`.
-3. The network testcase CMake configuration collects sources from `basic/`, `hpack/`, `http/`, and `qpack/`, copies YAML data into the test build directory, and registers the `net` test target.
+1. The network testcase entry point in `sample.cpp` creates the shared command-line and testcase harness. Shared Session ownership/retirement tests live under `gpt/session/`; Linux-specific regressions live under `gpt/linux/`; Windows-specific regressions live under `gpt/windows/`. CMake selects the platform directory, so those platform-only translation units do not need their own `__linux__` or `_WIN32` guards. Platform conditionals remain in the dispatcher in `sample.cpp`.
+2. It dispatches the network testcase functions: `testcase_acl()`, `testcase_network_session_lifetime()` and `testcase_network_server_shutdown()` from `gpt/session/` (admission-boundary, managed-Session retirement, consumer/queue settlement, IOCP completion-drain, and queued/in-flight TLS-accept shutdown regressions), and (on Linux) `testcase_network_epoll_fd_reuse()` from `gpt/linux/`; `testcase_huffman()` and `testcase_rfc7541()`; `testcase_testvector_hpack()`; `testcase_http()` and `testcase_http1_message_framing()` for HTTP/1.1; `testcase_http2_frame()` and `testcase_testvector_http2()` for HTTP/2; and `testcase_capacity()`, `testcase_qpack_stream()`, and `testcase_rfc9204()`.
+3. The network testcase CMake configuration collects common sources and selects `gpt/linux/*.cpp` on Unix or `gpt/windows/*.cpp` on Windows, copies YAML data into the test build directory, and registers the `net` test target.
 4. YAML-driven tests depend on the relevant vector files being available in the build's testcase data location. Their actual data interpretation and assertions are described in the owning subdirectory README.
 
 ### 2.2 YAML vector formats
@@ -42,6 +42,12 @@ The group has two YAML vector formats. Their full schema examples and test-speci
 ### 2.3 Other testcase procedures
 
 The remaining tests use inputs constructed directly in C++ rather than these two YAML schemas.
+
+- **Network Session lifetime:** `testcase_network_session_lifetime()` in `gpt/session/testcase_network_session_lifetime.cpp` uses the real `network_session_manager`, `network_session`, and shared-reference queue with a lightweight `server_socket` test double. It verifies manager lookup and callback-retention references on both platforms. A separate Windows-only `testcase_network_session_iocp_lifetime()` dispatches `gpt/windows/testcase_network_iocp_lifetime.cpp`, which uses loopback TCP and UDP sockets to verify that `WSARecv` and `WSARecvFrom` pending operations pin the Session until successful completion or socket-close cancellation completion is consumed. The manager test also checks that an already-acquired lookup reference cannot initiate producer or send work after retirement, that lookups and retirement serialize correctly when started concurrently, and that duplicate retirement cannot transfer the manager reference twice. The retirement diagram in `gpt/session/testcase_network_session_lifetime.cpp` distinguishes the Session object's reference lifetime from the accepted transport-context lifetime; an outstanding IOCP receive delays adapter-context destruction only until its completion is consumed.
+
+- **Network server shutdown and managed Session retirement:** `testcase_network_server_shutdown()` in `gpt/session/testcase_network_session_lifetime.cpp` covers the following contracts. The admission-boundary case pauses a real loopback TCP accept callback before Session registration; shutdown must reject the late Session, close its adapter context once, and emit no `mux_connect`. The managed-stream case establishes a real loopback connection, then closes the server while the Session remains registered; shutdown must emit exactly one `mux_disconnect` callback for that Session. The manager-level retirement case transfers stream and shared UDP Session references out of their maps, rejects new work after retirement, closes each adapter context exactly once, and confirms that retiring the shared UDP wrapper does not close the borrowed native listener descriptor. The TLS-accept case separately verifies queued/in-flight handshake cleanup and worker join. The consumer/queue settlement case holds one callback in flight, leaves a second received payload pending, and verifies the finish-in-flight/discard-pending policy, exact queue-reference release, and protocol-registration lifetime. The event-loop startup regression requests a concurrent break before the worker registers its controller token, then verifies that the pending stop is consumed by that worker and does not leak into a later loop. It also keeps an already-broken registration beside another active loop and verifies that a repeated one-loop stop does not interrupt the active loop. The final-resource-teardown case starts and then explicitly joins the producer/event and consumer worker groups before close; it checks one listener close and the release ordering of server-owned versus caller-owned protocol and server-socket references. A Windows-only IOCP completion-drain case opens three real loopback connections with one producer worker, blocks the first adapter-context close after its cancellation completion is dispatched, and verifies that shutdown does not stop the dispatcher until all three completion references and adapter contexts have been released. The shared network testcase translation unit still runs on both MinGW64 / IOCP and Ubuntu20 / epoll; the IOCP-only drain assertion is N/A on Linux, while the shared shutdown regressions run on both platforms. Runtime evidence must be recorded at the exact tested source HEAD.
+
+- **Epoll stale event and FD reuse:** Linux-only `testcase_network_epoll_fd_reuse()` in `gpt/linux/testcase_network_epoll_fd_reuse.cpp` uses two real loopback TCP connections registered with `multiplexer_epoll`. Both accepted sockets are made readable before the event loop starts, so the first `epoll_wait()` batch contains both registrations. During the first callback, the test unbinds and closes the other socket, forces its numeric descriptor onto a new loopback connection, and registers the replacement. It verifies that the old batch entry is discarded, that an unbind carrying the old registration identity cannot remove the replacement, and that the replacement receives its own later data event. A pipe registered before the loop starts acts as a batch barrier: the first callback signals it, and because the pipe was not ready when the original `epoll_wait()` returned, its callback can run only after the remaining original-batch entries have been processed. The test sends the replacement payload only from that barrier callback, so a stale dispatch is distinguishable from the replacement socket's genuine readable event without timing-based sleeps.
 
 - **HPACK Huffman:** each RFC sample is encoded and compared with fixed hexadecimal bytes; the result is decoded and checked for success and equality with the original sample.
 - **RFC 7541:** integer and header representations are checked against selected fixed encodings, decoded values, and dynamic-table state. The exact assertions vary by example.
@@ -131,6 +137,26 @@ constructed frame object
 
 **Assertion strength:** full serialized-byte equality against a known vector plus byte equality after parse/compose. This applies to the explicit frame examples in `testcase_http2_frame.cpp`, not every possible frame type or malformed input.
 
+#### Network Session manager and callback lifetime
+
+```text
+manager.connected() -> manager-owned registration reference
+  -> manager.find() -> independent lookup reference
+  -> ready_to_close() -> transfer manager reference
+  -> release manager reference
+  -> lookup reference still keeps Session alive
+  -> release lookup reference -> Session/socket cleanup
+
+manager.connected() -> event_queue.post() -> queue reference
+  -> ready_to_close() + release manager reference
+  -> event_queue.pop() transfers queue reference to consumer
+  -> callback addref() for asynchronous retention
+  -> consumer release() -> callback reference still keeps Session alive
+  -> callback completion release() -> Session/socket cleanup
+```
+
+**Assertion strength:** two deterministic lifetime checks use a test socket's close/destruction markers to verify the last-reference boundary. They exercise manager registration, lookup, deregistration, queue transfer, and explicit callback retention. They do not cover IOCP operation pins or epoll stale-event/FD-reuse behavior.
+
 #### ACL decision path
 
 ```text
@@ -163,7 +189,11 @@ This documentation update did not execute tests. The source-level diagrams descr
 
 ## 4. Relationships
 
-- `test/testcase/net/sample.cpp` — shared entry point and testcase dispatch.
+- `test/testcase/net/sample.cpp` — shared entry point and testcase dispatch only.
+- `test/testcase/net/gpt/session/testcase_network_session_lifetime.cpp` — manager/queue/callback/retirement assertions and the lifecycle diagram.
+- `test/testcase/net/gpt/windows/testcase_network_iocp_lifetime.cpp` — Windows TCP/UDP IOCP completion and cancellation lifetime regressions.
+- `test/testcase/net/gpt/linux/testcase_network_epoll_fd_reuse.cpp` — Linux loopback epoll stale-event/FD-reuse regression, including the batch-barrier diagram and callback sequence.
+- `test/testcase/net/gpt/testcase_http_gpt.cpp` — RFC 9112 HTTP/1.1 message-framing regression cases, named by RFC section or behavior rather than internal tracking IDs.
 - `test/testcase/net/hpack/testvector_hpack.cpp` and `testvector_hpack.yml` — HPACK YAML consumer and vectors.
 - `test/testcase/net/hpack/testcase_huffman.cpp` — Huffman known-answer and round-trip checks.
 - `test/testcase/net/hpack/testcase_rfc7541.cpp` — RFC 7541 integer/header and dynamic-table assertions.
@@ -173,3 +203,11 @@ This documentation update did not execute tests. The source-level diagrams descr
 - [Test Report Snapshot](../test-report-status.md) — aggregate runtime report and provenance limits.
 
 ## 5. References
+
+
+The shared Session/shutdown translation unit, `gpt/session/testcase_network_session_lifetime.cpp`, contains server-shutdown regressions:
+
+- `test_network_server_shutdown_rejects_late_session_admission` pauses the accept-control callback and verifies the shutdown admission boundary rejects late Session registration and worker startup.
+- `test_network_server_tls_accept_shutdown_quiescence` holds one accepted socket inside a blocking TLS-accept test adapter, queues a second accepted socket, then closes the server. It verifies that shutdown interrupts the active adapter call, closes the queued peer, invokes adapter failure cleanup once for each of the active and queued sockets, calls the worker stop hook once, and returns only after the TLS worker has exited. A bounded fallback unblocks the test adapter if cancellation regresses, so the testcase reports failure rather than hanging indefinitely.
+- `test_network_server_consumer_queue_shutdown_settlement` blocks the first read callback, waits until a second Session work item is queued, and starts server shutdown. It verifies that close waits for the active consumer, the pending item is not dispatched, the queued Session reference is released by shutdown, and the protocol registration remains held until the consumer has joined and is then released exactly once.
+- Windows-only `test_network_server_iocp_completion_drain` starts one IOCP producer for three accepted loopback Sessions, blocks the first delayed adapter-context close, and verifies that shutdown waits for the remaining cancellation completions before signaling and joining the producer. It asserts all three adapter contexts close exactly once and each Session receives exactly one shutdown disconnect callback.

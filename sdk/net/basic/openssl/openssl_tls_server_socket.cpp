@@ -32,7 +32,7 @@ return_t openssl_tls_server_socket::tls_accept(socket_context_t** handle, socket
             __leave2;
         }
 
-        ret = _tls->tls_handshake(handle, cli_socket); /* new TLS_CONTEXT, to release see close member  */
+        ret = _tls->tls_handshake(handle, cli_socket, true); /* server owns raw-socket close after failure */
         if (errorcode_t::success != ret) {
             __leave2;
         }
@@ -40,6 +40,8 @@ return_t openssl_tls_server_socket::tls_accept(socket_context_t** handle, socket
     __finally2 {}
     return ret;
 }
+
+return_t openssl_tls_server_socket::tls_accept_fails(socket_t socket) { return close_socket(socket, true, 0); }
 
 return_t openssl_tls_server_socket::tls_stop_accept() {
     return_t ret = errorcode_t::success;

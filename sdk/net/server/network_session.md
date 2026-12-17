@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Source base : Revision 1151                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -34,7 +34,7 @@ network_session
   └─ optional HTTP/2 session state
 ```
 
-`_stream` and `_request` are both `network_stream` objects but have different roles: `_stream` is the raw transport-input queue, while `_request` stores protocol-composed message units. They are separate buffers because transport read boundaries and protocol message boundaries are not equivalent.
+`_stream` and `_request` are both `network_stream` objects but have different roles: `_stream` is the raw transport-input queue, while `_request` stores protocol-composed message units. They are separate buffers because transport read boundaries and protocol message boundaries are not equivalent. Each `network_stream` owns one reference per node remaining in its queue and releases those nodes when the stream is destroyed. Therefore a Session may be safely retired with unread raw bytes or unconsumed composed messages still queued; the stream destructors settle those references when the Session itself reaches final release.
 
 A session is reference-counted because the manager, producer/consumer queue, and callback work can overlap in lifetime. The reference count protects object lifetime; it does not replace correct ordering of manager deregistration, multiplexer unbinding, and socket release.
 
@@ -64,6 +64,17 @@ server_socket accept / successful TLS accept
 ```
 
 The session manager serializes map operations under its session lock. A successful lookup increments the session reference before returning it to producer/consumer work. Duplicate registration for the same event socket is rejected rather than silently replacing an existing stream session.
+
+The returned pointer's ownership depends on the operation; the manager API does not give every output pointer the same reference contract:
+
+| Operation | Reference returned | Caller obligation |
+|---|---|---|
+| `connected()` | The initial reference remains owned by the manager while the entry is registered. The output pointer is borrowed during setup. | Do not release this pointer as though it were an additional caller reference. |
+| `find()` / `operator[]` | Adds one reference while holding the manager lock. | Release exactly once after the lookup work finishes. |
+| `ready_to_close()` | Removes the entry and transfers the manager-owned reference to the caller. | Release exactly once after unbind and disconnect handling. |
+| `get_dgram_session()` / `get_dgram_cookie_session()` | Adds one caller reference in addition to the map-owned reference. | Release exactly once after the datagram operation. |
+
+This distinction is important at the accept boundary: `session_accepted()` uses the borrowed pointer returned by `connected()` while the manager's registration reference keeps it alive. The normal producer lookup has a separate temporary reference.
 
 ### Producer to consumer
 
@@ -113,7 +124,24 @@ other in-flight references -> release independently
 
 `find()` increments the reference count while holding the manager lock. `ready_to_close()` removes the map entry under the same lock but does not itself release the returned session; `session_closed()` unbinds the socket, dispatches the disconnect callback, and then releases that manager-held reference. Removing the entry prevents later normal lookups from acquiring the session through that key, but it does not invalidate references already held by in-flight work.
 
+The consumer callback receives `network_session*` as a borrowed pointer backed by the queue reference transferred by `event_queue.pop()`. It remains valid through synchronous callback dispatch; an application that retains the pointer after callback return must call `addref()` during the callback and later pair it with `release()`. The consumer releases its queue reference after all completed buffers have been dispatched.
+
 The manager destructor calls `shutdown()`, which releases entries in both `_session_map` and `_dgram_session_map` and clears the maps. `network_server::close()` does not call this method directly: the manager cleanup occurs as the context is deleted, after the explicit worker-stop, protocol-registry, server-socket-reference, and multiplexer-close steps. This order matters when reading lifetime behavior; the reference count protects object lifetime, while the server coordinates lookup removal and transport deregistration.
+
+On Windows, each `ready_to_read()` submission acquires an additional Session reference before calling `WSARecv` or `WSARecvFrom`. A synchronous submission failure rolls that reference back immediately; a successful or pending submission transfers the reference to the IOCP completion path. The completion handler releases it once after processing the completion, including failed/canceled completions. The `OVERLAPPED`, receive flags, and `WSARecvFrom` address-length storage are embedded in `netbuffer_t`, so they remain valid for the operation's lifetime.
+
+When a stream Session is closed, `session_closed()` retires the adapter-owned socket context independently from the Session object's final release. On Windows it first closes the native socket with `socket_context_t::close_fd(true)` to cancel a pending receive. The outstanding IOCP operation count keeps the `socket_context_t` and embedded `OVERLAPPED` alive until the completion is consumed; `complete_io_operation()` then detaches and closes the adapter context exactly once. On Linux epoll, no overlapped operation remains, so the adapter context is closed directly after the disconnect callback. A retained Session reference may keep the Session object alive after its transport context has been closed. The server-wide shutdown path also tracks all receive submissions in the shared network context. After manager-owned Sessions are retired, it keeps IOCP producer workers active until every completion has passed through `complete_io_operation()` and the context-wide outstanding count reaches zero. This includes operation references belonging to Sessions removed from the manager before shutdown. Linux epoll has no overlapped operation queue and does not use this barrier.
+
+### Reference lifetime regression checks
+
+`test/testcase/net/gpt/session/testcase_network_session_lifetime.cpp` (`testcase_network_session_lifetime()`) exercises the real `network_session` and manager types with a lightweight test socket:
+
+1. Register a session, acquire a `find()` reference, remove the manager entry, and release the transferred manager reference. The session must remain alive until the lookup reference is released.
+2. Queue a session, remove its manager entry, and release the manager reference. The queue reference must keep it alive through consumer delivery; a simulated callback `addref()` must keep it alive after the consumer releases the queue reference, until the callback's later `release()`.
+3. On Windows, loopback TCP tests exercise `WSARecv` success and socket-close cancellation. They release the initial Session reference while the operation is pending, then verify that the completion identifies the still-live Session and that releasing the operation pin permits destruction.
+4. On Windows, equivalent loopback UDP tests exercise `WSARecvFrom` success and cancellation, including the persistent peer-address length storage.
+
+These deterministic checks cover manager/lookup/queue/callback ownership plus the stream and datagram IOCP operation pins. The test-side retirement diagram is maintained in `test/testcase/net/gpt/session/testcase_network_session_lifetime.cpp`. Linux stale-event/FD-reuse behavior is exercised separately by `testcase_network_epoll_fd_reuse()` in `test/testcase/net/gpt/linux/testcase_network_epoll_fd_reuse.cpp`: it queues two loopback TCP readiness events, retires one registration, reuses its numeric fd for a replacement connection, and verifies that the old event cannot be delivered as readiness for the replacement descriptor registration. The server-wide IOCP completion drain is coordinated by `network_server::close()`; its runtime verification is recorded with the server shutdown regressions.
 
 ### Session extensions
 
@@ -142,3 +170,32 @@ This shows why the session abstraction matters: the caller submits application d
 
 ## 5. References
 No external references are currently listed.
+
+
+## 6. Coordinated retirement
+
+A stream Session has two distinct lifetime boundaries:
+
+- **Lookup admission:** while registered, `network_session_manager::find()` acquires a reference under `_session_lock`. `ready_to_close()` uses the same lock to close admission and transfer the manager-owned reference.
+- **Object destruction:** the Session remains allocated until all lookup, queue, callback, and asynchronous-I/O references have been released.
+
+`ready_to_close()` marks an individual stream Session as retiring before removing its map entry. During server shutdown, `network_session_manager::take_all_for_retirement()` applies the same transition to every remaining entry in both the primary and peer-keyed datagram maps, then transfers those manager-owned references to the shutdown caller. This makes shutdown retirement a single ownership transfer rather than a bare map clear/release. The server emits one `mux_disconnect` callback for each remaining stream Session; shared UDP and peer DTLS Sessions have no per-peer connection-disconnect callback. The retirement state is serialized by the Session lock with producer admission, IOCP read re-arming, synchronous send/sendto operations, descriptor reads used by server close callbacks, and OS-handle closure. During ordinary per-Session retirement while the server is running, work already queued for the consumer may still drain while its queue reference remains valid; it cannot initiate a new transport send after retirement. During server-wide shutdown, the server instead stops producers, joins consumers after allowing an in-flight callback to return, and explicitly discards entries still pending in `event_queue`. The queue clear releases each remaining queue reference once, before protocol registrations are cleared. This prevents a valid object reference from being mistaken for permission to start new socket work and makes the shutdown discard policy distinct from ordinary Session retirement.
+
+```text
+manager.find() / operation acquires reference
+          |
+          v
+      ACTIVE Session ---- new I/O admitted
+          |
+          | ready_to_close() under manager lock
+          v
+    RETIRING Session ---- no new producer/read-arm/send admission
+          |
+          +---- existing queue/callback/I/O references drain
+          |
+          v
+      pending IOCP completion consumed -> adapter closes socket context once
+      final Session reference release -> destructor
+```
+
+The Windows completion reference remains independent: retirement closes the native socket to cancel pending I/O, while the operation reference preserves the Session and embedded OVERLAPPED. The adapter-owned `socket_context_t` is detached and closed once the outstanding completion count reaches zero; the Session object may remain alive under unrelated lookup or application references. On epoll, no overlapped operation is pending, so the adapter context is closed during `session_closed()`. Server-wide shutdown additionally distinguishes accepted stream descriptors from borrowed datagram listener descriptors: stream retirement closes the accepted native socket to cancel pending I/O, while shared UDP/DTLS adapter-context retirement invalidates the borrowed descriptor atomically with the RETIRING transition, before a concurrent completion can destroy the context; it releases only adapter state and does not force-close the listener descriptor a second time. Pending IOCP operations continue to pin their Session and adapter context until their completion is consumed.

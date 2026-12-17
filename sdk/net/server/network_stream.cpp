@@ -21,7 +21,18 @@ namespace net {
 
 network_stream::network_stream() {}
 
-network_stream::~network_stream() {}
+network_stream::~network_stream() {
+    /*
+     * A Session may be retired while raw or composed input is still queued.
+     * The queue owns one reference per network_stream_data entry; release each
+     * remaining entry when its stream is destroyed.
+     */
+    critical_section_guard guard(_lock);
+    for (network_stream_data* buffer_object : _queue) {
+        buffer_object->release();
+    }
+    _queue.clear();
+}
 
 return_t network_stream::produce(byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr) {
     return_t ret = errorcode_t::success;

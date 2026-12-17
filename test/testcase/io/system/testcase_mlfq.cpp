@@ -155,8 +155,11 @@ void confirm() {
     fflush(stdout);
 }
 
+static return_t test_mlfq_reference_ownership();
+
 void test_mlfq() {
     _test_case.begin("mlfq");
+    test_mlfq_reference_ownership();
 
     thread thread1(scenario, nullptr);
 
@@ -167,6 +170,214 @@ void test_mlfq() {
     _logger->writeln("terminating");
 
     confirm();
+}
+
+/*
+ * Deterministic reference-ownership checks for the shared MLFQ binder.
+ * The probe starts with one caller-owned reference. Every successful post
+ * must add one queue reference, and dequeue/cancel/clear must release or
+ * transfer every queue reference exactly once.
+ */
+class mlfq_reference_probe {
+   public:
+    mlfq_reference_probe(int& refcount, bool& destroyed) : _refcount(refcount), _destroyed(destroyed) {
+        _refcount = 1;  // caller-owned reference
+        _destroyed = false;
+    }
+
+    ~mlfq_reference_probe() { _destroyed = true; }
+
+    int addref() { return ++_refcount; }
+
+    int release() {
+        int ret = --_refcount;
+        if (0 == ret) {
+            delete this;
+        }
+        return ret;
+    }
+
+   private:
+    int& _refcount;
+    bool& _destroyed;
+};
+
+static return_t test_mlfq_reference_ownership() {
+    return_t ret = errorcode_t::success;
+
+    // One post followed by one dequeue transfers and releases one queue reference.
+    {
+        int refcount = 0;
+        bool destroyed = false;
+        mlfq_reference_probe* probe = new mlfq_reference_probe(refcount, destroyed);
+        t_mlfq<mlfq_reference_probe> queue;
+        return_t post_ret = queue.post(0, probe);
+
+        int priority = 0;
+        mlfq_reference_probe* item = nullptr;
+        return_t get_ret = queue.get(&priority, &item, 0);
+        bool valid = (errorcode_t::success == post_ret) && (errorcode_t::success == get_ret) && (probe == item) && (2 == refcount);
+        if (item) {
+            item->release();
+        }
+        if (queue.size()) {
+            queue.clear(nullptr);
+        }
+        valid = valid && (1 == refcount);
+        while (refcount > 1) {
+            probe->release();
+        }
+        if (1 == refcount) {
+            probe->release();
+        }
+        valid = valid && destroyed;
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "single post/dequeue");
+        if (false == valid) {
+            ret = errorcode_t::invalid_parameter;
+        }
+    }
+
+    // Two queue entries for the same object must carry two independent references.
+    {
+        int refcount = 0;
+        bool destroyed = false;
+        mlfq_reference_probe* probe = new mlfq_reference_probe(refcount, destroyed);
+        t_mlfq<mlfq_reference_probe> queue;
+        return_t post_ret1 = queue.post(0, probe);
+        return_t post_ret2 = queue.post(0, probe);
+
+        int priority = 0;
+        mlfq_reference_probe* item = nullptr;
+        bool valid = (errorcode_t::success == post_ret1) && (errorcode_t::success == post_ret2) && (3 == refcount);
+        for (int i = 0; i < 2; ++i) {
+            item = nullptr;
+            return_t get_ret = queue.get(&priority, &item, 0);
+            valid = valid && (errorcode_t::success == get_ret) && (probe == item);
+            if (item) {
+                item->release();
+            }
+        }
+        if (queue.size()) {
+            queue.clear(nullptr);
+        }
+        valid = valid && (1 == refcount);
+        if (refcount > 1) {
+            while (refcount > 1) {
+                probe->release();
+            }
+        }
+        if (1 == refcount) {
+            probe->release();
+        }
+        valid = valid && destroyed;
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "duplicate post/dequeue");
+        if (false == valid) {
+            ret = errorcode_t::invalid_parameter;
+        }
+    }
+
+    // cancel() invalidates all queued entries for the object; each post reference must be released.
+    {
+        int refcount = 0;
+        bool destroyed = false;
+        mlfq_reference_probe* probe = new mlfq_reference_probe(refcount, destroyed);
+        t_mlfq<mlfq_reference_probe> queue;
+        return_t post_ret1 = queue.post(0, probe);
+        return_t post_ret2 = queue.post(0, probe);
+        return_t cancel_ret = queue.cancel(probe, nullptr);
+
+        int priority = 0;
+        mlfq_reference_probe* item = nullptr;
+        bool valid = (errorcode_t::success == post_ret1) && (errorcode_t::success == post_ret2) && (errorcode_t::success == cancel_ret) && (1 == refcount);
+        for (int i = 0; i < 2; ++i) {
+            item = nullptr;
+            return_t get_ret = queue.get(&priority, &item, 0);
+            valid = valid && (errorcode_t::canceled == get_ret) && (nullptr == item);
+        }
+        if (queue.size()) {
+            queue.clear(nullptr);
+        }
+        valid = valid && (1 == refcount) && (0 == queue.size());
+        if (refcount > 1) {
+            while (refcount > 1) {
+                probe->release();
+            }
+        }
+        if (1 == refcount) {
+            probe->release();
+        }
+        valid = valid && destroyed;
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "duplicate post/cancel");
+        if (false == valid) {
+            ret = errorcode_t::invalid_parameter;
+        }
+    }
+
+    // Reposting the same pointer after cancellation must not reactivate stale queue entries.
+    {
+        int refcount = 0;
+        bool destroyed = false;
+        mlfq_reference_probe* probe = new mlfq_reference_probe(refcount, destroyed);
+        t_mlfq<mlfq_reference_probe> queue;
+        return_t post_ret1 = queue.post(0, probe);
+        return_t post_ret2 = queue.post(0, probe);
+        return_t cancel_ret = queue.cancel(probe, nullptr);
+        return_t post_ret3 = queue.post(0, probe);
+
+        int priority = 0;
+        mlfq_reference_probe* item = nullptr;
+        bool valid = (errorcode_t::success == post_ret1) && (errorcode_t::success == post_ret2) && (errorcode_t::success == cancel_ret) &&
+                     (errorcode_t::success == post_ret3) && (2 == refcount);
+        for (int i = 0; i < 2; ++i) {
+            item = nullptr;
+            return_t get_ret = queue.get(&priority, &item, 0);
+            valid = valid && (errorcode_t::canceled == get_ret) && (nullptr == item);
+        }
+        item = nullptr;
+        return_t get_ret = queue.get(&priority, &item, 0);
+        valid = valid && (errorcode_t::success == get_ret) && (probe == item);
+        if (item) {
+            item->release();
+        }
+        valid = valid && (1 == refcount) && (0 == queue.size());
+        if (1 == refcount) {
+            probe->release();
+        }
+        valid = valid && destroyed;
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "cancel then repost");
+        if (false == valid) {
+            ret = errorcode_t::invalid_parameter;
+        }
+    }
+
+    // clear() must release one reference for every queued entry, including duplicate pointers.
+    {
+        int refcount = 0;
+        bool destroyed = false;
+        mlfq_reference_probe* probe = new mlfq_reference_probe(refcount, destroyed);
+        t_mlfq<mlfq_reference_probe> queue;
+        return_t post_ret1 = queue.post(0, probe);
+        return_t post_ret2 = queue.post(0, probe);
+        return_t clear_ret = queue.clear(nullptr);
+
+        bool valid =
+            (errorcode_t::success == post_ret1) && (errorcode_t::success == post_ret2) && (errorcode_t::success == clear_ret) && (1 == refcount) && (0 == queue.size());
+        if (refcount > 1) {
+            while (refcount > 1) {
+                probe->release();
+            }
+        }
+        if (1 == refcount) {
+            probe->release();
+        }
+        valid = valid && destroyed;
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "duplicate post/clear");
+        if (false == valid) {
+            ret = errorcode_t::invalid_parameter;
+        }
+    }
+
+    return ret;
 }
 
 void testcase_mlfq() { test_mlfq(); }

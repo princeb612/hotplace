@@ -108,7 +108,7 @@ class HOTPLACE_NET_API openssl_tls {
     /**
      * @brief   Accept an already-connected TCP socket and complete the TLS server handshake.
      * @param[out] handle - (socket_context_t**)
-     * @param[in] sock - (socket_t) Socket accepted for the TLS handshake. socket
+     * @param[in] sock - (socket_t) Socket accepted for the TLS handshake.
      * @return  error code (see error.hpp)
      * @remarks 연결된 소켓에 대해 handshake 를 진행한다.
      *
@@ -119,6 +119,15 @@ class HOTPLACE_NET_API openssl_tls {
      *          ret = ssl->tls_handshake (handle, cli_socket); // handshake
      */
     return_t tls_handshake(socket_context_t** handle, socket_t sock);
+
+    /**
+     * @brief   Complete a server TLS handshake while preserving the raw accepted socket on failure.
+     * @param[out] handle - (socket_context_t**)
+     * @param[in] sock - (socket_t) Socket accepted for the TLS handshake.
+     * @param[in] preserve_socket_on_failure - (bool) leave the raw descriptor open for the server adapter's tls_accept_fails() callback.
+     * @return  error code (see error.hpp)
+     */
+    return_t tls_handshake(socket_context_t** handle, socket_t sock, bool preserve_socket_on_failure);
     /**
      * @brief   Complete the DTLS server handshake for a peer address.
      * @param[in] handle - (socket_context_t*)

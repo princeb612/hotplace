@@ -16,6 +16,7 @@
 #include <hotplace/sdk/net/basic/types.hpp>
 #include <hotplace/sdk/net/http/http2/http2_session.hpp>  // http2_session
 #include <hotplace/sdk/net/server/network_stream.hpp>     // network_stream
+#include <map>
 
 namespace hotplace {
 namespace net {
@@ -47,6 +48,7 @@ class HOTPLACE_NET_API network_session_data : public skey_value {
  */
 class HOTPLACE_NET_API network_session {
     friend class network_server;
+    friend class network_session_manager;
 
    public:
     /**
@@ -181,13 +183,26 @@ class HOTPLACE_NET_API network_session {
 
     t_shared_reference<network_session> _shared;
     critical_section _lock;
+    bool _retiring;
+    uint32 _io_pending_count;
+
+    /** Close admission for new transport operations while existing references drain. */
+    bool begin_retirement(bool close_native_socket = true);
+
+    /** Return the current descriptor under the same lock used by retirement/close. */
+    handle_t get_event_socket();
+    /** Retire the transport context when no overlapped operation can still reference it. */
+    void retire_socket_context(bool close_native_socket = true);
+    /** Complete one overlapped receive, retire its context if needed, and release its operation reference. */
+    void complete_io_operation();
 };
 
 /**
  * @brief Manager for stream, UDP, DTLS-cookie, and QUIC network sessions.
- * @details Maintains separate lookup maps for connected sockets and datagram peers.
- *          Methods returning a network_session** provide a referenced object that the
- *          caller must release.
+ * @details Maintains lookup maps for connected sockets and datagram peers. Ownership
+ *          depends on the operation: connected() returns the manager-owned pointer while
+ *          registered; find() and datagram lookup methods return an additional reference;
+ *          ready_to_close() transfers the manager-owned reference to its caller.
  */
 class HOTPLACE_NET_API network_session_manager {
    public:
@@ -203,7 +218,7 @@ class HOTPLACE_NET_API network_session_manager {
      * @param[in] sockaddr - (sockaddr_storage_t*)
      * @param[in] svr_socket - (server_socket*)
      * @param[in] socket_handle - (socket_context_t*)
-     * @param[out] ptr_session_object - (network_session**) use release to free
+     * @param[out] ptr_session_object - (network_session**) borrowed; manager owns the initial reference while registered
      * @return  error code (see error.hpp)
      */
     return_t connected(handle_t event_socket, sockaddr_storage_t* sockaddr, server_socket* svr_socket, socket_context_t* socket_handle,
@@ -236,17 +251,19 @@ class HOTPLACE_NET_API network_session_manager {
     /**
      * @brief   [TCP/TLS] remove from session list
      * @param[in] event_socket - (handle_t)
-     * @param[out] ptr_session_object - (network_session**)
+     * @param[out] ptr_session_object - (network_session**) receives the manager-owned reference; caller must release once
      * @return  error code (see error.hpp)
      */
     return_t ready_to_close(handle_t event_socket, network_session** ptr_session_object);
 
     /**
      * @brief   [UDP] handle udp data without cookie secret
+     * @remarks Returns a caller-owned reference; release it after use.
      */
     return_t get_dgram_session(network_session** ptr_session_object, handle_t listen_sock, server_socket* svr_socket, socket_context_t* socket_handle);
     /**
      * @brief   [DTLS] handle dtls session
+     * @remarks Returns a caller-owned reference; release it after use.
      */
     return_t get_dgram_cookie_session(network_session** ptr_session_object, handle_t listen_sock, const sockaddr_storage_t* sockaddr, server_socket* svr_socket,
                                       socket_context_t* socket_handle);
@@ -266,6 +283,20 @@ class HOTPLACE_NET_API network_session_manager {
 
     /** @brief Find or create the QUIC session associated with the listening socket context. */
     return_t get_quic_session(network_session** ptr_session_object, handle_t listen_sock, server_socket* svr_socket, socket_context_t* socket_handle);
+
+    /**
+     * @brief Manager-owned references transferred out during server shutdown.
+     * @details sessions contains stream Sessions or the shared UDP listener Session;
+     *          datagram_sessions contains peer-keyed DTLS Sessions. The caller owns
+     *          each transferred reference and must retire its context and release it.
+     */
+    struct retirement_batch_t {
+        std::map<handle_t, network_session*> sessions;
+        std::map<binary_t, network_session*> datagram_sessions;
+    };
+
+    /** Mark every registered Session as retiring and transfer all manager references. */
+    void take_all_for_retirement(retirement_batch_t& batch);
 
    protected:
     void shutdown();

@@ -14,14 +14,17 @@
  *  epoll_create1   linux 2.6.27, glibc 2.9
  */
 
+#include <stdint.h>
 #include <sys/epoll.h>
 #include <unistd.h>
 
 #include <hotplace/sdk/base/nostd/memory.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
+#include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/io/system/multiplexer.hpp>
 #include <hotplace/sdk/io/system/socket.hpp>
+#include <map>
 
 namespace hotplace {
 namespace io {
@@ -32,12 +35,23 @@ namespace io {
 #define EPOLLRDHUP 0
 #endif
 
+typedef struct _multiplexer_epoll_registration_t {
+    handle_t eventsource;
+    void* data;  // non-owning identity; compared during unbind, never dereferenced
+} multiplexer_epoll_registration_t;
+
 typedef struct _multiplexer_epoll_context_t : public multiplexer_context_t {
     uint32 signature;
     handle_t epoll_fd;
     int concurrent;
     struct epoll_event* events;
     multiplexer_controller_context_t* handle_controller;
+    critical_section registration_lock;
+    uint64_t next_registration_id;
+    std::map<uint64_t, multiplexer_epoll_registration_t> registrations;
+    std::map<handle_t, uint64_t> registration_by_fd;
+
+    _multiplexer_epoll_context_t() : signature(0), epoll_fd(-1), concurrent(0), events(nullptr), handle_controller(nullptr), next_registration_id(1) {}
 } multiplexer_epoll_context_t;
 
 multiplexer_epoll::multiplexer_epoll() {}
@@ -145,15 +159,36 @@ return_t multiplexer_epoll::bind(multiplexer_context_t* handle, handle_t eventso
             __leave2;
         }
 
+        critical_section_guard guard(context->registration_lock);
+        uint64_t registration_id = context->next_registration_id++;
+        while ((0 == registration_id) || (context->registrations.end() != context->registrations.find(registration_id))) {
+            registration_id = context->next_registration_id++;
+        }
+
         struct epoll_event ev;
         memset(&ev, 0, sizeof(ev));
         ev.events = EPOLLIN | EPOLLHUP | EPOLLRDHUP;
-        ev.data.fd = eventsource;
+        ev.data.u64 = registration_id;
         int ret_epoll_ctl = epoll_ctl(context->epoll_fd, EPOLL_CTL_ADD, eventsource, &ev);
         if (ret_epoll_ctl < 0) {
             ret = errno;
             __leave2;
         }
+
+        /*
+         * A successful ADD for a reused descriptor replaces any stale userspace
+         * registration for the previous open file description. Events already
+         * copied into an epoll_wait batch retain the old registration_id and
+         * will therefore be discarded by event_loop_run().
+         */
+        auto previous = context->registration_by_fd.find(eventsource);
+        if (previous != context->registration_by_fd.end()) {
+            context->registrations.erase(previous->second);
+            context->registration_by_fd.erase(previous);
+        }
+        multiplexer_epoll_registration_t registration = {eventsource, data};
+        context->registrations.insert(std::make_pair(registration_id, registration));
+        context->registration_by_fd.insert(std::make_pair(eventsource, registration_id));
 
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_internal)) {
@@ -181,9 +216,24 @@ return_t multiplexer_epoll::unbind(multiplexer_context_t* handle, handle_t event
             __leave2;
         }
 
+        critical_section_guard guard(context->registration_lock);
+        auto previous = context->registration_by_fd.find(eventsource);
+        if (previous != context->registration_by_fd.end()) {
+            auto registration = context->registrations.find(previous->second);
+            if ((nullptr != data) && ((registration == context->registrations.end()) || (data != registration->second.data))) {
+                ret = errorcode_t::invalid_context;
+                __leave2;
+            }
+
+            /* Invalidate the token before the fd can be closed or reused. */
+            if (registration != context->registrations.end()) {
+                context->registrations.erase(registration);
+            }
+            context->registration_by_fd.erase(previous);
+        }
+
         struct epoll_event ev;
-        ev.events = EPOLLIN;
-        ev.data.fd = eventsource;
+        memset(&ev, 0, sizeof(ev));
         int ret_epoll_ctl = epoll_ctl(context->epoll_fd, EPOLL_CTL_DEL, eventsource, &ev);
         if (ret_epoll_ctl < 0) {
             ret = errno;
@@ -251,14 +301,26 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
             }
 
             for (int i = 0; i < ret_epoll_wait; i++) {
+                critical_section_guard guard(context->registration_lock);
+                auto registration = context->registrations.find(context->events[i].data.u64);
+                if (registration == context->registrations.end()) {
+                    /* The event belongs to an unbound or replaced descriptor registration. */
+                    continue;
+                }
+
+                handle_t eventsource = registration->second.eventsource;
                 CALLBACK_CONTROL callback_control = CONTINUE_CONTROL;
                 void* data_vector[4] = {nullptr};
                 data_vector[0] = handle;
-                data_vector[1] = (void*)(arch_t)context->events[i].data.fd;
+                data_vector[1] = (void*)(arch_t)eventsource;
 
+                /*
+                 * Keep registration dispatch serialized with bind/unbind. The
+                 * recursive critical section permits a callback to unbind itself.
+                 */
                 if (context->events[i].events & EPOLLIN) {
                     multiplexer_event_type_t type = multiplexer_event_type_t::mux_read;
-                    if (context->events[i].data.fd == listenfd) {
+                    if (eventsource == listenfd) {
                         if (is_listen_socket) {
                             type = multiplexer_event_type_t::mux_connect;
                         } else if (is_dgram) {

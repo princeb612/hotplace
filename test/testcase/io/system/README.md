@@ -3,7 +3,7 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1151
 Documented with GPT-6
 — source structure, testcase procedure & evidence
 ```
@@ -34,6 +34,8 @@ This directory contains two opt-in system exercises with distinct behavior: a mu
 
 6. **What it does not verify:** there is no deterministic expected priority order, no equality check between each consumed value and the producer-side multimap, and no assertion for fairness/starvation or queue ordering guarantees. The helper's final `_test_case.test(ret, ...)` checks the scenario's return status, which is initialized to success; it is not a comprehensive queue-content assertion. The scenario can also wait indefinitely if the completion signal is never delivered, so it is unsuitable as an unattended short test without a timeout strategy.
 
+7. **Deterministic shared-reference checks.** The same `-mlfq` path also runs `test_mlfq_reference_ownership()` before starting the randomized producer/consumer scenario. A small reference-counted probe starts with one caller-owned reference and checks five cases: one post/dequeue, duplicate posts followed by two dequeues, duplicate posts followed by `cancel()`, cancel followed by repost of the same pointer, and duplicate posts followed by `clear()`. Each case checks the reference count and final destruction. These assertions verify the shared binder contract separately from the scheduling exercise; they do not establish fairness or a deterministic priority schedule.
+
 ### 2.3 Linux process-event monitor
 
 1. **Entry and lifecycle.** `test_netlink()` opens a netlink process-event handle with `netlink_handler`, installs a SIGINT handler that signals a semaphore, blocks indefinitely on that semaphore, and closes the handle after interruption. The call is intentionally interactive: a caller must send SIGINT to finish it.
@@ -48,7 +50,7 @@ This directory contains two opt-in system exercises with distinct behavior: a mu
 
 ### Source-level coverage
 
-**1. MLFQ producer/consumer (opt-in: `-mlfq`)**
+**1. MLFQ producer/consumer and shared-reference ownership (opt-in: `-mlfq`)**
 
 ```text
 option -mlfq -> start producer/consumer workers
@@ -56,7 +58,7 @@ option -mlfq -> start producer/consumer workers
   -> coordinate stop/completion with signals
   -> check selected scenario status
   -> print priority summary
-  -> no expected schedule or complete consumed-value comparison
+  -> deterministic probe checks single/duplicate enqueue, dequeue, cancel, cancel-then-repost, and clear reference balance\n  -> randomized schedule has no expected order or complete consumed-value comparison
 ```
 
 **2. Netlink process monitor (opt-in: `-netlink`)**
@@ -75,7 +77,7 @@ The aggregate I/O report has no separate result for either optional function and
 
 The shared [Test Report Snapshot](../../test-report-status.md) is an aggregate `io` report and does not give a separate result for either optional function. Its associated run context is Revision 1104 · MinGW64/GCC · CTest; that context cannot establish that the Linux-only netlink code executed. The report files do not independently identify the tested commit or full build configuration.
 
-For evidence of a netlink run, retain a separate run record with Linux distribution/kernel, libc, invocation including `-netlink`, the interruption/termination method, and the observed output. For MLFQ, record whether `-mlfq` was supplied and retain the test log. This documentation update did not run either option.
+For evidence of a netlink run, retain a separate run record with Linux distribution/kernel, libc, invocation including `-netlink`, the interruption/termination method, and the observed output. For MLFQ, record whether `-mlfq` was supplied and retain the test log. The shared-reference assertions are present in source but were not built or executed as part of this documentation update. The `-mlfq` run remains necessary on each target platform to establish runtime results. The netlink option was not run.
 
 
 

@@ -36,7 +36,7 @@ add_subdirectory (odbc)
 endif ()
 
 # platform-specific testcases
-if (UNIX)
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 add_subdirectory (linux)
 endif ()
 if (WIN32)

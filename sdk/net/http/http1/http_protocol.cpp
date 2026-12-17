@@ -94,7 +94,6 @@ class http_message_framing {
     }
 
    private:
-
     static std::string trim_http_ows(const std::string& value) {
         size_t begin = 0;
         size_t end = value.size();
@@ -227,7 +226,9 @@ class http_message_framing {
         return valid;
     }
 
-    static bool is_http_quoted_text(unsigned char ch) { return ('\t' == ch || ' ' == ch || 0x21 == ch || (0x23 <= ch && ch <= 0x5b) || (0x5d <= ch && ch <= 0x7e) || 0x80 <= ch); }
+    static bool is_http_quoted_text(unsigned char ch) {
+        return ('\t' == ch || ' ' == ch || 0x21 == ch || (0x23 <= ch && ch <= 0x5b) || (0x5d <= ch && ch <= 0x7e) || 0x80 <= ch);
+    }
 
     static bool is_http_quoted_pair_char(unsigned char ch) { return ('\t' == ch || ' ' == ch || (0x21 <= ch && ch <= 0x7e) || 0x80 <= ch); }
 

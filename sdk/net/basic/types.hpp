@@ -89,6 +89,7 @@ struct socket_context_t {
     socket_context_t();
     socket_context_t(socket_t s, uint32 f = closesocket_ondestroy);
     ~socket_context_t();
+    void close_fd(bool force = false);
 };
 
 #define DEFAULT_NET_BUFFER_SIZE 1500
@@ -102,6 +103,8 @@ struct HOTPLACE_NET_API netbuffer_t {
     // assign per socket
     OVERLAPPED overlapped;
     WSABUF wsabuf;
+    DWORD flags;
+    int addrlen;
 #endif
 
     std::vector<char> bin;
@@ -114,6 +117,8 @@ struct HOTPLACE_NET_API netbuffer_t {
         buflen = bin.size();
 #elif defined _WIN32 || defined _WIN64
         memset(&overlapped, 0, sizeof(OVERLAPPED));
+        flags = 0;
+        addrlen = sizeof(sockaddr_storage_t);
         wsabuf.len = t_narrow_cast(bin.size());
         wsabuf.buf = bin.data();
 #endif

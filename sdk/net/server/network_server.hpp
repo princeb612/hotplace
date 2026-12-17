@@ -288,7 +288,7 @@ class HOTPLACE_NET_API network_server {
      *  4) release all protocols (clear_protocols)
      *  5) close epoll multiplexer
      */
-    /** @brief Stop server workers, clear protocols, close the multiplexer, and release the context. */
+    /** @brief Close new-work admission, stop server workers, clear protocols, close the multiplexer, and release the context. */
     return_t close(network_multiplexer_context_t* handle);
 
    protected:

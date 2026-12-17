@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1149                  │
+│ Source base : Revision 1151                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -47,13 +47,15 @@ network_multiplexer_context_t
   ├─ callback routine + callback parameter
   ├─ event concurrency
   ├─ accept queue + accept queue lock
+  ├─ admission lock + shutdown_started state
+  ├─ IOCP outstanding-receive count + completion signal
   ├─ TLS-accept / producer / consumer worker groups
   ├─ event_queue : priority scheduling of network_session
   ├─ network_session_manager
   └─ network_protocol_group
 ```
 
-The context is the shared coordination object passed to worker routines. `server_conf` stores keyed settings such as event, TLS-accept, producer/network, and consumer concurrency plus TCP/UDP buffer sizes. It also carries HTTP-facing options, but those are interpreted by the HTTP layer. With no explicit configuration, `network_server::open()` uses event concurrency 1024, TLS-accept concurrency 1, producer concurrency 1, and consumer concurrency 2. `http_server_builder` initializes its own defaults, so the effective values depend on the construction path.
+The context is the shared coordination object passed to worker routines. On Windows it also tracks submitted overlapped receives until their completion has been dispatched and their Session operation references and adapter contexts have been released. `server_conf` stores keyed settings such as event, TLS-accept, producer/network, and consumer concurrency plus TCP/UDP buffer sizes. It also carries HTTP-facing options, but those are interpreted by the HTTP layer. With no explicit configuration, `network_server::open()` uses event concurrency 1024, TLS-accept concurrency 1, producer concurrency 1, and consumer concurrency 2. `http_server_builder` initializes its own defaults, so the effective values depend on the construction path.
 
 The implemented multiplexer paths are `multiplexer_epoll` on Linux and `multiplexer_iocp` on Windows. A kqueue class/reference exists, but it does not by itself establish a supported macOS/BSD server path.
 
@@ -160,7 +162,7 @@ network_protocol_group
        └─ framing constraints
 ```
 
-The multiplexer reports readiness/completion; it does not parse messages. The session manager indexes sessions and coordinates lifetime. A session owns per-connection state and the two streams; the raw stream stores received bytes, while the request stream stores complete protocol units produced by framing. Protocol implementations determine message boundaries and can report parsing state and priority.
+The multiplexer reports readiness/completion; it does not parse messages. The session manager indexes sessions and coordinates lifetime. A session owns per-connection state and the two streams; the raw stream stores received bytes, while the request stream stores complete protocol units produced by framing. Protocol implementations determine message boundaries and can report parsing state and priority. Each stream owns one reference for every node still in its internal queue and releases all remaining queued nodes when destroyed. This is important during shutdown: discarding a pending consumer event can release the final Session reference while raw input remains buffered, and Session destruction must also settle those stream-node references.
 
 TCP/TLS uses a session associated with an accepted socket. UDP/DTLS uses a shared listening socket and preserves peer identity with datagram data; DTLS additionally creates peer-specific security state. Do not model UDP/DTLS as one accepted TCP-like socket per peer.
 
@@ -183,7 +185,7 @@ listening socket
   -> ordinary producer/consumer path
 ```
 
-On Windows, the source has a dedicated accept-thread path for stream sockets; other event/accept details depend on the platform backend. For secure stream sockets, TCP accept and TLS handshake are distinct stages. The TLS-accept queue isolates handshake work from ordinary event handling. The configured worker count permits independent handshake concurrency; if handshakes arrive faster than workers complete them, queued sockets can accumulate. More workers increase concurrent handshake resource use as well as processing capacity.
+On Windows, the source has a dedicated accept-thread path for stream sockets; other event/accept details depend on the platform backend. For secure stream sockets, TCP accept and TLS handshake are distinct stages. The TLS-accept queue isolates handshake work from ordinary event handling. The configured worker count permits independent handshake concurrency; if handshakes arrive faster than workers complete them, queued sockets can accumulate. More workers increase concurrent handshake resource use as well as processing capacity. The queue lock also protects the active-handshake registry: dequeue and active registration are atomic with respect to shutdown. Shutdown closes queued sockets, calls `shutdown()` on active handshake sockets to interrupt adapter I/O, and joins TLS workers before releasing the adapter or context. Each worker unregisters its active socket before it performs adapter failure cleanup or transfers a successful context into Session setup. OpenSSL keeps the raw descriptor alive until `tls_accept_fails()` closes it, avoiding a stale-descriptor shutdown race.
 
 ### Read, queue, frame, callback
 
@@ -223,7 +225,9 @@ accepted connection
   -> socket/multiplexer/session resources are released
 ```
 
-The manager is an index, not the owner of protocol semantics. Session references can overlap across manager lookups, queues, and callbacks, so reference counting and deregistration order both matter. `network_server::close()` closes the listener, signals and joins worker groups, clears registered protocols, releases the server socket, closes the multiplexer, invalidates the context signature, and deletes the context. Shutdown must also account for pending TLS-accept queue entries and in-flight session work.
+The manager is an index, not the owner of protocol semantics. Session references can overlap across manager lookups, queues, and callbacks, so reference counting and deregistration order both matter. `network_server::close()` closes admission and the listener, joins accept/TLS-accept workers, then calls `network_session_manager::take_all_for_retirement()` to mark and transfer all remaining manager references. Each stream Session is unbound and receives one `mux_disconnect` callback before its accepted transport context is retired. The shared UDP listener Session and peer-keyed DTLS Sessions are retired without synthesizing per-peer disconnect callbacks; their wrapper descriptors are invalidated before adapter teardown, so cleanup does not force-close or use the borrowed listener descriptor a second time. The producer group remains available while retirement cancels owned stream sockets. On Windows, a context-wide outstanding-receive count is incremented before each WSARecv/WSARecvFrom submission, rolled back on synchronous submission failure, and decremented only after the completion handler has released the Session operation reference and any retired adapter context. Shutdown waits for this count to reach zero while producer workers continue dispatching IOCP packets, then stops and joins those workers before closing the multiplexer. Linux epoll has no overlapped receive drain.
+
+Consumer shutdown follows a finish-in-flight, discard-pending policy: producer workers stop first; consumer workers are then signaled and joined, allowing any callback already in progress to return. Queue entries that remain pending are not dispatched. After all consumers have joined, `event_queue.clear()` releases each remaining queue-owned Session reference exactly once, before `network_protocol_group.clear()` releases protocol registrations.
 
 ### Datagram and DTLS path
 

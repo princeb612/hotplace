@@ -43,6 +43,12 @@ void test_dump(binary_t& bin, const char* text, ...);
 // ipaddr
 void testcase_acl();
 
+// network session lifetime
+void testcase_network_session_lifetime();
+void testcase_network_server_shutdown();
+void testcase_network_session_iocp_lifetime();
+void testcase_network_epoll_fd_reuse();
+
 // HPACK
 
 void testcase_huffman();
@@ -51,7 +57,7 @@ void testcase_testvector_hpack();
 
 // HTTP
 void testcase_http();
-void testcase_http_gpt();
+void testcase_http1_message_framing();
 void testcase_http2_frame();
 void testcase_testvector_http2();
 

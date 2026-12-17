@@ -4,7 +4,7 @@
 ┌───────────────────────────────────────────────┐
 │ hotplace source tree                          │
 │ Edition 2 · Revision 1107                     │
-│ Source base : Revision 1132                   │
+│ Source base : Revision 1151                   │
 │ Documented with GPT-6                         │
 │ — OS-facing APIs and implementation boundaries│
 └───────────────────────────────────────────────┘
@@ -22,7 +22,7 @@
 |---|---|---|
 | [Socket utilities](socket.md) | How are sockets created, connected, waited on, and closed across POSIX/Winsock? | `socket.hpp/.cpp`, `winsock.cpp` |
 | [Event multiplexer](multiplexer.md) | What does a callback receive, and how do epoll and IOCP differ? | Linux epoll vs Windows IOCP |
-| [MLFQ](mlfq.md) | Which queued work item is returned first, and who owns it? | Priority map, FIFO queues, binder and cancellation set |
+| [MLFQ](mlfq.md) | Which queued work item is returned first, and who owns it? | Priority map, per-entry active state and binder ownership |
 | [Netlink](netlink.md) | How do Linux process events reach a consumer callback? | Process connector socket plus producer/consumer threads |
 | [Windows Registry](windows_registry.md) | How are keys/values enumerated, read, written, and deleted? | Win32 Registry APIs and ANSI/Unicode overloads |
 | [PE helpers](winpe.md) | What does the exposed PE checksum calculate, and what does it not verify? | PE checksum helper, distinct from Authenticode |
@@ -60,6 +60,7 @@ A common wrapper does not automatically join worker threads or transfer ownershi
 
 - `test/testcase/io/system/testcase_mlfq.cpp` — producer/consumer queue usage and priority selection.
 - `test/testcase/io/system/testcase_netlink.cpp` — Linux/glibc-guarded process events and `/proc` lookups.
+- `test/testcase/net/sample.cpp` — Linux loopback TCP regression for stale epoll batches, descriptor-number reuse, and registration-identity-safe unbind.
 
 These are source-level examples, not a claim that the tests ran during this documentation update or that they cover every platform branch.
 
