@@ -41,6 +41,8 @@ enum netserver_config_t {
 
     serverconf_tcp_bufsize = 15,
     serverconf_udp_bufsize = 16,
+    serverconf_peer_state_idle_timeout = 17,  // Plain UDP peer-state idle timeout in seconds
+    serverconf_peer_state_max_entries = 18,   // Maximum retained peer-state entries
 };
 
 class HOTPLACE_NET_API server_conf : public t_key_value<netserver_config_t, uint16> {
@@ -78,7 +80,7 @@ typedef struct _network_multiplexer_context_t network_multiplexer_context_t;
  *  1. network i/o event (based on network_multiplexer - iocp, epoll, kqueue) - MultiplexerKqueue not implemented yet
  *  2. produce (producer_thread in event_loop_run, put into raw stream)
  *  3. consume (consumer_thread in consumer_loop_run, put raw stream into composed stream, using protocol interpreter)
- *  4. call user_defined_callback (multiplexer_event_type_t::mux_read, vector data)
+ *  4. call user_defined_callback (multiplexer_event_type_t::mux_read, vector data); Protocol header-ready events use mux_protocol_header
  *
  * @example
  *
@@ -126,6 +128,8 @@ typedef struct _network_multiplexer_context_t network_multiplexer_context_t;
  *  }
  *
  */
+class network_session;
+
 class HOTPLACE_NET_API network_server {
    public:
     network_server();
@@ -383,6 +387,23 @@ class HOTPLACE_NET_API network_server {
     return_t session_closed(network_multiplexer_context_t* handle, handle_t cli_socket);
 
    private:
+    friend class network_session;
+    friend class network_server_test_access;
+    /** Flush the Session-owned Wire FIFO through the native socket transport. */
+    static return_t flush_session_wire(network_session* session_object, bool* drained);
+#if defined _WIN32 || defined _WIN64
+    friend class network_server_iocp_test_access;
+    /** Install a test-only IOCP Send completion gate before producer threads start. */
+    static return_t set_iocp_send_completion_test_hook(void* context, void (*hook)(void*), void* parameter);
+    /** Submit the next native Receive operation and retain its Session lifetime pin. */
+    return_t submit_session_read(network_multiplexer_context_t* context, network_session* session_object);
+    /** Pin an application-thread Send submission before Session lock is released. */
+    static return_t pin_session_send(void* context);
+    /** Submit one leased plaintext/ciphertext FIFO head through IOCP. */
+    static return_t submit_session_send(void* context, network_session* session_object);
+    /** Settle a completed Send and schedule the next FIFO item when admission remains open. */
+    static return_t complete_session_send(void* context, network_session* session_object, uint32 transferred, bool succeeded);
+#endif
 #if defined __linux__
     multiplexer_epoll mplexer;
 #elif defined __APPLE__

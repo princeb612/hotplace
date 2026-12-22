@@ -70,14 +70,16 @@ return_t http2_protocol::is_kind_of(void* stream, size_t stream_size) const {
     return ret;
 }
 
-return_t http2_protocol::read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority) {
+return_t http2_protocol::read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority) {
     return_t ret = errorcode_t::success;
     __try2 {
-        if (nullptr == stream || nullptr == request_size || nullptr == state) {
+        if (nullptr == stream || nullptr == consumed_size || nullptr == state) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
 
+        *consumed_size = 0;
+        *state = protocol_state_t::data;
         if (priority) {
             *priority = 0;
         }
@@ -137,7 +139,7 @@ return_t http2_protocol::read_stream(basic_stream* stream, size_t* request_size,
             } else if (stream_size < frame_header_size + len + pos) {
                 *state = protocol_state_t::header;
             } else {
-                *request_size = frame_header_size + len + pos;
+                *consumed_size = frame_header_size + len + pos;
                 *state = protocol_state_t::complete;
             }
         }

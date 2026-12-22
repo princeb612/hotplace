@@ -38,7 +38,7 @@ void test_yaml_testvector_http2() {
                 session.getstream()->produce(frame.data(), frame.size());
 
                 // network_server::consumer_routine
-                network_stream_data* buffer_object = nullptr;
+                netstream_data* buffer_object = nullptr;
                 session.consume(&protocol_group, &buffer_object);
                 while (buffer_object) {
                     auto content = buffer_object->content();
@@ -51,7 +51,7 @@ void test_yaml_testvector_http2() {
                         request->release();
                     }
 
-                    network_stream_data* temp = buffer_object;
+                    netstream_data* temp = buffer_object;
                     buffer_object = buffer_object->next();
                     temp->release();
                 }

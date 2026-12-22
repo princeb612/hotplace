@@ -11,15 +11,34 @@
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/basic/types.hpp>
+#include <hotplace/sdk/net/server/network_wire_stream.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
+#include <new>
+#include <utility>
 
 namespace hotplace {
 namespace net {
 
-socket_context_t::socket_context_t() : fd(INVALID_SOCKET), flags(0) { handle.ssl = nullptr; }
-
-socket_context_t::socket_context_t(socket_t s, uint32 f) : fd(s), flags(f) {
+socket_context_t::socket_context_t() : fd(INVALID_SOCKET), flags(0), wire_stream(nullptr) {
     handle.ssl = nullptr;
+#if defined _WIN32 || defined _WIN64
+    memset(&send_overlapped, 0, sizeof(send_overlapped));
+    send_wsabuf.buf = nullptr;
+    send_wsabuf.len = 0;
+    send_source = socket_send_source_none;
+    send_inflight = false;
+#endif
+}
+
+socket_context_t::socket_context_t(socket_t s, uint32 f) : fd(s), flags(f), wire_stream(nullptr) {
+    handle.ssl = nullptr;
+#if defined _WIN32 || defined _WIN64
+    memset(&send_overlapped, 0, sizeof(send_overlapped));
+    send_wsabuf.buf = nullptr;
+    send_wsabuf.len = 0;
+    send_source = socket_send_source_none;
+    send_inflight = false;
+#endif
     if ((INVALID_SOCKET != s) && (closesocket_if_tcp & flags)) {
         int optval = 0;
         socklen_t optlen = sizeof(optval);
@@ -29,6 +48,23 @@ socket_context_t::socket_context_t(socket_t s, uint32 f) : fd(s), flags(f) {
             flags |= closesocket_ondestroy;
         }
     }
+}
+
+return_t socket_context_t::ensure_wire_stream(network_wire_stream** stream) {
+    if (nullptr == stream) return errorcode_t::invalid_parameter;
+    *stream = nullptr;
+    try {
+        if (nullptr == wire_stream) {
+            wire_stream_owner.reset(new network_wire_stream());
+            wire_stream = wire_stream_owner.get();
+        }
+    } catch (const std::bad_alloc&) {
+        return errorcode_t::out_of_memory;
+    } catch (...) {
+        return errorcode_t::unexpected;
+    }
+    *stream = wire_stream;
+    return errorcode_t::success;
 }
 
 socket_context_t::~socket_context_t() {

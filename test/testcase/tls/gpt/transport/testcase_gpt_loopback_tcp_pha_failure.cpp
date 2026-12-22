@@ -129,6 +129,12 @@ static void test_tls13_pha_certificate_verify_failure_sends_protected_alert_loop
             break;
         }
 
+        ret = server.consumer_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the network session consumer loop");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
         ret = server.event_loop_run(server_context, 1);
         _test_case.test(ret, function_name, "start the platform network event loop");
         if (errorcode_t::success != ret) {
@@ -376,6 +382,12 @@ static void test_tls13_pha_finished_failure_sends_protected_alert_loopback_tcp()
         const uint16 listen_port = state.listen_port.load(std::memory_order_acquire);
         _test_case.assert(0 != listen_port, function_name, "capture the ephemeral TLS listener port");
         if (0 == listen_port) {
+            break;
+        }
+
+        ret = server.consumer_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the network session consumer loop");
+        if (errorcode_t::success != ret) {
             break;
         }
 

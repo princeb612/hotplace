@@ -23,12 +23,13 @@ enum multiplexer_type_t {
 };
 
 enum multiplexer_event_type_t {
-    mux_tryconnect = 0, /* try to sslaccept */
-    mux_connect = 1,    /* stream connected */
-    mux_read = 2,       /* stream read */
-    mux_write = 3,      /* stream send, reserved */
-    mux_disconnect = 4, /* stream closed */
-    mux_dgram = 5,      /* datagram read */
+    mux_tryconnect = 0,      /* try to sslaccept */
+    mux_connect = 1,         /* stream connected */
+    mux_read = 2,            /* stream read */
+    mux_write = 3,           /* stream send, reserved */
+    mux_disconnect = 4,      /* stream closed */
+    mux_dgram = 5,           /* datagram read */
+    mux_protocol_header = 6, /* Protocol reported a complete header before its message body */
 };
 
 typedef struct {
@@ -233,6 +234,8 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @return  error code (see error.hpp)
      */
     return_t unbind(multiplexer_context_t* handle, handle_t eventsource, void* data);
+    /** Enable or disable level-triggered writable readiness for an existing registration. */
+    return_t set_write_interest(multiplexer_context_t* handle, handle_t eventsource, void* data, bool enabled);
 
     /**
      * @brief loop

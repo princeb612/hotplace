@@ -39,8 +39,8 @@ static void test_tls12_server_send_retires_through_network_event_loop_loopback_t
     return_t ret = errorcode_t::success;
     return_t send_ret = errorcode_t::internal_error;
     return_t peer_read_ret = errorcode_t::internal_error;
-    size_t application_bytes_sent = 0;
     size_t peer_bytes_received = 0;
+    size_t application_bytes_sent = 0;
 
     server_conf conf;
     conf.set(netserver_config_t::serverconf_concurrent_event, 16);
@@ -59,6 +59,12 @@ static void test_tls12_server_send_retires_through_network_event_loop_loopback_t
         const uint16 listen_port = state.listen_port.load(std::memory_order_acquire);
         _test_case.assert(0 != listen_port, function_name, "capture the ephemeral listener port");
         if (0 == listen_port) {
+            break;
+        }
+
+        ret = server.consumer_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the network session consumer loop");
+        if (errorcode_t::success != ret) {
             break;
         }
 
@@ -142,4 +148,160 @@ static void test_tls12_server_send_retires_through_network_event_loop_loopback_t
     }
 }
 
-void testcase_gpt_loopback_tcp_tls12_retirement_event_loop() { test_tls12_server_send_retires_through_network_event_loop_loopback_tcp(); }
+#if defined(_WIN32) || defined(_WIN64)
+static void test_tls12_network_session_send_completes_over_iocp_loopback_tcp() {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("Trial TLS 1.2 Network Session Send reaches the loopback peer through IOCP and decrypts as application data");
+
+    test_network_server_retirement_state state;
+    test_network_server_socket server_socket(&state);
+    network_server server;
+    network_multiplexer_context_t* server_context = nullptr;
+    naive_tcp_client_socket peer_transport;
+    peer_transport.set_wto(3000);
+
+    bool server_open = false;
+    bool peer_connected = false;
+    return_t ret = errorcode_t::success;
+    return_t send_ret = errorcode_t::internal_error;
+    const binary_t payload{'i', 'o', 'c', 'p', '-', 't', 'l', 's'};
+
+    tls_session peer_session;
+    ret = test_configure_tls12_live_peer_session(peer_session);
+    _test_case.test(ret, function_name, "prepare the matching TLS 1.2 peer read state");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_concurrent_event, 16);
+    conf.set(netserver_config_t::serverconf_concurrent_tls_accept, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_network, 1);
+    conf.set(netserver_config_t::serverconf_concurrent_consume, 1);
+
+    do {
+        ret = server.open(&server_context, AF_INET, 0, &server_socket, &conf, test_network_server_retirement_callback, &state);
+        _test_case.test(ret, function_name, "open the Trial TLS network_server on an ephemeral loopback port");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        server_open = true;
+
+        const uint16 listen_port = state.listen_port.load(std::memory_order_acquire);
+        _test_case.assert(0 != listen_port, function_name, "capture the ephemeral listener port");
+        if (0 == listen_port) {
+            break;
+        }
+
+        ret = server.consumer_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the Network Session consumer loop");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        ret = server.event_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the Windows IOCP event loop");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        ret = peer_transport.connect("127.0.0.1", listen_port, 3);
+        _test_case.test(ret, function_name, "connect the loopback TCP peer");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        peer_connected = true;
+
+        ret = state.connected.wait(3000);
+        _test_case.test(ret, function_name, "wait for TLS accept and Network Session registration");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        auto tls = state.session.load(std::memory_order_acquire);
+        auto network = state.network.load(std::memory_order_acquire);
+        _test_case.assert((nullptr != tls) && (nullptr != network), function_name, "capture the accepted TLS and Network Session objects");
+        if ((nullptr == tls) || (nullptr == network)) {
+            break;
+        }
+
+        // This isolates the established-session IOCP Send path; the TLS record
+        // state is seeded, so this is not a full ClientHello/handshake test.
+        ret = test_configure_tls12_live_peer_session(*tls);
+        _test_case.test(ret, function_name, "seed the accepted server TLS 1.2 session state");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        send_ret = network->send(payload.data(), payload.size());
+        _test_case.assert(errorcode_t::success == send_ret, function_name, "queue application plaintext through Network Session Send (actual 0x%08x)",
+                          static_cast<uint32>(send_ret));
+
+        auto read_exact = [&](char* output, size_t size) -> bool {
+            size_t offset = 0;
+            while (offset < size) {
+                size_t received = 0;
+                return_t read_ret = peer_transport.read(output + offset, size - offset, &received);
+                if ((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) {
+                    return false;
+                }
+                if (0 == received) {
+                    return false;
+                }
+                offset += received;
+            }
+            return true;
+        };
+
+        byte_t header[5] = {};
+        const bool header_read = read_exact((char*)header, sizeof(header));
+        _test_case.assert(header_read, function_name, "receive the TLS record header from the IOCP-managed socket");
+        if (header_read) {
+            const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | static_cast<size_t>(header[4]);
+            const bool valid_header = (0x17 == header[0]) && (0x03 == header[1]) && (0x03 == header[2]) && (0 != fragment_size);
+            _test_case.assert(valid_header, function_name, "receive a non-empty TLS 1.2 application-data record");
+            if (valid_header) {
+                binary_t wire(sizeof(header) + fragment_size);
+                memcpy(wire.data(), header, sizeof(header));
+                const bool body_read = read_exact((char*)wire.data() + sizeof(header), fragment_size);
+                _test_case.assert(body_read, function_name, "receive the complete protected record body");
+                if (body_read) {
+                    tls_record_application_data reader(&peer_session);
+                    size_t consumed = 0;
+                    ret = reader.read(from_server, wire.data(), wire.size(), consumed);
+                    _test_case.test(ret, function_name, "authenticate and decrypt the IOCP-delivered TLS record");
+                    _test_case.assert((errorcode_t::success == ret) && (wire.size() == consumed), function_name, "consume the complete protected record");
+                    _test_case.assert(payload == reader.get_binary(), function_name, "recover the exact Network Session plaintext");
+                }
+            }
+        }
+
+        _test_case.assert(1 == tls->get_recordno(from_server), function_name, "advance the server TLS write sequence exactly once");
+        _test_case.assert(1 == peer_session.get_recordno(from_server), function_name, "advance the peer TLS read sequence exactly once");
+    } while (false);
+
+    if (peer_connected) {
+        peer_transport.close();
+        peer_connected = false;
+    }
+    if (server_open) {
+        return_t disconnect_ret = state.disconnected.wait(3000);
+        _test_case.test(disconnect_ret, function_name, "observe IOCP Session disconnect after the peer closes");
+        return_t close_ret = server.close(server_context);
+        _test_case.test(close_ret, function_name, "stop IOCP and retire the accepted TLS Network Session");
+        server_context = nullptr;
+    }
+
+    state.network.store(nullptr, std::memory_order_release);
+    auto retained_tls = state.session.exchange(nullptr, std::memory_order_acq_rel);
+    if (retained_tls) {
+        retained_tls->release();
+    }
+}
+#endif
+
+void testcase_gpt_loopback_tcp_tls12_retirement_event_loop() {
+    test_tls12_server_send_retires_through_network_event_loop_loopback_tcp();
+#if defined(_WIN32) || defined(_WIN64)
+    test_tls12_network_session_send_completes_over_iocp_loopback_tcp();
+#endif
+}

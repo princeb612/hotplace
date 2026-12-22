@@ -24,6 +24,8 @@ namespace net {
  */
 class HOTPLACE_NET_API http2_protocol : public network_protocol {
    public:
+    using network_protocol::read_stream;
+
     http2_protocol();
     virtual ~http2_protocol();
     /**
@@ -36,7 +38,7 @@ class HOTPLACE_NET_API http2_protocol : public network_protocol {
     /**
      * @brief   Consume stream bytes and report HTTP/2 protocol progress.
      * @param[in] stream - (IBufferStream*)
-     * @param[in,out] request_size - (size_t*)
+     * @param[in,out] consumed_size - (size_t*)
      * @param[out] state - (PROTOCOL_STATE*)
      *                                              PROTOCOL_STATE_COMPLETE
      *                                              PROTOCOL_STATE_CRASH : drop
@@ -44,7 +46,7 @@ class HOTPLACE_NET_API http2_protocol : public network_protocol {
      * @return  error code (see error.hpp)
      * @remarks
      */
-    virtual return_t read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority = nullptr);
+    virtual return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr);
     /**
      * @brief   id
      */

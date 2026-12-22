@@ -12,24 +12,43 @@
 #ifndef __HOTPLACE_SDK_NET_SERVER_NETWORKPROTOCOL__
 #define __HOTPLACE_SDK_NET_SERVER_NETWORKPROTOCOL__
 
+#include <hotplace/sdk/base/stream/types.hpp>
+#include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/shared_instance.hpp>
 #include <hotplace/sdk/net/types.hpp>
-#include <map>
+#include <list>
+#include <vector>
 
 namespace hotplace {
-class basic_stream;
 namespace net {
 
-/** Progress states returned by a network_protocol stream parser. */
+/**
+ * Progress states returned by a network_protocol stream parser.
+ * Incomplete states retain all input bytes; complete consumes exactly consumed_size bytes.
+ */
 enum protocol_state_t {
-    invalid = 0, /* unknown state */
-    ident,       /* iskindof returns IDENT */
-    header,      /* header completed */
-    data,        /* data complete */
-    complete,    /* all data complete */
-    forged,      /* forgery */
-    crash,       /* reserved */
-    large,       /* constraints */
+    invalid = 0, /* parser did not establish a state */
+    ident,       /* protocol recognized */
+    header,      /* header parsed; message remains incomplete */
+    data,        /* message data remains incomplete */
+    complete,    /* one complete message; consumed_size is its exact byte length */
+    forged,      /* malformed input; queued bytes are discarded */
+    crash,       /* parser failure state; queued bytes are discarded */
+    large,       /* configured size constraint exceeded; queued bytes are discarded */
+};
+
+/**
+ * Per-invocation Protocol parse outcome.
+ * The result is caller-owned and never stored on the shared Protocol definition.
+ */
+struct network_protocol_parse_result_t {
+    size_t consumed_size;
+    protocol_state_t state;
+    int priority;
+    bool header_ready;
+    bool stop_after_message;
+
+    network_protocol_parse_result_t() : consumed_size(0), state(protocol_state_t::invalid), priority(0), header_ready(false), stop_after_message(false) {}
 };
 
 /** Constraint identifiers configured on a network_protocol implementation. */
@@ -38,11 +57,65 @@ enum protocol_constraints_t {
     protocol_constraints_the_end,
 };
 
+class network_session_data;
+class network_protocol;
+
 /**
- * @brief Base interface for an incremental network-protocol interpreter.
- * @details is_kind_of() identifies a protocol from the bytes currently available;
- *          read_stream() consumes buffered input and reports whether a header, message,
- *          or complete request is ready. Concrete interpreters supply protocol_id().
+ * Opaque Send/control items owned by the transport Session's ordered Send path.
+ * Payload bytes are opaque to the Network transport.
+ */
+enum network_protocol_send_kind_t {
+    protocol_send_data = 0,
+    protocol_send_close_after_flush,
+    protocol_send_abort,
+    /* Legacy output-named enumerators retained for source compatibility. */
+    protocol_output_data = protocol_send_data,
+    protocol_output_close_after_flush = protocol_send_close_after_flush,
+    protocol_output_abort = protocol_send_abort,
+};
+
+using network_protocol_output_kind_t = network_protocol_send_kind_t;
+
+struct network_protocol_send_t {
+    network_protocol_send_kind_t kind;
+    std::vector<byte_t> data;
+
+    network_protocol_send_t() : kind(protocol_send_data) {}
+};
+
+using network_protocol_output_t = network_protocol_send_t;
+
+/**
+ * @brief Standalone collection for subordinate Network Session data.
+ * @details Child-data ownership and lifetime are independent of the shared Protocol
+ *          definition and its stateless parser interface.
+ */
+class HOTPLACE_NET_API network_protocol_session {
+   public:
+    network_protocol_session();
+    virtual ~network_protocol_session();
+
+    /** Transfer ownership of data on success. */
+    virtual return_t add_session_data(network_session_data* data);
+    /** Detach and destroy the exact data object after releasing the collection lock. */
+    virtual return_t remove_session_data(network_session_data* data);
+    /** Destroy all child data objects. */
+    virtual return_t clear_session_data();
+
+   protected:
+   private:
+    typedef std::vector<network_session_data*> session_data_list_t;
+    critical_section _lock;
+    session_data_list_t* _session_data;
+};
+
+/**
+ * @brief Shared, stateless base interface for an incremental network-protocol interpreter.
+ * @details Registered Protocol definitions are shared across Network Sessions.
+ *          is_kind_of() classifies the currently accumulated input, and read_stream()
+ *          derives progress from that input on every call. Implementations must not
+ *          retain per-connection parser cursors or progress on the Protocol object.
+ *          Concrete interpreters supply protocol_id().
  * @example
  *          if (protocol->use_alpn()) {
  *              ret = protocol->is_kind_of(buffer, available);
@@ -62,13 +135,15 @@ class HOTPLACE_NET_API network_protocol {
      */
     virtual return_t is_kind_of(void* stream, size_t stream_size) const;
     /**
-     * @brief Consume buffered bytes and report parser progress and the next required size.
-     * @param[in] stream - (IBufferStream*)
-     * @param[in] request_size - (size_t*)
-     * @param[out] state - (protocol_state_t*)
-     * @param[out] priority - (int* optional)
+     * @brief Consume buffered bytes and report parser progress.
+     * @param[in] stream - accumulated input bytes
+     * @param[out] consumed_size - exact byte prefix consumed when state is complete; zero otherwise
+     * @param[out] state - parser progress; incomplete states retain all input
+     * @param[out] priority - optional scheduling priority for the next retained input
      */
-    virtual return_t read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority = nullptr);
+    virtual return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr);
+    /** Stateless parse-result entry point; the default adapts the legacy size/state/priority parameters. */
+    virtual return_t read_stream(basic_stream* stream, network_protocol_parse_result_t* result);
     /**
      * @brief   Set or retrieve a protocol-specific input constraint.
      */
@@ -94,89 +169,6 @@ class HOTPLACE_NET_API network_protocol {
    private:
     t_shared_reference<network_protocol> _shared;
     std::vector<size_t> _constraints;
-};
-
-class HOTPLACE_NET_API network_protocol_group {
-   public:
-    network_protocol_group();
-    virtual ~network_protocol_group();
-
-    /**
-     * @brief   add protocol
-     * @param[in] protocol - (network_protocol*) add protocol and increase reference counter
-     * @return  error code (see error.hpp)
-     */
-    virtual return_t add(network_protocol* protocol);
-    /**
-     * @brief   operator <<
-     * @param[in] protocol - (network_protocol*)
-     * @remarks
-     *          add method replacement wo checking return code
-     */
-    virtual network_protocol_group& operator<<(network_protocol* protocol);
-    /**
-     * @brief   find
-     * @param[in] protocol_id - (const std::string&)
-     * @param[out] ptr_protocol - (network_protocol**) referenced, call release
-     * @param[out] ptr_protocol - (network_protocol**) Receives the matching protocol, or null when not found.
-     * @return  error code (see error.hpp)
-     */
-    virtual return_t find(const std::string& protocol_id, network_protocol** ptr_protocol);
-    /**
-     * @brief   operator[protocol_id]
-     * @example
-     *          network_protocol* protocol = protocol_group["http"];
-     *          if (nullptr != protocol)
-     *          {
-     *              //...
-     *              protocol->release(); // decrease reference counter
-     *          }
-     */
-    virtual network_protocol* operator[](const std::string& protocol_id);
-    /**
-     * @brief   remove protocol
-     * @param[in] protocol - (network_protocol*) remove protocol and decrease reference counter
-     * @return  error code (see error.hpp)
-     */
-    virtual return_t remove(network_protocol* protocol);
-    /**
-     * @brief   remove all protocols
-     * @return  error code (see error.hpp)
-     */
-    virtual return_t clear();
-    /**
-     * @brief is protocol absent
-     */
-    virtual bool empty();
-
-    /**
-     * @brief   Find the first registered protocol that recognizes the supplied bytes.
-     * @param[in] stream - (void*)
-     * @param[in] stream_size - (size_t)
-     * @param[out] ptr_protocol - (network_protocol**) referenced, use release to free (important)
-     * @return  error code (see error.hpp)
-     * @remarks
-     *          if input stream is too short, return errorcode_t::more_data
-     */
-    virtual return_t is_kind_of(void* stream, size_t stream_size, network_protocol** ptr_protocol);
-
-    /**
-     * @brief   increase reference counter
-     */
-    int addref();
-    /**
-     * @brief   decrease reference counter. if reference counter 0, delete object.
-     */
-    int release();
-
-   protected:
-   private:
-    t_shared_reference<network_protocol_group> _shared;
-
-    typedef std::map<std::string, network_protocol*> protocol_map_t;
-
-    critical_section _lock;
-    protocol_map_t _protocols;
 };
 
 }  // namespace net

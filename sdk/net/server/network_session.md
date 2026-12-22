@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1151                  │
+│ Edition 2 · Revision 1108                    │
+│ Source base : Revision 1153                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -29,9 +29,18 @@ network_session
   │    └─ platform read buffer (netbuffer_t)
   ├─ _stream  : raw transport input (network_stream)
   ├─ _request : protocol-composed messages (network_stream)
-  ├─ network_session_data : application/session key-value state
+  ├─ retained selected network_protocol
+  ├─ optional network_protocol_session
+  │    ├─ zero or more owned network_session_data children
+  │    └─ ordered opaque output-staging FIFO
+  │         ├─ data payloads
+  │         └─ close-after-flush / abort markers
+  ├─ active transport-output FIFO (plain TCP)
+  │    ├─ current item ownership
+  │    └─ exact unsent byte offset
+  ├─ legacy application/session key-value slot
   ├─ server_socket reference
-  └─ optional HTTP/2 session state
+  └─ current HTTP/2 compatibility state (migration pending)
 ```
 
 `_stream` and `_request` are both `network_stream` objects but have different roles: `_stream` is the raw transport-input queue, while `_request` stores protocol-composed message units. They are separate buffers because transport read boundaries and protocol message boundaries are not equivalent. Each `network_stream` owns one reference per node remaining in its queue and releases those nodes when the stream is destroyed. Therefore a Session may be safely retired with unread raw bytes or unconsumed composed messages still queued; the stream destructors settle those references when the Session itself reaches final release.
@@ -107,7 +116,67 @@ The current header declares `quic_session_map_t` and `get_quic_session()`, and i
 
 ### Send path
 
-`send()` writes through the session's associated server socket and event socket context. `sendto()` supplies an explicit peer address for datagram output. The choice follows the transport model: a connected stream session sends to its established peer, while datagram output needs a destination address. The method does not itself construct HTTP or other application framing.
+`send()` on plain TCP copies bytes into the Network Session's active output FIFO, then attempts to write the head item. A successful short write advances only the confirmed byte count; the remaining suffix stays at the head with its exact offset, ahead of later items. `flush_output()` resumes that FIFO when the transport becomes writable. TLS adapters and datagram output retain their existing paths in this increment; `sendto()` continues to supply an explicit peer address and is not routed through the stream FIFO. The Network layer does not construct HTTP or other application framing.
+
+### Protocol output staging
+
+A stateful Protocol can stage opaque output items on `network_protocol_session`. The queue preserves enqueue order and supports individual `take_output()` or ownership-preserving bulk transfer with `take_output_queue()`:
+
+```text
+Protocol parser / application callback
+              |
+       enqueue_output(bytes)
+              |
+              v
+  network_protocol_session
+       ordered FIFO queue
+        /             \
+   data item       control marker
+        |          /           \
+        |   close_after_flush   abort
+        \          |           /
+         \         |          /
+             take_output()
+                  |
+          ownership transfers
+                  v
+       Network output pump / caller
+                  |
+       adapter-specific write progress
+```
+
+- `enqueue_output()` copies the supplied bytes; the Protocol Session owns the queued copy. The Network layer treats payload bytes as opaque.
+- `queue_close_after_flush()` appends a marker after previously queued data and rejects later enqueue operations. The eventual output pump must wait until all preceding transport output has drained before closing.
+- `queue_abort()` discards items that have not yet been taken and replaces them with one abort marker. It cannot revoke an item already transferred to the output pump.
+- `take_output()` transfers one item; `take_output_queue()` splices the staged FIFO into the Network Session without copying payload buffers.
+- For plain TCP, the Network Session owns the active FIFO and tracks the exact unsent offset. `flush_output()` resumes from that offset and preserves FIFO ordering across short writes.
+- TLS ciphertext retention and epoll/IOCP writable completion integration remain subsequent gates; this increment does not claim asynchronous completion for TLS adapters.
+
+
+For the plain-TCP path, the transfer and continuation boundary is:
+
+```text
+network_protocol_session staging FIFO
+             |
+      take_output_queue()
+       (list::splice)
+             |
+             v
+network_session active FIFO
+       [front item + offset]
+             |
+       server_socket::send()
+       short write: offset += cbsent
+             |
+       flush_output() on writable progress
+             |
+             v
+       next item, in FIFO order
+```
+
+The writable-progress caller is deliberately explicit here. The epoll writable-interest and IOCP overlapped-send integrations are later TG-02-04 increments; this gate establishes the queue and continuation contract without claiming those event paths are already connected.
+
+The distinction between Protocol output and transport progress is intentional: a Protocol creates opaque application bytes, while the selected socket adapter is responsible for TLS record generation and any ciphertext that remains unwritten.
 
 ### Lifetime and close
 
@@ -143,9 +212,13 @@ When a stream Session is closed, `session_closed()` retires the adapter-owned so
 
 These deterministic checks cover manager/lookup/queue/callback ownership plus the stream and datagram IOCP operation pins. The test-side retirement diagram is maintained in `test/testcase/net/gpt/session/testcase_network_session_lifetime.cpp`. Linux stale-event/FD-reuse behavior is exercised separately by `testcase_network_epoll_fd_reuse()` in `test/testcase/net/gpt/linux/testcase_network_epoll_fd_reuse.cpp`: it queues two loopback TCP readiness events, retires one registration, reuses its numeric fd for a replacement connection, and verifies that the old event cannot be delivered as readiness for the replacement descriptor registration. The server-wide IOCP completion drain is coordinated by `network_server::close()`; its runtime verification is recorded with the server shutdown regressions.
 
-### Session extensions
+### Protocol binding and Session extensions
 
-`get_session_data()` exposes application/session key-value state without forcing application data into the generic transport buffers. `get_http2_session()` exposes optional HTTP/2-specific state; generic TCP/TLS sessions do not require it.
+`network_session::bind_protocol()` retains one selected `network_protocol` and asks its factory for an optional `network_protocol_session`. A stateless Protocol returns a null Protocol Session; a stateful Protocol returns a newly allocated object exclusively owned by the Network Session. Rebinding the same Protocol is idempotent; binding a different Protocol is rejected. The Network Session destroys its Protocol Session before releasing the retained Protocol reference.
+
+A Protocol Session owns its subordinate `network_session_data` children. `add_session_data()` transfers ownership only on success; `remove_session_data()` detaches and destroys the exact child after releasing the collection lock; `clear_session_data()` destroys all remaining children. The child collection is allocated only when the first item is added.
+
+For stream Sessions, `network_session::consume()` selects a Protocol from queued raw bytes, binds it once, and routes later messages through the retained Protocol even after registry removal. It passes the optional Protocol Session to the session-aware `read_stream()` overload. `network_protocol_session::process()` serializes parser calls for that binding; the base session-aware overload delegates to the legacy parser signature so existing stateless and legacy Protocol implementations remain compatible. The parser reports `protocol_state_t` progress and an exact consumed byte prefix for `complete`; incomplete states retain all input, while trailing bytes after a completed message remain queued for the next framing pass. UDP/DTLS still use the existing per-datagram selection path; peer identity must be carried into the processing contract before a shared listener can safely bind peer-specific state. The existing `get_session_data()` application key/value slot remains a separate compatibility value, and `get_http2_session()` remains the HTTP/2 compatibility path pending migration into an HTTP-specific Protocol Session.
 
 ### Real-code example: session as the application send boundary
 

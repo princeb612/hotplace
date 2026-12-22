@@ -769,29 +769,28 @@ void test_get_tlsclient() {
                         }
                     }
                 } else {
-                    network_protocol_group group;
-                    http_protocol http;
-                    network_stream stream_read;
-                    network_stream stream_interpreted;
-                    group.add(&http);
-
+                    std::string response_bytes;
                     ret = cli.read(buf, sizeof(buf), &sizeread);
-                    stream_read.produce((byte_t*)buf, sizeread);
+                    if (sizeread) {
+                        response_bytes.append(buf, sizeread);
+                    }
                     while (errorcode_t::more_data == ret) {
                         ret = cli.more(buf, sizeof(buf), &sizeread);
-                        stream_read.produce((byte_t*)buf, sizeread);
+                        if (sizeread) {
+                            response_bytes.append(buf, sizeread);
+                        }
                     }
 
-                    stream_read.write(&group, &stream_interpreted);
-                    network_stream_data* data = nullptr;
-                    stream_interpreted.consume(&data);
-                    if (data) {
+                    basic_stream response_stream;
+                    response_stream.write(response_bytes.data(), response_bytes.size());
+                    network_protocol_parse_result_t parse_result;
+                    const bool transport_eof = (errorcode_t::closed == ret) || (errorcode_t::disconnect == ret);
+                    return_t parsed = http_protocol::read_response_stream(&response_stream, "GET", transport_eof, &parse_result);
+                    if (errorcode_t::success == parsed && protocol_state_t::complete == parse_result.state && parse_result.consumed_size <= response_bytes.size()) {
                         _logger->colorln("response");
                         if (option.verbose) {
-                            _logger->writeln("%.*s", (unsigned)data->size(), (char*)data->content());
+                            _logger->writeln("%.*s", (unsigned)parse_result.consumed_size, response_bytes.data());
                         }
-
-                        data->release();
                     }
                 }
             }  // send

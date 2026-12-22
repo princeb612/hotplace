@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1149            │
-│ Source base : Revision 1149          │
+│ Edition 1 · Revision 1153            │
+│ Source base : Revision 1153          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
@@ -983,3 +983,129 @@ not in this study narrative.
 ```
 
 QUIC is related to the transport/security side but should remain a bounded adjacent topic until its integration with the common server/session model is complete.
+
+
+## Reading the six-stage Network data path
+
+Read the common Network framework as six adjacent processing boundaries.
+The adapter is selected through the common adapter structure: Plain, OpenSSL,
+and Trial are adapter choices beneath the same Net orchestration, not
+independent Network frameworks.
+
+```text
+network_server
+    |
+    v
+network_wire_stream
+    |
+    v
+TLS Adapter (Plain / OpenSSL / Trial)
+    |
+    v
+network_stream
+    |
+    v
+network_protocol
+    |
+    v
+protocol_stream
+    |
+    v
+application callback
+```
+
+### Read direction
+
+Each arrow is a queue handoff. The producer at a boundary places data into
+the next stage's input queue; the next stage consumes that queue according to
+its own framing and ownership rules.
+
+```text
+socket Receive
+    |
+    v
+network_server / network_session coordination
+    |
+    v
+network_wire_stream.get_read_queue().produce(...)
+    |
+    v
+Plain / TLS Adapter consumes Wire input
+    |
+    v
+network_stream.get_read_queue().produce(...)
+    |
+    v
+network_protocol detects and frames
+    |
+    v
+protocol_stream.get_read_queue().produce(...)
+    |
+    v
+application callback
+```
+
+The server coordinates Session lifetime and event scheduling. The socket
+Receive path therefore does not bypass Session coordination to mutate a
+stream queue directly. The adapter boundary converts wire bytes into
+cleartext Network bytes; Protocol processing then converts those bytes into
+complete logical units. A transport read, TLS record, Network buffer, and
+Protocol message are not interchangeable boundaries.
+
+### Send direction
+
+The reverse direction is a separate sequence of output queues and
+transformations:
+
+```text
+application output
+    |
+    v
+protocol_stream.get_send_queue()
+    |
+    v
+network_protocol serializes / frames
+    |
+    v
+network_stream.get_send_queue()
+    |
+    v
+Plain / TLS Adapter prepares wire output
+    |
+    v
+network_wire_stream.get_send_queue()
+    |
+    v
+network_server native socket Send
+```
+
+A queue accessor exposes a stage boundary; it does not erase the stage's
+specific semantics. Wire output carries transport-ready bytes and async Send
+leases. Network output carries cleartext and may carry close/abort
+dispositions. Protocol output carries typed logical output units. Preserve
+FIFO order, partial progress, ownership, and completion/retirement rules
+when following an item across these boundaries.
+
+### Queue ownership and inspection guide
+
+- `network_wire_stream`, `network_stream`, and `protocol_stream` expose
+  the Read and Send queue interfaces through their common stream queue
+  composition.
+- Read-side inspection should follow `get_read_queue()` to identify the
+  producer, consumer, and queue-node lifetime at each stage.
+- Send-side inspection should follow `get_send_queue()` and then the
+  stage-specific preparation/flush or async lease API. The typed Send queues
+  are not one interchangeable untyped list.
+- The shared `network_protocol` describes protocol behavior and may be
+  shared across Sessions. Mutable per-connection protocol state belongs to
+  `network_protocol_session`; do not infer that the shared protocol object
+  owns a per-connection queue.
+- `network_session` coordinates the per-connection handoffs and lifetime.
+  It is not a seventh byte-processing stage.
+
+When studying an implementation, trace both directions through the call
+sites rather than inferring a complete handoff from inheritance or from the
+presence of matching accessor names. In particular, distinguish queue
+operations from the synchronization, lease, partial-progress, and shutdown
+logic owned by each stream.
+

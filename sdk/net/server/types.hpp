@@ -24,10 +24,13 @@ class network_session;
 class network_session_data;
 class network_session_manager;
 class network_stream;
-class network_stream_data;
+class netstream_data;
 class network_protocol;
+class network_protocol_dispatcher;
 class network_protocol_group;
 class server_conf;
+
+typedef network_session_manager net_session_manager;
 
 }  // namespace net
 }  // namespace hotplace

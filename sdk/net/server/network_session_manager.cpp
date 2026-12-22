@@ -15,12 +15,12 @@
 #include <hotplace/sdk/net/basic/openssl/sdk.hpp>
 #include <hotplace/sdk/net/basic/server_socket.hpp>
 #include <hotplace/sdk/net/server/network_server.hpp>
-#include <hotplace/sdk/net/server/network_session.hpp>
+#include <hotplace/sdk/net/server/network_session_manager.hpp>
 
 namespace hotplace {
 namespace net {
 
-network_session_manager::network_session_manager() : _server_conf(nullptr) {}
+network_session_manager::network_session_manager() : _server_conf(nullptr), _datagram_retiring_all(false) {}
 
 network_session_manager::~network_session_manager() { shutdown(); }
 
@@ -122,129 +122,216 @@ return_t network_session_manager::ready_to_close(handle_t event_socket, network_
 }
 
 void network_session_manager::take_all_for_retirement(retirement_batch_t& batch) {
-    critical_section_guard guard(_session_lock);
+    {
+        critical_section_guard guard(_session_lock);
+        _datagram_retiring_all = true;
+        /* Transfer map ownership atomically; Session retirement may wait for a
+         * peer's in-flight DTLS handshake and must not hold the global map lock. */
+        batch.sessions.swap(_session_map);
+        batch.datagram_sessions.swap(_dgram_session_map);
+    }
 
-    /*
-     * A registered entry is still ACTIVE: ready_to_close() marks it RETIRING
-     * and erases it under this same lock. Transfer both maps atomically so
-     * shutdown has one owner for each manager reference.
-     */
-    for (auto& item : _session_map) {
+    for (auto& item : batch.sessions) {
         bool stream_socket = (SOCK_STREAM == item.second->get_server_socket()->socket_type());
         item.second->begin_retirement(stream_socket);
     }
-    for (auto& item : _dgram_session_map) {
+    for (auto& item : batch.datagram_sessions) {
         item.second->begin_retirement(false);
     }
-
-    batch.sessions.swap(_session_map);
-    batch.datagram_sessions.swap(_dgram_session_map);
 }
 
 void network_session_manager::shutdown() {
-    critical_section_guard guard(_session_lock);
-    for (auto& item : _session_map) {
+    retirement_batch_t batch;
+    take_all_for_retirement(batch);
+    for (auto& item : batch.sessions) {
         item.second->release();
     }
-    _session_map.clear();
-    for (auto& item : _dgram_session_map) {
+    for (auto& item : batch.datagram_sessions) {
         item.second->release();
     }
-    _dgram_session_map.clear();
 }
 
 return_t network_session_manager::get_dgram_session(network_session** ptr_session_object, handle_t listen_sock, server_socket* svr_socket,
                                                     socket_context_t* socket_handle) {
-    return_t ret = errorcode_t::success;
-    network_session* session_object = nullptr;
+    if (nullptr == svr_socket || nullptr == ptr_session_object) {
+        return errorcode_t::invalid_parameter;
+    }
+    *ptr_session_object = nullptr;
+    (void)socket_handle;
 
-    __try2 {
-        if (nullptr == svr_socket || nullptr == ptr_session_object) {
-            ret = errorcode_t::invalid_parameter;
-            __leave2;
-        }
-
+    {
         critical_section_guard guard(_session_lock);
-
-        auto pairib = _session_map.emplace(listen_sock, (network_session*)nullptr);
-        if (true == pairib.second) {
-            session_object = new network_session(svr_socket);
-            server_conf* conf = get_server_conf();
-            if (conf) {
-                uint16 udp_bufsize = conf->get(netserver_config_t::serverconf_udp_bufsize);
-                session_object->get_buffer()->set_bufsize(udp_bufsize);  // 0 for default buffer size
-            }
-            pairib.first->second = session_object;
-            if (session_object->get_server_socket()->support_tls()) {
-                session_object->dtls_session_open(listen_sock);
-            } else {
-                session_object->udp_session_open(listen_sock);
-            }
-            *ptr_session_object = session_object;
-        } else {
-            session_object = pairib.first->second;
-            *ptr_session_object = session_object;
+        if (_datagram_retiring_all) {
+            return errorcode_t::invalid_context;
         }
+        auto iter = _session_map.find(listen_sock);
+        if (_session_map.end() != iter) {
+            network_session* session_object = iter->second;
+            session_object->addref();
+            *ptr_session_object = session_object;
+            return errorcode_t::success;
+        }
+    }
 
-        if (session_object) {
+    network_session* candidate = new network_session(svr_socket);
+    server_conf* conf = get_server_conf();
+    if (conf) {
+        uint16 udp_bufsize = conf->get(netserver_config_t::serverconf_udp_bufsize);
+        candidate->get_buffer()->set_bufsize(udp_bufsize);  // 0 for default buffer size
+        candidate->_datagram_peer_options.peer_idle_timeout_seconds = conf->get(netserver_config_t::serverconf_peer_state_idle_timeout);
+        candidate->_datagram_peer_options.peer_max_entries = conf->get(netserver_config_t::serverconf_peer_state_max_entries);
+    }
+
+    return_t ret = candidate->get_server_socket()->support_tls() ? candidate->dtls_session_open(listen_sock) : candidate->udp_session_open(listen_sock);
+    if (errorcode_t::success != ret) {
+        candidate->release();
+        return ret;
+    }
+
+    network_session* session_object = nullptr;
+    bool rejected = false;
+    {
+        critical_section_guard guard(_session_lock);
+        if (_datagram_retiring_all) {
+            rejected = true;
+        } else {
+            auto pairib = _session_map.emplace(listen_sock, candidate);
+            if (pairib.second) {
+                session_object = candidate;  // the initial reference belongs to the manager
+                candidate = nullptr;
+            } else {
+                session_object = pairib.first->second;
+            }
             session_object->addref();
         }
     }
-    __finally2 {}
+    if (candidate) {
+        candidate->release();
+    }
+    if (rejected) {
+        return errorcode_t::invalid_context;
+    }
 
-    return ret;
+    *ptr_session_object = session_object;
+    return errorcode_t::success;
 }
 
 return_t network_session_manager::get_dgram_cookie_session(network_session** ptr_session_object, handle_t listen_sock, const sockaddr_storage_t* addr,
                                                            server_socket* svr_socket, socket_context_t* socket_handle) {
-    return_t ret = errorcode_t::success;
+    if (nullptr == addr || nullptr == svr_socket || nullptr == ptr_session_object) {
+        return errorcode_t::invalid_parameter;
+    }
+    *ptr_session_object = nullptr;
+    (void)socket_handle;
+
+    binary_t cookie;
+    generate_cookie_sockaddr(cookie, (sockaddr*)addr, sizeof(sockaddr_storage_t));
+
     network_session* session_object = nullptr;
-
-    __try2 {
-        if (nullptr == addr || nullptr == svr_socket || nullptr == ptr_session_object) {
-            ret = errorcode_t::invalid_parameter;
-            __leave2;
-        }
-
+    {
         critical_section_guard guard(_session_lock);
-
-        binary_t cookie;
-        generate_cookie_sockaddr(cookie, (sockaddr*)addr, sizeof(sockaddr_storage_t));
-
-        auto pairib = _dgram_session_map.emplace(cookie, (network_session*)nullptr);
-        if (true == pairib.second) {
-            session_object = new network_session(svr_socket, addr);
-            server_conf* conf = get_server_conf();
-            if (conf) {
-                uint16 udp_bufsize = conf->get(netserver_config_t::serverconf_udp_bufsize);
-                session_object->get_buffer()->set_bufsize(udp_bufsize);  // 0 for default buffer size
-            }
-            pairib.first->second = session_object;
-            session_object->dtls_session_open(listen_sock, cookie);
-            session_object->dtls_session_handshake();
-            *ptr_session_object = session_object;
-        } else {
-            session_object = pairib.first->second;
-            session_object->dtls_session_handshake();
-            *ptr_session_object = session_object;
+        if (_datagram_retiring_all) {
+            return errorcode_t::invalid_context;
         }
-
-#if defined DEBUG
-        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
-            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_produce, [&](basic_stream& dbs) -> void {
-                std::string address;
-                sockaddr_string(*addr, address);
-                dbs.println("> session %p address %s cookie %s", session_object, address.c_str(), base16_encode(cookie).c_str());
-            });
-        }
-#endif
-
-        if (session_object) {
+        auto iter = _dgram_session_map.find(cookie);
+        if (_dgram_session_map.end() != iter) {
+            session_object = iter->second;
             session_object->addref();
         }
     }
-    __finally2 {}
-    return ret;
+
+    if (nullptr == session_object) {
+        network_session* candidate = new network_session(svr_socket, addr);
+        server_conf* conf = get_server_conf();
+        if (conf) {
+            uint16 udp_bufsize = conf->get(netserver_config_t::serverconf_udp_bufsize);
+            candidate->get_buffer()->set_bufsize(udp_bufsize);  // 0 for default buffer size
+            candidate->_datagram_peer_options.peer_idle_timeout_seconds = conf->get(netserver_config_t::serverconf_peer_state_idle_timeout);
+            candidate->_datagram_peer_options.peer_max_entries = conf->get(netserver_config_t::serverconf_peer_state_max_entries);
+        }
+
+        return_t open_result = candidate->dtls_session_open(listen_sock, cookie);
+        if (errorcode_t::success != open_result) {
+            candidate->release();
+            return open_result;
+        }
+
+        bool rejected = false;
+        {
+            critical_section_guard guard(_session_lock);
+            if (_datagram_retiring_all) {
+                rejected = true;
+            } else {
+                auto pairib = _dgram_session_map.emplace(cookie, candidate);
+                if (pairib.second) {
+                    session_object = candidate;  // the initial reference belongs to the manager
+                    candidate = nullptr;
+                } else {
+                    session_object = pairib.first->second;
+                }
+                session_object->addref();
+            }
+        }
+        if (candidate) {
+            candidate->release();
+        }
+        if (rejected) {
+            return errorcode_t::invalid_context;
+        }
+    }
+
+    return_t ret = session_object->dtls_session_handshake();
+    if (errorcode_t::success != ret) {
+        network_session* manager_reference = nullptr;
+        ready_to_close_dgram(addr, session_object, &manager_reference);
+        if (manager_reference) {
+            manager_reference->release();
+        }
+        session_object->release();
+        return ret;
+    }
+
+#if defined DEBUG
+    if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+        trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_produce, [&](basic_stream& dbs) -> void {
+            std::string address;
+            sockaddr_string(*addr, address);
+            dbs.println("> session %p address %s cookie %s", session_object, address.c_str(), base16_encode(cookie).c_str());
+        });
+    }
+#endif
+
+    *ptr_session_object = session_object;
+    return errorcode_t::success;
+}
+
+return_t network_session_manager::ready_to_close_dgram(const sockaddr_storage_t* addr, network_session* expected_session, network_session** ptr_session_object) {
+    if (nullptr == addr || nullptr == expected_session || nullptr == ptr_session_object) {
+        return errorcode_t::invalid_parameter;
+    }
+    *ptr_session_object = nullptr;
+
+    binary_t cookie;
+    generate_cookie_sockaddr(cookie, (sockaddr*)addr, sizeof(sockaddr_storage_t));
+
+    network_session* session_object = nullptr;
+    {
+        critical_section_guard guard(_session_lock);
+        auto iter = _dgram_session_map.find(cookie);
+        if (_dgram_session_map.end() == iter) {
+            return errorcode_t::not_found;
+        }
+        if (iter->second != expected_session) {
+            return errorcode_t::invalid_context;
+        }
+        session_object = iter->second;
+        _dgram_session_map.erase(iter);
+    }
+
+    /* The map reference is transferred even if another retirement already won. */
+    session_object->begin_retirement(false);
+    *ptr_session_object = session_object;
+    return errorcode_t::success;
 }
 
 }  // namespace net

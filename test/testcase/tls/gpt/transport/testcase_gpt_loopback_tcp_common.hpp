@@ -19,6 +19,7 @@ struct test_network_server_retirement_state {
     std::atomic<uint32> tls_read_result;
     std::atomic<socket_context_t*> transport;
     std::atomic<tls_session*> session;
+    std::atomic<network_session*> network;
     std::atomic<socket_t> accepted_fd;
     std::atomic<uint16> listen_port;
     std::atomic<uint32> disconnect_count;
@@ -28,6 +29,7 @@ struct test_network_server_retirement_state {
         : tls_read_result(static_cast<uint32>(errorcode_t::unexpected)),
           transport(nullptr),
           session(nullptr),
+          network(nullptr),
           accepted_fd(INVALID_SOCKET),
           listen_port(0),
           disconnect_count(0),
@@ -84,13 +86,15 @@ class test_network_server_socket : public trial_tls_server_socket {
         auto socket_info = static_cast<netsocket_t*>(data_array[0]);
         if ((nullptr != socket_info) && (nullptr != socket_info->event_handle) && (nullptr != socket_info->event_handle->handle.session)) {
             auto session = socket_info->event_handle->handle.session;
-            // Keep the test's observation pointer alive independently of the
-            // network_session/socket_context_t owner, which may be released
-            // by the event-loop thread as soon as session_closed() runs.
+            auto network = socket_info->event_handle->owner_session.load(std::memory_order_acquire);
+            // The network_server retains the Network Session while the
+            // event loop is active; the test uses this observation pointer
+            // only before server.close() retires that Session.
             session->addref();
             state->accepted_fd.store(socket_info->event_handle->fd, std::memory_order_release);
             state->transport.store(socket_info->event_handle, std::memory_order_release);
             state->session.store(session, std::memory_order_release);
+            state->network.store(network, std::memory_order_release);
             state->connected.signal();
         }
     } else if (multiplexer_event_type_t::mux_disconnect == type) {

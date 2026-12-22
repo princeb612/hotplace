@@ -94,15 +94,9 @@ bool openssl_dtls_server_socket::support_tls() const { return true; }
 
 openssl_tls* openssl_dtls_server_socket::get_openssl_tls() { return _tls; }
 
-int openssl_dtls_server_socket::addref() {
-    _tls->addref();
-    return basic_socket::addref();
-}
+int openssl_dtls_server_socket::addref() { return basic_socket::addref(); }
 
-int openssl_dtls_server_socket::release() {
-    _tls->release();
-    return basic_socket::release();
-}
+int openssl_dtls_server_socket::release() { return basic_socket::release(); }
 
 uint32 openssl_dtls_server_socket::get_scheme() const { return socket_scheme_dtls | socket_scheme_openssl | socket_scheme_server; }
 

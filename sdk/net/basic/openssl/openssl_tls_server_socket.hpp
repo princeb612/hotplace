@@ -63,6 +63,8 @@ class HOTPLACE_NET_API openssl_tls_server_socket : public naive_tcp_server_socke
      * @param[out] cbsent - (size_t*)
      */
     virtual return_t send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbsent);
+    virtual return_t prepare_send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbprepared);
+    virtual return_t flush_send(socket_context_t* handle, bool* drained);
 
     /**
      * @override

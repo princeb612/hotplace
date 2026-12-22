@@ -12,6 +12,7 @@
 
 #include <hotplace/sdk/io/string/string.hpp>
 #include <hotplace/sdk/net/http/hpack/hpack_dynamic_table.hpp>
+#include <hotplace/sdk/net/http/http1/http_protocol.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
 #include <hotplace/sdk/net/http/http_resource.hpp>
@@ -52,9 +53,9 @@ return_t http_request::open(const char* request, size_t size_request, uint32 fla
         std::string uri;
 
         if (1 == get_version()) {
-            open_h1(request, size_request, flags);
+            ret = open_h1(request, size_request, flags);
         } else if (2 == get_version()) {
-            open_h2(request, size_request, flags);
+            ret = open_h2(request, size_request, flags);
         }
     }
     __finally2 {}
@@ -68,6 +69,8 @@ return_t http_request::open_h1(const char* request, size_t size_request, uint32 
 
     __try2 {
         std::string uri;
+        std::string transfer_encoding;
+        size_t transfer_encoding_fields = 0;
         size_t pos = 0;
 
         /*
@@ -113,6 +116,13 @@ return_t http_request::open_h1(const char* request, size_t size_request, uint32 
                         _uri.open(uri);
                     } else {
                         std::string remain = tokenize(str, "\r\n", tpos);  // std::string remain = str.substr(tpos);
+                        if (0 == stricmp(token.c_str(), "Transfer-Encoding")) {
+                            if (transfer_encoding_fields) {
+                                transfer_encoding += ", ";
+                            }
+                            transfer_encoding += remain;
+                            ++transfer_encoding_fields;
+                        }
                         _header.add(token, remain);
                     }
                 }
@@ -122,7 +132,27 @@ return_t http_request::open_h1(const char* request, size_t size_request, uint32 
             line++;
         } while (false == token.empty());
 
-        if (size_request > pos) {
+        if (transfer_encoding_fields) {
+            size_t begin = 0;
+            size_t end = transfer_encoding.size();
+            while (begin < end && (' ' == transfer_encoding[begin] || '\t' == transfer_encoding[begin])) {
+                ++begin;
+            }
+            while (end > begin && (' ' == transfer_encoding[end - 1] || '\t' == transfer_encoding[end - 1])) {
+                --end;
+            }
+            const std::string coding = transfer_encoding.substr(begin, end - begin);
+            if (0 != stricmp(coding.c_str(), "chunked")) {
+                ret = errorcode_t::not_supported;
+                __leave2;
+            }
+
+            const std::string message(request, size_request);
+            ret = detail::decode_http1_chunked_body(message, pos, &_content);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        } else if (size_request > pos) {
             _content.assign(request + pos, size_request - pos);
         }
 

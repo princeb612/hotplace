@@ -13,6 +13,8 @@
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/basic/trial/tls_composer.hpp>
 #include <hotplace/sdk/net/basic/trial/trial_tls_server_socket.hpp>
+#include <hotplace/sdk/net/server/network_session.hpp>
+#include <hotplace/sdk/net/server/network_wire_stream.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_new_session_ticket.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_alert.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_application_data.hpp>
@@ -20,6 +22,7 @@
 #include <hotplace/sdk/net/tls/tls/tls.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
+#include <utility>
 
 namespace hotplace {
 namespace net {
@@ -65,15 +68,7 @@ return_t trial_tls_server_socket::tls_accept(socket_context_t** handle, socket_t
                     });
                 }
 #endif
-                size_t sent = 0;
-                return_t ret = naive_tcp_server_socket::send(ctx, (char*)bin.data(), bin.size(), &sent);
-                if (errorcode_t::success != ret) {
-                    return ret;
-                }
-                if (sent != bin.size()) {
-                    return errorcode_t::send_failure;
-                }
-                return errorcode_t::success;
+                return send_wire_data(ctx, bin);
             };
             auto lambda = [lambda_send](tls_session* sess, uint32 status) -> return_t {
                 return sess->get_tls_composer()->session_status_changed(status, from_server, 1000, lambda_send);
@@ -146,14 +141,8 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
                 // with bad_format/handshake_failure as well as verification_failure.
                 // Flush every locally generated fatal alert before retiring the session.
                 if ((errorcode_t::success != read_ret) && tls13_stream && (false == session->is_terminal()) && session->has_alert(from_client, tls_alertlevel_t::fatal)) {
-                    return_t alert_ret = tls_flush_alerts(session, from_client, from_server, [this, handle](binary_t& wire) -> return_t {
-                        size_t sent = 0;
-                        return_t send_ret = naive_tcp_server_socket::send(handle, (char*)wire.data(), wire.size(), &sent);
-                        if (errorcode_t::success != send_ret) {
-                            return send_ret;
-                        }
-                        return (sent == wire.size()) ? errorcode_t::success : errorcode_t::send_failure;
-                    });
+                    return_t alert_ret =
+                        tls_flush_alerts(session, from_client, from_server, [this, handle](binary_t& wire) -> return_t { return send_wire_data(handle, wire); });
                     session->mark_terminal();
                     session->reset_session_status();
                     if (errorcode_t::success != alert_ret) {
@@ -170,8 +159,23 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
         if (tls_stream) {
             // Serialize TLS stream parsing and alert-record writes against
             // concurrent application-record serialization in both versions.
-            critical_section_guard io_guard(session->get_tls_io_lock());
-            ret = read_and_produce();
+            {
+                critical_section_guard io_guard(session->get_tls_io_lock());
+                ret = read_and_produce();
+            }
+            /*
+             * Control ciphertext is queued while the TLS I/O lock is held.
+             * Wait only after releasing it: an already-reserved IOCP plaintext
+             * preparation may need that lock before it can submit the queued
+             * Wire head. The Wire FIFO keeps the control flight ahead of it.
+             */
+            network_session* owner = handle->owner_session.load();
+            if (owner && owner->is_server_managed()) {
+                return_t control_ret = owner->wait_control_wire();
+                if (errorcode_t::success != control_ret) {
+                    ret = control_ret;
+                }
+            }
         } else {
             ret = read_and_produce();
         }
@@ -187,7 +191,80 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
     return ret;
 }
 
+return_t trial_tls_server_socket::send_wire_data(socket_context_t* handle, const binary_t& wire) {
+    if (nullptr == handle) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    /*
+     * Once attached, Network Server owns native Wire progression and its
+     * completion lifetime. Keep the direct synchronous path only for the
+     * pre-Session bootstrap/standalone adapter case.
+     */
+    network_session* owner = handle->owner_session.load();
+    if (handle->session_attached.load()) {
+        if (nullptr == owner) {
+            return errorcode_t::invalid_context;
+        }
+        if (owner->is_server_managed()) {
+            return owner->queue_control_wire(wire);
+        }
+    }
+
+    network_wire_stream* wire_stream = nullptr;
+    return_t ret = handle->ensure_wire_stream(&wire_stream);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+    ret = wire_stream->enqueue_send(wire);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    bool drained = false;
+    while (false == drained) {
+        ret = wire_stream->flush_send(
+            [this, handle](const char* data, size_t size, size_t* sent) -> return_t { return naive_tcp_server_socket::send(handle, data, size, sent); }, &drained);
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        if (drained) {
+            break;
+        }
+        ret = wait_socket(handle->fd, get_wto(), SOCK_WAIT_WRITABLE);
+        if (errorcode_t::success != ret) {
+            break;
+        }
+    }
+    return ret;
+}
+
+return_t trial_tls_server_socket::flush_send(socket_context_t* handle, bool* drained) {
+    if ((nullptr == handle) || (nullptr == drained)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    if (nullptr == handle->wire_stream) {
+        *drained = true;
+        return errorcode_t::success;
+    }
+    return_t ret = handle->wire_stream->flush_send(
+        [this, handle](const char* data, size_t size, size_t* sent) -> return_t { return naive_tcp_server_socket::send(handle, data, size, sent); }, drained);
+    if (errorcode_t::success != ret) {
+        retire_transport(handle);
+    }
+    return ret;
+}
+
 return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbsent) {
+    return send_application_data(handle, ptr_data, size_data, cbsent, false);
+}
+
+return_t trial_tls_server_socket::prepare_send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbprepared) {
+    return send_application_data(handle, ptr_data, size_data, cbprepared, true);
+}
+
+return_t trial_tls_server_socket::send_application_data(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbsent, bool prepare_only) {
     return_t ret = errorcode_t::success;
     if (nullptr != cbsent) {
         *cbsent = 0;
@@ -215,21 +292,17 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
                     __leave2;
                 }
 
-                auto send_wire = [this, handle](tls_session*, binary_t& wire) -> return_t {
-                    size_t sent = 0;
-                    return_t wire_ret = naive_tcp_server_socket::send(handle, (char*)wire.data(), wire.size(), &sent);
-                    if (errorcode_t::success != wire_ret) {
-                        return wire_ret;
-                    }
-                    if (sent != wire.size()) {
-                        return errorcode_t::send_failure;
-                    }
-                    return errorcode_t::success;
-                };
+                auto send_wire = [this, handle](tls_session*, binary_t& wire) -> return_t { return send_wire_data(handle, wire); };
 
                 bool peer_renegotiation_pending = false;
                 bool application_transport_attempted = false;
                 auto send_record = [&]() -> return_t {
+                    network_wire_stream* wire_stream = nullptr;
+                    return_t send_ret = handle->ensure_wire_stream(&wire_stream);
+                    if (errorcode_t::success != send_ret) {
+                        return send_ret;
+                    }
+
                     binary_t bin;
                     tls_record_application_data record(session, (byte_t*)ptr_data, size_data);
                     return_t write_ret = record.write(from_server, bin);
@@ -237,16 +310,24 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
                         return write_ret;
                     }
 
-                    size_t sent = 0;
                     application_transport_attempted = true;
-                    return_t wire_ret = naive_tcp_server_socket::send(handle, (char*)bin.data(), bin.size(), &sent);
-                    if (errorcode_t::success != wire_ret) {
-                        return wire_ret;
+                    send_ret = wire_stream->enqueue_send(std::move(bin));
+                    if (errorcode_t::success != send_ret) {
+                        return send_ret;
                     }
-                    if (sent != bin.size()) {
-                        return errorcode_t::send_failure;
+
+                    if (prepare_only) {
+                        // IOCP owns native transport progress. Keep the exact
+                        // ciphertext in the adapter FIFO for its async lease.
+                        return errorcode_t::success;
                     }
-                    return errorcode_t::success;
+
+                    // Preserve synchronous callers' one-shot nonblocking
+                    // progress attempt and explicit flush continuation.
+                    bool drained = false;
+                    return wire_stream->flush_send(
+                        [this, handle](const char* data, size_t size, size_t* sent) -> return_t { return naive_tcp_server_socket::send(handle, data, size, sent); },
+                        &drained);
                 };
 
                 auto send_application_data = [&]() -> return_t {
@@ -270,6 +351,14 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
                 send_ret = send_application_data();
 
                 if (peer_renegotiation_pending) {
+                    // A preparation-only caller cannot synchronously drive a
+                    // TLS 1.2 handshake flight. Leave it to the adapter's
+                    // synchronous control path rather than mixing it with the
+                    // queued application-data completion path.
+                    if (prepare_only) {
+                        send_ret = errorcode_t::not_supported;
+                        __leave2;
+                    }
                     // Join a peer-initiated exchange; do not send application
                     // data under the old connection state.
                     renegotiation_attempted = true;
@@ -286,6 +375,11 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
                         send_ret = errorcode_t::handshake_failure;
                     }
                 } else if ((errorcode_t::exceed == send_ret) && tls12_stream) {
+                    if (prepare_only) {
+                        // Record-number exhaustion requires a synchronous
+                        // renegotiation flight; do not start it from IOCP prep.
+                        __leave2;
+                    }
                     if (session->is_terminal()) {
                         send_ret = errorcode_t::disconnect;
                         retire_transport(handle);
@@ -326,7 +420,7 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
                 }
 
                 if (errorcode_t::success != send_ret) {
-                    if (tls12_stream && (session->is_terminal() || renegotiation_attempted || application_transport_attempted)) {
+                    if (session->is_terminal() || renegotiation_attempted || application_transport_attempted) {
                         retire_transport(handle);
                     }
                     __leave2;
@@ -340,14 +434,23 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
         };
 
         if (tls12_stream) {
-            // The coordinator is held across the wait, but the shared I/O lock
-            // is not; this prevents duplicate HelloRequest attempts without
-            // blocking the receive thread.
+            // The coordinator serializes the TLS 1.2 renegotiation flight,
+            // while the shared I/O lock is released before waiting for Wire
+            // completion. This prevents duplicate HelloRequest attempts.
             critical_section_guard application_send_guard(session->get_application_send_lock());
             ret = send_impl();
         } else {
             // Preserve the pre-existing TLS 1.3/DTLS send path.
             ret = send_impl();
+        }
+
+        network_session* owner = handle->owner_session.load();
+        if (owner && owner->is_server_managed()) {
+            return_t control_ret = owner->wait_control_wire();
+            if (errorcode_t::success != control_ret) {
+                ret = control_ret;
+                retire_transport(handle);
+            }
         }
     }
     __finally2 {}
@@ -357,6 +460,7 @@ return_t trial_tls_server_socket::send(socket_context_t* handle, const char* ptr
 return_t trial_tls_server_socket::issue_new_session_ticket(socket_context_t* handle) {
     return_t ret = errorcode_t::success;
     tls_record* record = nullptr;
+    tls_session* tls_handle = (handle ? handle->handle.session : nullptr);
     __try2 {
         if (nullptr == handle) {
             ret = errorcode_t::invalid_parameter;
@@ -412,11 +516,7 @@ return_t trial_tls_server_socket::issue_new_session_ticket(socket_context_t* han
             __leave2;
         }
 
-        size_t sent = 0;
-        ret = naive_tcp_server_socket::send(handle, (char*)wire.data(), wire.size(), &sent);
-        if ((errorcode_t::success == ret) && (sent != wire.size())) {
-            ret = errorcode_t::send_failure;
-        }
+        ret = send_wire_data(handle, wire);
         if (errorcode_t::success != ret) {
             // The ticket and record sequence may already have been committed
             // locally. A failed transport write makes this connection unusable.
@@ -427,6 +527,14 @@ return_t trial_tls_server_socket::issue_new_session_ticket(socket_context_t* han
     __finally2 {
         if (record) {
             record->release();
+        }
+    }
+    network_session* owner = handle ? handle->owner_session.load() : nullptr;
+    if (errorcode_t::success == ret && owner && owner->is_server_managed()) {
+        ret = owner->wait_control_wire();
+        if (errorcode_t::success != ret && tls_handle) {
+            tls_handle->mark_terminal();
+            retire_transport(handle);
         }
     }
     return ret;
@@ -451,18 +559,20 @@ return_t trial_tls_server_socket::request_post_handshake_auth(socket_context_t* 
             __leave2;
         }
 
-        ret = session->get_tls_composer()->request_post_handshake_auth(request_context, configure, [this, handle](tls_session*, binary_t& wire) -> return_t {
-            size_t sent = 0;
-            return_t send_ret = naive_tcp_server_socket::send(handle, (char*)wire.data(), wire.size(), &sent);
-            if (errorcode_t::success != send_ret) {
-                return send_ret;
+        bool control_send_requested = false;
+        ret = session->get_tls_composer()->request_post_handshake_auth(request_context, configure,
+                                                                       [this, handle, &control_send_requested](tls_session*, binary_t& wire) -> return_t {
+                                                                           control_send_requested = true;
+                                                                           return send_wire_data(handle, wire);
+                                                                       });
+        if (errorcode_t::success == ret) {
+            network_session* owner = handle->owner_session.load();
+            if (owner && owner->is_server_managed()) {
+                ret = owner->wait_control_wire();
             }
-            if (sent != wire.size()) {
-                return errorcode_t::send_failure;
-            }
-            return errorcode_t::success;
-        });
-        if ((errorcode_t::success != ret) && session->is_terminal()) {
+        }
+        if ((errorcode_t::success != ret) && (session->is_terminal() || control_send_requested)) {
+            session->mark_terminal();
             retire_transport(handle);
         }
     }

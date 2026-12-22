@@ -13,6 +13,7 @@
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/net/http/http1/http_protocol.hpp>
 #include <limits>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -27,8 +28,11 @@ class http_message_framing {
         size_t content_length;
         bool has_transfer_encoding;
         std::vector<std::string> transfer_codings;
+        bool has_expect_100_continue;
+        bool has_unsupported_expectation;
 
-        framing_headers_t() : has_content_length(false), content_length(0), has_transfer_encoding(false) {}
+        framing_headers_t()
+            : has_content_length(false), content_length(0), has_transfer_encoding(false), has_expect_100_continue(false), has_unsupported_expectation(false) {}
     };
 
     enum chunked_parse_state_t {
@@ -40,14 +44,56 @@ class http_message_framing {
    public:
     explicit http_message_framing(const std::string& message) : message_(message) {}
 
-    void parse(size_t header_end, size_t stream_size, size_t* request_size, protocol_state_t* state) const {
+    void parse(size_t header_end, size_t stream_size, size_t* consumed_size, protocol_state_t* state, bool response_mode, const std::string& request_method, bool eof,
+               bool* stop_after_message) const {
+        if (stop_after_message) {
+            *stop_after_message = false;
+        }
         framing_headers_t headers;
-        if (false == parse_framing_headers(header_end, &headers)) {
+        if (false == parse_framing_headers(header_end, &headers, false == response_mode)) {
             *state = protocol_state_t::forged;
             return;
         }
 
         const size_t body_begin = header_end + 4;
+
+        if (response_mode) {
+            const size_t status_line_end = message_.find("\r\n");
+            if (std::string::npos == status_line_end || status_line_end > header_end) {
+                *state = protocol_state_t::forged;
+                return;
+            }
+
+            const std::string status_line = message_.substr(0, status_line_end);
+            const size_t version_end = status_line.find(' ');
+            size_t status_begin = (std::string::npos == version_end) ? std::string::npos : version_end + 1;
+            size_t status_end = (std::string::npos == status_begin) ? std::string::npos : status_line.find(' ', status_begin);
+            if (std::string::npos == status_end) {
+                status_end = status_line.size();
+            }
+
+            size_t status_code = 0;
+            if (std::string::npos == version_end || 0 != status_line.compare(0, 5, "HTTP/") || std::string::npos == status_begin || 3 != status_end - status_begin ||
+                false == parse_http_decimal(status_line.substr(status_begin, status_end - status_begin), &status_code) || status_code < 100 || status_code > 599) {
+                *state = protocol_state_t::forged;
+                return;
+            }
+
+            const std::string method = lowercase_http_token(request_method);
+            const bool response_to_head = ("head" == method);
+            const bool response_to_connect = ("connect" == method && 200 <= status_code && status_code < 300);
+            if (stop_after_message) {
+                *stop_after_message = (101 == status_code) || response_to_connect;
+            }
+            const bool response_without_content =
+                response_to_head || (100 <= status_code && status_code < 200) || 204 == status_code || 304 == status_code || response_to_connect;
+            if (response_without_content) {
+                *consumed_size = body_begin;
+                *state = protocol_state_t::complete;
+                return;
+            }
+        }
+
         if (headers.has_transfer_encoding) {
             size_t chunked_count = 0;
             for (size_t i = 0; i < headers.transfer_codings.size(); ++i) {
@@ -69,8 +115,10 @@ class http_message_framing {
             if (chunked_invalid == chunked_state) {
                 *state = protocol_state_t::forged;
             } else if (chunked_complete == chunked_state) {
-                *request_size = framed_size;
+                *consumed_size = framed_size;
                 *state = protocol_state_t::complete;
+            } else if (false == response_mode && headers.has_expect_100_continue && false == headers.has_unsupported_expectation && is_http11_request()) {
+                *state = protocol_state_t::header;
             }
             return;
         }
@@ -83,14 +131,39 @@ class http_message_framing {
 
             const size_t message_size = body_begin + headers.content_length;
             if (message_size <= stream_size) {
-                *request_size = message_size;
+                *consumed_size = message_size;
+                *state = protocol_state_t::complete;
+            } else if (false == response_mode && 0 < headers.content_length && headers.has_expect_100_continue && false == headers.has_unsupported_expectation &&
+                       is_http11_request()) {
+                *state = protocol_state_t::header;
+            }
+            return;
+        }
+
+        if (response_mode) {
+            if (eof) {
+                *consumed_size = stream_size;
                 *state = protocol_state_t::complete;
             }
             return;
         }
 
-        *request_size = body_begin;
+        *consumed_size = body_begin;
         *state = protocol_state_t::complete;
+    }
+
+    return_t decode_chunked_body(size_t body_begin, std::string* decoded_body) const {
+        if (nullptr == decoded_body) {
+            return errorcode_t::invalid_parameter;
+        }
+        decoded_body->clear();
+        size_t message_size = 0;
+        const chunked_parse_state_t state = parse_chunked_body(body_begin, &message_size, decoded_body);
+        if (chunked_complete == state) {
+            return errorcode_t::success;
+        }
+        decoded_body->clear();
+        return (chunked_invalid == state) ? errorcode_t::bad_data : errorcode_t::more_data;
     }
 
    private:
@@ -161,6 +234,41 @@ class http_message_framing {
             }
         }
         return result;
+    }
+
+    static bool parse_http_expectation_list(const std::string& value, framing_headers_t* headers) {
+        bool valid = (nullptr != headers);
+        size_t item_begin = 0;
+        while (valid && item_begin <= value.size()) {
+            size_t item_end = value.find(',', item_begin);
+            if (std::string::npos == item_end) {
+                item_end = value.size();
+            }
+            const std::string item = trim_http_ows(value.substr(item_begin, item_end - item_begin));
+            if (item.empty()) {
+                valid = false;
+                break;
+            }
+            if ("100-continue" == lowercase_http_token(item)) {
+                headers->has_expect_100_continue = true;
+            } else {
+                headers->has_unsupported_expectation = true;
+            }
+            if (item_end == value.size()) {
+                break;
+            }
+            item_begin = item_end + 1;
+        }
+        return valid;
+    }
+
+    bool is_http11_request() const {
+        const size_t line_end = message_.find("\r\n");
+        if (std::string::npos == line_end) {
+            return false;
+        }
+        const size_t version_begin = message_.rfind(' ', line_end);
+        return (std::string::npos != version_begin) && (0 == message_.compare(version_begin + 1, line_end - version_begin - 1, "HTTP/1.1"));
     }
 
     static bool parse_http_decimal(const std::string& value, size_t* parsed) {
@@ -478,7 +586,7 @@ class http_message_framing {
         return valid;
     }
 
-    bool parse_framing_headers(size_t header_end, framing_headers_t* headers) const {
+    bool parse_framing_headers(size_t header_end, framing_headers_t* headers, bool request_mode) const {
         bool valid = (nullptr != headers);
         size_t line_begin = message_.find("\r\n");
 
@@ -545,6 +653,8 @@ class http_message_framing {
             } else if ("transfer-encoding" == field_name) {
                 headers->has_transfer_encoding = true;
                 valid = parse_http_transfer_coding_list(field_value, &headers->transfer_codings);
+            } else if (request_mode && "expect" == field_name) {
+                valid = parse_http_expectation_list(field_value, headers);
             }
 
             line_begin = line_end + 2;
@@ -553,7 +663,7 @@ class http_message_framing {
         return valid;
     }
 
-    chunked_parse_state_t parse_chunked_body(size_t body_begin, size_t* message_size) const {
+    chunked_parse_state_t parse_chunked_body(size_t body_begin, size_t* message_size, std::string* decoded_body = nullptr) const {
         chunked_parse_state_t result = chunked_incomplete;
         size_t cursor = body_begin;
 
@@ -605,6 +715,7 @@ class http_message_framing {
             if (cursor > message_.size() || chunk_size > message_.size() - cursor) {
                 break;
             }
+            const size_t chunk_data_begin = cursor;
             cursor += chunk_size;
 
             if (message_.size() - cursor < 2) {
@@ -613,6 +724,9 @@ class http_message_framing {
             if (0 != message_.compare(cursor, 2, "\r\n")) {
                 result = chunked_invalid;
                 break;
+            }
+            if (nullptr != decoded_body) {
+                decoded_body->append(message_, chunk_data_begin, chunk_size);
             }
             cursor += 2;
         }
@@ -623,6 +737,11 @@ class http_message_framing {
     const std::string& message_;
 };
 }  // namespace
+
+return_t detail::decode_http1_chunked_body(const std::string& message, size_t body_begin, std::string* decoded_body) {
+    http_message_framing framing(message);
+    return framing.decode_chunked_body(body_begin, decoded_body);
+}
 
 http_protocol::http_protocol() : network_protocol() {}
 
@@ -638,7 +757,7 @@ return_t http_protocol::is_kind_of(void* stream, size_t stream_size) const {
             __leave2;
         }
 
-        if (stream_size < 14) { /* at least need 'GET / HTTP/1.1' */
+        if (stream_size < 14) { /* at least need an HTTP/1.x start/status line */
             ret = errorcode_t::more_data;
             __leave2;
         }
@@ -671,31 +790,51 @@ return_t http_protocol::is_kind_of(void* stream, size_t stream_size) const {
     return ret;
 }
 
-return_t http_protocol::read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority) {
+return_t http_protocol::read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority) {
+    if (nullptr == consumed_size || nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+    network_protocol_parse_result_t result;
+    return_t ret = read_stream_impl(stream, &result, false, std::string(), false, get_constraints(protocol_constraints_t::protocol_packet_size));
+    *consumed_size = result.consumed_size;
+    *state = result.state;
+    if (priority) {
+        *priority = result.priority;
+    }
+    return ret;
+}
+
+return_t http_protocol::read_stream(basic_stream* stream, network_protocol_parse_result_t* result) {
+    return read_stream_impl(stream, result, false, std::string(), false, get_constraints(protocol_constraints_t::protocol_packet_size));
+}
+
+return_t http_protocol::read_response_stream(basic_stream* stream, const std::string& request_method, bool eof, network_protocol_parse_result_t* result) {
+    return read_stream_impl(stream, result, true, request_method, eof, 0);
+}
+
+return_t http_protocol::read_stream_impl(basic_stream* stream, network_protocol_parse_result_t* result, bool response_mode, const std::string& request_method, bool eof,
+                                         size_t packet_size) {
     return_t ret = errorcode_t::success;
+    bool stop_after_message = false;
 
     __try2 {
-        if (nullptr == stream || nullptr == request_size || nullptr == state) {
+        if (nullptr == stream || nullptr == result) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
 
-        *request_size = 0;
-        *state = protocol_state_t::data;
-        if (nullptr != priority) {
-            *priority = 0;
-        }
+        *result = network_protocol_parse_result_t();
+        result->state = protocol_state_t::data;
 
         const uint64 stream_length = stream->size();
         if (stream_length > static_cast<uint64>(std::numeric_limits<size_t>::max())) {
-            *state = protocol_state_t::large;
+            result->state = protocol_state_t::large;
             __leave2;
         }
 
         const size_t stream_size = static_cast<size_t>(stream_length);
-        const size_t packet_size = get_constraints(protocol_constraints_t::protocol_packet_size);
         if (packet_size && stream_size > packet_size) {
-            *state = protocol_state_t::large;
+            result->state = protocol_state_t::large;
             __leave2;
         }
 
@@ -716,7 +855,9 @@ return_t http_protocol::read_stream(basic_stream* stream, size_t* request_size, 
         }
 
         http_message_framing framing(message);
-        framing.parse(header_end, stream_size, request_size, state);
+        framing.parse(header_end, stream_size, &result->consumed_size, &result->state, response_mode, request_method, eof, response_mode ? &stop_after_message : nullptr);
+        result->header_ready = (protocol_state_t::header == result->state);
+        result->stop_after_message = stop_after_message;
     }
     __finally2 {}
 

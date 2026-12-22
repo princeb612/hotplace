@@ -188,4 +188,150 @@ static void test_tls12_server_concurrent_application_sends_loopback_tcp() {
     server_socket.close(listen_context);
 }
 
-void testcase_gpt_loopback_tcp_tls12_concurrent_send() { test_tls12_server_concurrent_application_sends_loopback_tcp(); }
+static void test_tls12_server_prepare_application_output_loopback_tcp() {
+    // Preparation-only output must commit one protected TLS record to the
+    // adapter FIFO without writing to the native socket. The explicit flush
+    // continuation then delivers the same record to the peer.
+    const char* function_name = __FUNCTION__;
+    _test_case.begin("TLS 1.2 preparation-only output queues protected bytes before native socket flush");
+
+    tls_session server_session;
+    tls_session peer_session;
+    return_t ret = test_configure_tls12_live_peer_session(server_session);
+    _test_case.test(ret, function_name, "prepare the established TLS 1.2 server session");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    ret = test_configure_tls12_live_peer_session(peer_session);
+    _test_case.test(ret, function_name, "prepare the matching TLS 1.2 peer read state");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    trial_tls_server_socket server_socket(tls1_2, tls1_2);
+    socket_context_t* listen_context = nullptr;
+    ret = server_socket.open(&listen_context, AF_INET, 0);
+    _test_case.test(ret, function_name, "open an ephemeral loopback TCP listener");
+    if ((errorcode_t::success != ret) || (nullptr == listen_context)) {
+        return;
+    }
+
+    sockaddr_in listen_address = {};
+    socklen_t listen_address_size = sizeof(listen_address);
+    int name_ret = getsockname(listen_context->fd, (sockaddr*)&listen_address, &listen_address_size);
+    _test_case.assert(0 == name_ret, function_name, "retrieve the ephemeral listener port");
+    if (0 != name_ret) {
+        server_socket.close(listen_context);
+        return;
+    }
+
+    naive_tcp_client_socket peer_transport;
+    peer_transport.set_wto(3000);
+    ret = peer_transport.connect("127.0.0.1", ntohs(listen_address.sin_port), 3);
+    _test_case.test(ret, function_name, "connect the raw TCP peer");
+    if (errorcode_t::success != ret) {
+        server_socket.close(listen_context);
+        return;
+    }
+
+    socket_t accepted_socket = INVALID_SOCKET;
+    sockaddr_storage_t accepted_address = {};
+    socklen_t accepted_address_size = sizeof(accepted_address);
+    ret = server_socket.accept(&accepted_socket, listen_context->fd, (sockaddr*)&accepted_address, &accepted_address_size);
+    _test_case.test(ret, function_name, "accept the peer TCP connection");
+    if (errorcode_t::success != ret) {
+        peer_transport.close();
+        server_socket.close(listen_context);
+        return;
+    }
+
+    socket_context_t server_transport(accepted_socket, closesocket_ondestroy);
+    server_session.addref();
+    server_transport.handle.session = &server_session;
+
+    const binary_t payload{'p', 'r', 'e', 'p', 'a', 'r', 'e'};
+    size_t prepared = 0;
+    ret = server_socket.prepare_send(&server_transport, (const char*)payload.data(), payload.size(), &prepared);
+    _test_case.test(ret, function_name, "protect application data without native socket I/O");
+    _test_case.assert((errorcode_t::success == ret) && (payload.size() == prepared), function_name, "accept the complete plaintext payload during preparation");
+
+    const char* leased_data = nullptr;
+    size_t leased_size = 0;
+    bool drained = false;
+    if ((errorcode_t::success == ret) && server_transport.wire_stream) {
+        ret = server_transport.wire_stream->begin_async(&leased_data, &leased_size);
+    } else {
+        ret = errorcode_t::invalid_context;
+    }
+    _test_case.test(ret, function_name, "find the protected record retained in the adapter wire FIFO");
+    _test_case.assert((errorcode_t::success == ret) && (nullptr != leased_data) && (leased_size > 5), function_name,
+                      "lease a non-empty TLS record from the adapter FIFO");
+
+    if (errorcode_t::success == ret) {
+        ret = server_transport.wire_stream->complete_async(0, false, &drained);
+    }
+    _test_case.test(ret, function_name, "release the inspection lease without consuming queued ciphertext");
+    _test_case.assert((errorcode_t::success == ret) && (false == drained), function_name,
+                      "failed completion preserves the protected record for the real transport continuation");
+
+    drained = false;
+    ret = server_socket.flush_send(&server_transport, &drained);
+    _test_case.test(ret, function_name, "flush the retained ciphertext through the synchronous continuation");
+    for (uint32 i = 0; (errorcode_t::success == ret) && (false == drained) && (i < 10); ++i) {
+        ret = wait_socket(server_transport.fd, 3000, SOCK_WAIT_WRITABLE);
+        if (errorcode_t::success == ret) {
+            ret = server_socket.flush_send(&server_transport, &drained);
+        }
+    }
+    _test_case.assert((errorcode_t::success == ret) && drained, function_name, "drain the queued TLS ciphertext");
+
+    auto read_exact = [&](char* output, size_t size) -> bool {
+        size_t offset = 0;
+        while (offset < size) {
+            size_t received = 0;
+            return_t read_ret = peer_transport.read(output + offset, size - offset, &received);
+            if ((errorcode_t::success != read_ret) && (errorcode_t::more_data != read_ret)) {
+                return false;
+            }
+            if (0 == received) {
+                return false;
+            }
+            offset += received;
+        }
+        return true;
+    };
+
+    byte_t header[5] = {};
+    const bool header_read = read_exact((char*)header, sizeof(header));
+    _test_case.assert(header_read, function_name, "receive a complete TLS record header from TCP");
+    if (header_read) {
+        const size_t fragment_size = (static_cast<size_t>(header[3]) << 8) | static_cast<size_t>(header[4]);
+        _test_case.assert((0x17 == header[0]) && (0x03 == header[1]) && (0x03 == header[2]) && (0 != fragment_size), function_name,
+                          "receive a TLS 1.2 application-data record");
+        if ((0x17 == header[0]) && (0x03 == header[1]) && (0x03 == header[2]) && (0 != fragment_size)) {
+            binary_t wire(sizeof(header) + fragment_size);
+            memcpy(wire.data(), header, sizeof(header));
+            const bool body_read = read_exact((char*)wire.data() + sizeof(header), fragment_size);
+            _test_case.assert(body_read, function_name, "receive the complete protected record fragment");
+            if (body_read) {
+                tls_record_application_data reader(&peer_session);
+                size_t pos = 0;
+                ret = reader.read(from_server, wire.data(), wire.size(), pos);
+                _test_case.test(ret, function_name, "authenticate and decrypt the prepared application-data record");
+                _test_case.assert((errorcode_t::success == ret) && (wire.size() == pos) && (payload == reader.get_binary()), function_name,
+                                  "deliver the original plaintext after explicit ciphertext flush");
+            }
+        }
+    }
+
+    _test_case.assert(1 == server_session.get_recordno(from_server), function_name, "commit exactly one server-direction TLS record");
+    _test_case.assert(1 == peer_session.get_recordno(from_server), function_name, "consume exactly one peer-side TLS record");
+
+    peer_transport.close();
+    server_socket.close(listen_context);
+}
+
+void testcase_gpt_loopback_tcp_tls12_concurrent_send() {
+    test_tls12_server_concurrent_application_sends_loopback_tcp();
+    test_tls12_server_prepare_application_output_loopback_tcp();
+}

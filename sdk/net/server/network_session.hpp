@@ -2,8 +2,8 @@
 /**
  * @file   network_session.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc   Per-client network state joining socket metadata, raw/composed streams,
- *         protocol session data, and reference-counted lifetime management.
+ * @desc   Per-client network state joining socket metadata, wire/cleartext/protocol streams,
+ *         application session data, and reference-counted lifetime management.
  *
  * Revision History
  * Date         Name                Description
@@ -12,11 +12,20 @@
 #ifndef __HOTPLACE_SDK_NET_SERVER_NETWORKSESSION__
 #define __HOTPLACE_SDK_NET_SERVER_NETWORKSESSION__
 
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <hotplace/sdk/io/system/mlfq.hpp>
+#include <hotplace/sdk/io/system/multiplexer.hpp>
 #include <hotplace/sdk/net/basic/types.hpp>
-#include <hotplace/sdk/net/http/http2/http2_session.hpp>  // http2_session
-#include <hotplace/sdk/net/server/network_stream.hpp>     // network_stream
+#include <hotplace/sdk/net/http/http2/http2_session.hpp>       // http2_session
+#include <hotplace/sdk/net/server/network_protocol_group.hpp>  // network_protocol_group, network_protocol
+#include <hotplace/sdk/net/server/network_stream.hpp>          // network_stream
+#include <hotplace/sdk/net/server/types.hpp>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 namespace hotplace {
 namespace net {
@@ -32,10 +41,18 @@ class HOTPLACE_NET_API network_session_data : public skey_value {
     virtual ~network_session_data() {}
 };
 
+/** Resource limits for peer-isolated Plain UDP input queues. */
+struct network_datagram_peer_options_t {
+    uint16 peer_idle_timeout_seconds;
+    uint16 peer_max_entries;
+
+    network_datagram_peer_options_t() : peer_idle_timeout_seconds(300), peer_max_entries(4096) {}
+};
+
 /**
  * @brief Per-client network session.
- * @details A stream session owns the accepted socket context and its raw/composed byte
- *          queues. Datagram sessions are associated with a peer address; DTLS cookie
+ * @details A stream session owns the accepted socket context and its raw-wire,
+ *          bidirectional cleartext Network stream, and completed-message queues. Datagram sessions are associated with a peer address; DTLS cookie
  *          sessions are keyed by peer address after cookie validation. QUIC session
  *          lookup is maintained separately by network_session_manager.
  * @example
@@ -49,6 +66,10 @@ class HOTPLACE_NET_API network_session_data : public skey_value {
 class HOTPLACE_NET_API network_session {
     friend class network_server;
     friend class network_session_manager;
+#if defined _WIN32 || defined _WIN64
+    friend class network_session_iocp_test_access;
+    friend class network_server_iocp_test_access;
+#endif
 
    public:
     /**
@@ -88,20 +109,41 @@ class HOTPLACE_NET_API network_session {
      * @brief   Drive the DTLS handshake for this peer session.
      */
     return_t dtls_session_handshake();
-    /**
-     * @brief Prepare the platform-specific asynchronous receive operation.
-     * @return  error code (see error.hpp)
-     */
-    return_t ready_to_read();
+#if defined __linux__
+    void set_multiplexer(io::multiplexer_context_t* handle);
+#endif
 
     /**
-     * @brief Queue or send application bytes through the session's server socket.
+     * Atomically queue and transfer the transport-owned abort marker under the Session lock.
+     * send_pending reports an active IOCP Send or a reserved next Send submission.
+     */
+    return_t queue_abort(bool* send_pending = nullptr);
+    /** Atomically enqueue trailing cleartext and the transport abort marker; send_pending has the same meaning. */
+    return_t queue_abort(const char* trailing_data, size_t trailing_size, bool* send_pending = nullptr);
+    /**
+     * @brief Queue application bytes in stream order; success means accepted into the session/adapter Send path, not necessarily delivered on the wire.
      * @param[in] data_ptr - (const char*)
      * @param[in] size_data - (size_t)
      * @return  error code (see error.hpp)
      */
     return_t send(const char* data_ptr, size_t size_data);
     return_t send(const byte_t* data_ptr, size_t size_data);
+    /** Stage opaque transport Send data in FIFO order; the next send/flush operation advances it. */
+    return_t queue_send(const byte_t* data_ptr, size_t size_data);
+    /** Legacy output-named wrapper retained for source compatibility. */
+    return_t queue_output(const byte_t* data_ptr, size_t size_data) { return queue_send(data_ptr, size_data); }
+    /** Append a transport-owned close-after-flush marker after queued Send data. */
+    return_t queue_close_after_flush();
+    /** Resume cleartext preparation and Session-owned Wire Send after the transport becomes writable. */
+    return_t flush_send(bool* drained = nullptr);
+    /** Legacy output-named wrapper retained for source compatibility. */
+    return_t flush_output(bool* drained = nullptr) { return flush_send(drained); }
+    /** Queue adapter-generated TLS control ciphertext and start server-managed Wire progression. */
+    return_t queue_control_wire(const binary_t& wire);
+    /** Wait until all control Wire Send queued before this call has completed. */
+    return_t wait_control_wire();
+    /** True when this Session is attached to a live Network Server event/completion context. */
+    bool is_server_managed();
     /** @brief Send a datagram to the supplied peer address. */
     return_t sendto(const char* data_ptr, size_t size_data, sockaddr_storage_t* addr);
     /** @brief Send a datagram byte range to the supplied peer address. */
@@ -119,16 +161,18 @@ class HOTPLACE_NET_API network_session {
      */
     WSABUF* wsabuf_read();
 #endif
-    /**
-     * @brief return raw-stream
-     */
-    /** @brief Access the raw stream populated by the transport producer. */
-    network_stream* getstream();
-    /**
-     * @brief return composed-stream
-     */
-    /** @brief Access the protocol-composed stream consumed by application handlers. */
-    network_stream* getrequest();
+    /** @brief Access the typed raw transport-byte queue. */
+    network_wire_stream* getwire_stream();
+    /** @brief Access the bidirectional cleartext Network stream around the TLS adapter. */
+    network_stream* getnetwork_stream();
+    /** @brief Legacy accessor retained for source compatibility. */
+    network_stream* getcleartext_stream();
+    /** @brief Legacy raw-stream accessor retained for source compatibility. */
+    netstream_base* getstream();
+    /** @brief Access the typed queue of completed protocol units. */
+    protocol_stream* getprotocol_stream();
+    /** @brief Legacy request-stream accessor retained for source compatibility. */
+    netstream_base* getrequest();
 
     /**
      * @brief return priority
@@ -158,10 +202,10 @@ class HOTPLACE_NET_API network_session {
     /**
      * @brief consume from stream and put into request, then read stream buffer list from request
      * @param[in] protocol_group - (network_protocol_group*)
-     * @param[out] ptr_network_stream_buffer - (network_stream_data**) see network_stream::consume
+     * @param[out] ptr_network_stream_buffer - (netstream_data**) see network_stream::consume
      */
     /** @brief Run protocol interpreters over queued bytes and return completed message data. */
-    return_t consume(network_protocol_group* protocol_group, network_stream_data** ptr_network_stream_buffer);
+    return_t consume(network_protocol_group* protocol_group, netstream_data** ptr_network_stream_buffer, network_protocol_parse_result_t* parse_result = nullptr);
 
     server_socket* get_server_socket();
     network_session_data* get_session_data();
@@ -171,20 +215,99 @@ class HOTPLACE_NET_API network_session {
 
    protected:
     return_t produce_stream(t_mlfq<network_session>* q, byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr = nullptr);
+    /** Enqueue bytes already received by Network Server into the wire-stage input queue. */
+    return_t receive_wire_stream(byte_t* buffer, size_t size);
+    /** Transfer queued wire bytes through the selected adapter into cleartext Network input. */
+    return_t transfer_wire_to_network_stream(netstream_data* wire_data, bool* data_ready);
     return_t produce_dgram(t_mlfq<network_session>* q, byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr = nullptr);
 
    private:
+    /** Peer-isolated parser and completed-message queues for shared Plain UDP listeners. */
+    struct datagram_peer_state_t {
+        datagram_peer_state_t() : last_activity(std::chrono::steady_clock::now()) {}
+        ~datagram_peer_state_t() {
+            for (netstream_data* datagram : pending_datagrams) {
+                datagram->release();
+            }
+        }
+        binary_t key;
+        std::mutex processing_lock;
+        std::deque<netstream_data*> pending_datagrams;
+        bool processing{false};
+        network_stream network_input;
+        protocol_stream protocol_send;
+        std::chrono::steady_clock::time_point last_activity;
+    };
+    typedef std::map<binary_t, std::shared_ptr<datagram_peer_state_t>> datagram_peer_state_map_t;
+
     netsession_t _session;
-    network_stream _stream;
-    network_stream _request;
+    network_wire_stream _wire_stream;  // inbound and outbound raw wire bytes
+    network_stream _network_stream;    // inbound cleartext and ordered outbound cleartext around the adapter
+    protocol_stream _protocol_stream;  // complete logical Protocol units
     network_session_data _session_data;
 
+    network_datagram_peer_options_t _datagram_peer_options;
+    critical_section _dgram_peer_lock;
+    datagram_peer_state_map_t _dgram_peer_states;
     http2_session* _http2_session;
 
     t_shared_reference<network_session> _shared;
     critical_section _lock;
+    critical_section _wire_transfer_lock;  // serialize detached Wire batches while adapter I/O runs outside the Session lock
+    std::mutex _dgram_routing_lock;        // serialize Network Read batch detachment and peer-FIFO admission, never parser execution
+    std::mutex _dgram_handshake_lock;      // serialize DTLS peer handshake and retirement
+    bool _dgram_handshake_failed{false};
+    return_t _dgram_handshake_error{errorcode_t::success};
     bool _retiring;
+    bool _send_close_requested{false};  // protected by _lock
+    bool _send_abort_requested{false};  // protected by _lock
+    bool _server_managed{false};        // remains true after retirement to prevent adapter fallback writes
+#if defined _WIN32 || defined _WIN64
+    void* _server_context;    // non-owning; valid while this Session is admitted by its server
+    bool _send_kick_pending;  // protected by _lock; one thread owns the next IOCP Send submission
+    bool _send_kick_again;    // a producer appended a Send item while the reserved Send was preparing
+#endif
+#if defined __linux__
+    io::multiplexer_context_t* _mplexer_handle;
+    critical_section _send_transfer_lock;  // serialize Adapter preparation and Wire flush outside _lock
+#endif
     uint32 _io_pending_count;
+    uint64 _wire_send_generation{0};  // protected by _lock
+    std::mutex _wire_send_wait_lock;
+    std::condition_variable _wire_send_wait_condition;
+    uint64 _wire_send_completed{0};                   // protected by _wire_send_wait_lock
+    return_t _wire_send_error{errorcode_t::success};  // protected by _wire_send_wait_lock
+
+    void notify_wire_send_drained(uint64 generation);
+    void notify_wire_send_failed(return_t error);
+#if defined __linux__
+    return_t flush_wire_send_unlocked(bool* drained, uint64* completed_generation);
+#endif
+
+    /** Find/create peer-isolated state, safely retiring expired idle entries under the configured capacity. */
+    return_t get_datagram_peer_state(const sockaddr_storage_t* addr, std::shared_ptr<datagram_peer_state_t>* state);
+    /** Unregister only the exact peer state that failed; a replacement with the same key is never removed. */
+    bool unregister_datagram_peer(const std::shared_ptr<datagram_peer_state_t>& peer);
+    /** Admit a detached Plain UDP batch to peer FIFOs in Network Read Queue order. */
+    return_t enqueue_datagrams(network_protocol_group* protocol_group, netstream_data* datagrams, std::vector<std::shared_ptr<datagram_peer_state_t>>* drain_peers);
+    /** Drain admitted peer FIFOs without holding the global routing lock. */
+    return_t drain_datagram_peers(network_protocol_group* protocol_group, const std::vector<std::shared_ptr<datagram_peer_state_t>>& drain_peers,
+                                  netstream_data** completed);
+#if defined _WIN32 || defined _WIN64
+    /** Prepare the next IOCP Wire lease; caller holds lifetime pins but no Session/server locks. */
+    return_t begin_async_send(socket_context_t* socket_handle, const char** data, size_t* size, bool* close_session);
+#endif
+    /** Settle the active IOCP wire lease and clear Session-owned Send metadata; caller holds _lock. */
+    return_t complete_async_send(size_t transferred, bool succeeded, bool* drained, bool* discarded = nullptr);
+    return_t send_internal(const char* data_ptr, size_t size_data, bool transport_send_kick);
+    return_t kick_send();
+    /** Stage already-serialized application bytes in the transport-owned Network Stream Send queue. */
+    return_t enqueue_transport_send_locked(const byte_t* data, size_t size);
+    return_t flush_send_locked(bool* drained = nullptr, bool settle_disposition = false);
+#if defined __linux__
+    /** Pin Session/socket context, then prepare and flush outbound data without holding _lock. */
+    return_t flush_send_unlocked(bool* drained, bool settle_disposition);
+#endif
 
     /** Close admission for new transport operations while existing references drain. */
     bool begin_retirement(bool close_native_socket = true);
@@ -193,130 +316,14 @@ class HOTPLACE_NET_API network_session {
     handle_t get_event_socket();
     /** Retire the transport context when no overlapped operation can still reference it. */
     void retire_socket_context(bool close_native_socket = true);
-    /** Complete one overlapped receive, retire its context if needed, and release its operation reference. */
+    /** Complete one overlapped Receive or Send, retire its context if needed, and release its operation reference. */
     void complete_io_operation();
-};
-
-/**
- * @brief Manager for stream, UDP, DTLS-cookie, and QUIC network sessions.
- * @details Maintains lookup maps for connected sockets and datagram peers. Ownership
- *          depends on the operation: connected() returns the manager-owned pointer while
- *          registered; find() and datagram lookup methods return an additional reference;
- *          ready_to_close() transfers the manager-owned reference to its caller.
- */
-class HOTPLACE_NET_API network_session_manager {
-   public:
-    network_session_manager();
-    ~network_session_manager();
-
-    void set_server_conf(server_conf* conf);
-    server_conf* get_server_conf();
-
-    /**
-     * @brief   [TCP/TLS] new network_session
-     * @param[in] event_socket - (handle_t)
-     * @param[in] sockaddr - (sockaddr_storage_t*)
-     * @param[in] svr_socket - (server_socket*)
-     * @param[in] socket_handle - (socket_context_t*)
-     * @param[out] ptr_session_object - (network_session**) borrowed; manager owns the initial reference while registered
-     * @return  error code (see error.hpp)
-     */
-    return_t connected(handle_t event_socket, sockaddr_storage_t* sockaddr, server_socket* svr_socket, socket_context_t* socket_handle,
-                       network_session** ptr_session_object);
-    /**
-     * @brief   [TCP/TLS] find a network session
-     * @param[in] event_socket - (handle_t)
-     * @param[out] ptr_session_object - (network_session**) referenced, call release
-     * @return  error code (see error.hpp)
-     * @example
-     *          network_session* session = session_manager.find (event_socket);
-     *          if (nullptr != session)
-     *          {
-     *              session->release (); // decrease reference counter
-     *          }
-     */
-    return_t find(handle_t event_socket, network_session** ptr_session_object);
-    /**
-     * @brief   [TCP/TLS] operator[socket]
-     * @return  error code (see error.hpp)
-     * @remarks
-     * @example
-     *          network_session* session = session_manager[event_socket];
-     *          if (nullptr != session)
-     *          {
-     *              session->release (); // decrease reference counter
-     *          }
-     */
-    network_session* operator[](handle_t event_socket);
-    /**
-     * @brief   [TCP/TLS] remove from session list
-     * @param[in] event_socket - (handle_t)
-     * @param[out] ptr_session_object - (network_session**) receives the manager-owned reference; caller must release once
-     * @return  error code (see error.hpp)
-     */
-    return_t ready_to_close(handle_t event_socket, network_session** ptr_session_object);
-
-    /**
-     * @brief   [UDP] handle udp data without cookie secret
-     * @remarks Returns a caller-owned reference; release it after use.
-     */
-    return_t get_dgram_session(network_session** ptr_session_object, handle_t listen_sock, server_socket* svr_socket, socket_context_t* socket_handle);
-    /**
-     * @brief   [DTLS] handle dtls session
-     * @remarks Returns a caller-owned reference; release it after use.
-     */
-    return_t get_dgram_cookie_session(network_session** ptr_session_object, handle_t listen_sock, const sockaddr_storage_t* sockaddr, server_socket* svr_socket,
-                                      socket_context_t* socket_handle);
-    /**
-     * @brief   [DTLS] find DTLS session
-     * @remarks
-     *          network_session* session_object = nullptr;
-     *          ret = session_manager.find(&sa, &session_object); // refcount++
-     *          if (errorcode_t::success == ret) {
-     *              // do something
-     *              session_object->release(); // refcount--
-     *          } else {
-     *              // do something
-     *          }
-     */
-    // return_t dgram_find(const sockaddr_storage_t* sockaddr, network_session** ptr_session_object);
-
-    /** @brief Find or create the QUIC session associated with the listening socket context. */
-    return_t get_quic_session(network_session** ptr_session_object, handle_t listen_sock, server_socket* svr_socket, socket_context_t* socket_handle);
-
-    /**
-     * @brief Manager-owned references transferred out during server shutdown.
-     * @details sessions contains stream Sessions or the shared UDP listener Session;
-     *          datagram_sessions contains peer-keyed DTLS Sessions. The caller owns
-     *          each transferred reference and must retire its context and release it.
-     */
-    struct retirement_batch_t {
-        std::map<handle_t, network_session*> sessions;
-        std::map<binary_t, network_session*> datagram_sessions;
-    };
-
-    /** Mark every registered Session as retiring and transfer all manager references. */
-    void take_all_for_retirement(retirement_batch_t& batch);
-
-   protected:
-    void shutdown();
-
-   private:
-    typedef std::map<handle_t, network_session*> network_session_map_t;
-    typedef std::map<binary_t, network_session*> dgram_session_map_t;
-    typedef std::map<binary_t, network_session*> quic_session_map_t;
-
-    critical_section _session_lock;
-    network_session_map_t _session_map;
-    dgram_session_map_t _dgram_session_map;
-    server_conf* _server_conf;
 };
 
 typedef struct netsocket_t net_session_socket_t;
 typedef struct netsession_t net_session_t;
 typedef network_session_data net_session_data;
 typedef network_session net_session;
-typedef network_session_manager net_session_manager;
 
 }  // namespace net
 }  // namespace hotplace

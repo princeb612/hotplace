@@ -251,6 +251,49 @@ return_t multiplexer_epoll::unbind(multiplexer_context_t* handle, handle_t event
     return ret;
 }
 
+return_t multiplexer_epoll::set_write_interest(multiplexer_context_t* handle, handle_t eventsource, void* data, bool enabled) {
+    return_t ret = errorcode_t::success;
+    multiplexer_epoll_context_t* context = (multiplexer_epoll_context_t*)handle;
+
+    __try2 {
+        if (nullptr == handle) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (MULTIPLEXER_EPOLL_CONTEXT_SIGNATURE != context->signature) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+
+        critical_section_guard guard(context->registration_lock);
+        auto current = context->registration_by_fd.find(eventsource);
+        if (current == context->registration_by_fd.end()) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+        auto registration = context->registrations.find(current->second);
+        if ((registration == context->registrations.end()) || (registration->second.data != data)) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN | EPOLLHUP | EPOLLRDHUP;
+        if (enabled) {
+            ev.events |= EPOLLOUT;
+        }
+        ev.data.u64 = current->second;
+        if (epoll_ctl(context->epoll_fd, EPOLL_CTL_MOD, eventsource, &ev) < 0) {
+            ret = errno;
+            __leave2;
+        }
+    }
+    __finally2 {}
+
+    return ret;
+}
+
 return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV event_callback_routine, void* parameter) {
     return_t ret = errorcode_t::success;
     multiplexer_epoll_context_t* context = (multiplexer_epoll_context_t*)handle;
@@ -328,7 +371,11 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
                         }
                     }
                     event_callback_routine(type, 2, data_vector, &callback_control, parameter);
-                } else if (context->events[i].events & (EPOLLHUP | EPOLLRDHUP | EPOLLERR)) {
+                }
+                if (context->events[i].events & EPOLLOUT) {
+                    event_callback_routine(multiplexer_event_type_t::mux_write, 2, data_vector, &callback_control, parameter);
+                }
+                if (context->events[i].events & (EPOLLHUP | EPOLLRDHUP | EPOLLERR)) {
                     event_callback_routine(multiplexer_event_type_t::mux_disconnect, 2, data_vector, &callback_control, parameter);
                 }
             }

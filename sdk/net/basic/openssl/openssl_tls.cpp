@@ -17,6 +17,7 @@
  * Date         Name                Description
  */
 
+#include <climits>
 #include <hotplace/sdk/base/nostd/exception.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
@@ -26,6 +27,9 @@
 #include <hotplace/sdk/net/basic/openssl/openssl_tls_context.hpp>
 #include <hotplace/sdk/net/basic/openssl/sdk.hpp>
 #include <hotplace/sdk/net/basic/openssl/types.hpp>
+#include <hotplace/sdk/net/server/network_wire_stream.hpp>
+#include <new>
+#include <utility>
 
 namespace hotplace {
 namespace net {
@@ -815,6 +819,118 @@ return_t openssl_tls::send(socket_context_t* handle, int mode, const char* data,
     }
     __finally2 {}
     return ret;
+}
+
+return_t openssl_tls::send_buffered(socket_context_t* handle, const char* data, size_t size_data, size_t* size_sent) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        if ((nullptr == handle) || (nullptr == data && 0 != size_data)) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (size_data > (size_t)INT_MAX) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (size_sent) {
+            *size_sent = 0;
+        }
+
+        auto ssl = handle->handle.ssl;
+        if (nullptr == ssl) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+
+        network_wire_stream* wire_stream = nullptr;
+        ret = handle->ensure_wire_stream(&wire_stream);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        int ret_write = SSL_write(ssl, data, (int)size_data);
+        if (ret_write < 1) {
+            ret = get_opensslerror(ret_write);
+            __leave2;
+        }
+        if (size_sent) {
+            *size_sent = (size_t)ret_write;
+        }
+
+        BIO* wbio = SSL_get_wbio(ssl);
+        if (nullptr == wbio) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
+        while (0 != BIO_ctrl_pending(wbio)) {
+            size_t pending = (size_t)BIO_ctrl_pending(wbio);
+            binary_t wire;
+            try {
+                wire.resize(pending);
+            } catch (const std::bad_alloc&) {
+                ret = errorcode_t::out_of_memory;
+                break;
+            } catch (...) {
+                ret = errorcode_t::unexpected;
+                break;
+            }
+
+            size_t offset = 0;
+            while (offset < pending) {
+                size_t chunk = pending - offset;
+                if (chunk > (size_t)INT_MAX) {
+                    chunk = (size_t)INT_MAX;
+                }
+                int ret_read = BIO_read(wbio, (char*)wire.data() + offset, (int)chunk);
+                if (ret_read < 1) {
+                    ret = get_opensslerror(ret_read);
+                    break;
+                }
+                offset += (size_t)ret_read;
+            }
+            if (errorcode_t::success != ret) {
+                break;
+            }
+
+            ret = wire_stream->enqueue_output(std::move(wire));
+            if (errorcode_t::success != ret) {
+                break;
+            }
+        }
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+    }
+    __finally2 {}
+    return ret;
+}
+
+return_t openssl_tls::flush_output(socket_context_t* handle, bool* drained) {
+    if ((nullptr == handle) || (nullptr == drained)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    if (nullptr == handle->wire_stream) {
+        *drained = true;
+        return errorcode_t::success;
+    }
+    return handle->wire_stream->flush_output(
+        [handle](const char* data, size_t size, size_t* sent) -> return_t {
+            if (nullptr == sent) {
+                return errorcode_t::invalid_parameter;
+            }
+            int flags = 0;
+#if defined __linux__
+            flags = MSG_NOSIGNAL;
+#endif
+            int ret_routine = ::send(handle->fd, data, t_narrow_cast(size), flags);
+            if (-1 == ret_routine) {
+                return get_lasterror(ret_routine);
+            }
+            *sent = (size_t)ret_routine;
+            return errorcode_t::success;
+        },
+        drained);
 }
 
 return_t openssl_tls::sendto(socket_context_t* handle, int mode, const char* data, size_t size_data, size_t* size_sent, const struct sockaddr* addr, socklen_t addrlen) {

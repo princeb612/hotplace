@@ -96,8 +96,37 @@ return_t openssl_tls_client_socket::more(char* ptr_data, size_t size_data, size_
 return_t openssl_tls_client_socket::send(const char* ptr_data, size_t size_data, size_t* cbsent) {
     return_t ret = errorcode_t::success;
     __try2 {
-        int mode = tls_io_flag_t::send_all;
-        ret = _tls->send(_handle, mode, ptr_data, size_data, cbsent);
+        if (nullptr != cbsent) {
+            *cbsent = 0;
+        }
+        if (nullptr == _handle) {
+            ret = errorcode_t::not_open;
+            __leave2;
+        }
+
+        size_t accepted = 0;
+        ret = _tls->send_buffered(_handle, ptr_data, size_data, &accepted);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        bool drained = false;
+        while (false == drained) {
+            ret = _tls->flush_output(_handle, &drained);
+            if (errorcode_t::success != ret) {
+                break;
+            }
+            if (false == drained) {
+                ret = wait_socket(_handle->fd, get_wto(), SOCK_WAIT_WRITABLE);
+                if (errorcode_t::success != ret) {
+                    break;
+                }
+            }
+        }
+
+        if (errorcode_t::success == ret && nullptr != cbsent) {
+            *cbsent = accepted;
+        }
     }
     __finally2 {}
     return ret;

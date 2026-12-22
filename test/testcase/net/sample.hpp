@@ -2,7 +2,11 @@
 /**
  * @file   sample.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Umbrella header for the Network testcase target. It exposes the
+ *         shared testcase framework and declares the groups dispatched by
+ *         sample.cpp, including Session lifetime, Protocol input, output,
+ *         Server lifecycle, HTTP/1.1 integration, and platform-specific
+ *         IOCP / epoll regressions.
  *
  * Revision History
  * Date         Name                Description
@@ -45,7 +49,9 @@ void testcase_acl();
 
 // network session lifetime
 void testcase_network_session_lifetime();
-void testcase_network_server_shutdown();
+void testcase_network_session_protocol();
+void testcase_network_session_send();
+void testcase_network_server_lifecycle();
 void testcase_network_session_iocp_lifetime();
 void testcase_network_epoll_fd_reuse();
 
@@ -58,6 +64,8 @@ void testcase_testvector_hpack();
 // HTTP
 void testcase_http();
 void testcase_http1_message_framing();
+void testcase_http1_message_semantics();
+void testcase_http1_client_server_loopback();
 void testcase_http2_frame();
 void testcase_testvector_http2();
 

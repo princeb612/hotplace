@@ -138,8 +138,11 @@ class t_stringkey_value {
             }
 
             auto reverse_order_iter = _reverse_order_map.find(key);
-            _order_map.erase(reverse_order_iter->second);
-            _reverse_order_map.erase(reverse_order_iter);
+            if (_reverse_order_map.end() != reverse_order_iter) {
+                _order_map.erase(reverse_order_iter->second);
+                /* Erase by key so a stale/end iterator cannot reach the STL iterator overload. */
+                _reverse_order_map.erase(key);
+            }
         }
         __finally2 {}
         return ret;

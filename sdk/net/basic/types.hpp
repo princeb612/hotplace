@@ -12,7 +12,9 @@
 #ifndef __HOTPLACE_SDK_NET_BASIC_TYPES__
 #define __HOTPLACE_SDK_NET_BASIC_TYPES__
 
+#include <atomic>
 #include <hotplace/sdk/net/types.hpp>
+#include <memory>
 
 namespace hotplace {
 namespace net {
@@ -78,6 +80,17 @@ enum socket_scheme_t : uint32 {
 };
 
 class tls_session;
+class network_session;
+class network_wire_stream;
+#if defined _WIN32 || defined _WIN64
+/** Identifies which stable FIFO lease is currently exposed to an IOCP Send operation. */
+enum socket_send_source_t {
+    socket_send_source_none = 0,
+    socket_send_source_plaintext,
+    socket_send_source_adapter_wire,
+};
+#endif
+
 struct socket_context_t {
     socket_t fd;   // socket
     uint32 flags;  // see socket_context_flag_t
@@ -86,9 +99,31 @@ struct socket_context_t {
         tls_session* session;
     } handle;
 
+    /** Bootstrap wire stream, transferred to the Session's wire stream on attachment. */
+    std::unique_ptr<network_wire_stream> wire_stream_owner;
+    /** Non-owning pointer to the active wire stream. */
+    network_wire_stream* wire_stream;
+    /** Non-owning Session owner, null until the accepted context is attached. */
+    std::atomic<network_session*> owner_session{nullptr};
+    /** Distinguishes bootstrap contexts from contexts detached during Session retirement. */
+    std::atomic<bool> session_attached{false};
+
+#if defined _WIN32 || defined _WIN64
+    /*
+     * Send has its own operation identity and WSABUF. Receive continues to use
+     * netbuffer_t::overlapped; the two operations may coexist on one socket.
+     * The Session pins this context and its wire stream until Send completion.
+     */
+    OVERLAPPED send_overlapped;
+    WSABUF send_wsabuf;
+    socket_send_source_t send_source;
+    bool send_inflight;
+#endif
+
     socket_context_t();
     socket_context_t(socket_t s, uint32 f = closesocket_ondestroy);
     ~socket_context_t();
+    return_t ensure_wire_stream(network_wire_stream** stream);
     void close_fd(bool force = false);
 };
 

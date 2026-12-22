@@ -17,7 +17,9 @@ server_conf::server_conf() : t_key_value<netserver_config_t, uint16>() {
     set(netserver_config_t::serverconf_concurrent_event, 1024)  // concurrent (linux epoll concerns, windows ignore)
         .set(netserver_config_t::serverconf_concurrent_tls_accept, 1)
         .set(netserver_config_t::serverconf_concurrent_network, 2)
-        .set(netserver_config_t::serverconf_concurrent_consume, 2);
+        .set(netserver_config_t::serverconf_concurrent_consume, 2)
+        .set(netserver_config_t::serverconf_peer_state_idle_timeout, 300)
+        .set(netserver_config_t::serverconf_peer_state_max_entries, 4096);
 }
 
 server_conf::server_conf(const server_conf& other) : t_key_value<netserver_config_t, uint16>(other) {}

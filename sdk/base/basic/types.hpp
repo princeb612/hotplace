@@ -12,6 +12,7 @@
 #ifndef __HOTPLACE_SDK_BASE_BASIC_TYPES__
 #define __HOTPLACE_SDK_BASE_BASIC_TYPES__
 
+#include <hotplace/sdk/base/ascii.hpp>
 #include <hotplace/sdk/base/callback.hpp>
 #include <hotplace/sdk/base/charset.hpp>
 #include <hotplace/sdk/base/error.hpp>

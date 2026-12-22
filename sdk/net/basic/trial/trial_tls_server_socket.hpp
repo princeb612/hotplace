@@ -69,6 +69,8 @@ class HOTPLACE_NET_API trial_tls_server_socket : public naive_tcp_server_socket 
      * @param[out] cbsent - (size_t*)
      */
     virtual return_t send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbsent);
+    virtual return_t prepare_send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbprepared);
+    virtual return_t flush_send(socket_context_t* handle, bool* drained);
 
     // Issue and send a protected TLS 1.3 NewSessionTicket after the handshake completes.
     /** @brief Issue and send a protected TLS 1.3 NewSessionTicket after handshake completion. */
@@ -101,6 +103,8 @@ class HOTPLACE_NET_API trial_tls_server_socket : public naive_tcp_server_socket 
     std::shared_ptr<tls12_resumption_ticket_store> _tls12_ticket_store;
     bool _lightweight_session;
     return_t retire_transport(socket_context_t* handle);
+    return_t send_wire_data(socket_context_t* handle, const binary_t& wire);
+    return_t send_application_data(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbaccepted, bool prepare_only);
 };
 
 }  // namespace net

@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1151                  │
+│ Edition 2 · Revision 1107                    │
+│ Source base : Revision 1153                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -31,7 +31,9 @@ network_server
   │    └─ network_session (per accepted stream socket)
   │         ├─ _stream  : raw transport bytes
   │         ├─ _request : protocol-composed messages
-  │         └─ optional http2_session
+  │         ├─ retained selected network_protocol
+  │         └─ optional network_protocol_session
+  │                └─ zero or more protocol-scoped network_session_data
   └─ network_protocol_group
        └─ network_protocol implementations
 ```
@@ -140,14 +142,53 @@ When `network_server::open()` receives a null `conf`, it supplies fallback value
 
 ### Session and message data
 
+A stateful Protocol stages opaque output on `network_protocol_session`. For plain TCP, `network_session` splices that staging FIFO into its active output FIFO without copying payload buffers, then tracks the exact unsent offset of the head item. A short write advances only by the adapter-reported byte count; `flush_output()` resumes from the retained suffix and later items cannot overtake it. Close-after-flush remains ordered after prior staged data, while abort replaces items that have not yet been taken. TLS ciphertext continuation and epoll/IOCP writable-completion integration remain separate follow-up increments.
+
+```text
+Protocol parser / callback
+          |
+    enqueue_output()
+          |
+          v
+network_protocol_session
+   ordered output FIFO
+     ├─ opaque bytes
+     ├─ close-after-flush
+     └─ abort
+          |
+      take_output_queue()
+       (list::splice)
+          |
+          v
+network_session active FIFO
+   [front item + offset]
+          |
+   server_socket::send()
+   short write -> retain suffix
+          |
+   flush_output() on writable progress
+          |
+          v
+selected adapter -> stream transport
+```
+
 ```text
 network_session (per stream connection)
   ├─ socket/session metadata, peer address, priority
   ├─ netbuffer_t : platform read buffer
   ├─ _stream    : queued raw transport input
   ├─ _request   : protocol-composed messages
-  ├─ network_session_data : application/session key-value state
-  └─ optional http2_session
+  ├─ retained network_protocol after binding
+  ├─ optional network_protocol_session
+  │    ├─ zero or more owned network_session_data children
+  │    └─ ordered opaque output-staging FIFO
+  │         ├─ data payloads
+  │         └─ close-after-flush / abort markers
+  ├─ active transport-output FIFO (plain TCP)
+  │    ├─ current item ownership
+  │    └─ exact unsent byte offset
+  ├─ legacy network_session_data application key/value slot
+  └─ current HTTP/2 compatibility state (migration pending)
 
 network_stream_data
   ├─ owned byte buffer + size
@@ -158,11 +199,11 @@ network_stream_data
 network_protocol_group
   └─ protocol_id -> reference-counted network_protocol
        ├─ is_kind_of(prefix)
-       ├─ read_stream(buffer, message_size, state, priority)
+       ├─ read_stream(buffer, protocol_session, consumed_size, state, priority)
        └─ framing constraints
 ```
 
-The multiplexer reports readiness/completion; it does not parse messages. The session manager indexes sessions and coordinates lifetime. A session owns per-connection state and the two streams; the raw stream stores received bytes, while the request stream stores complete protocol units produced by framing. Protocol implementations determine message boundaries and can report parsing state and priority. Each stream owns one reference for every node still in its internal queue and releases all remaining queued nodes when destroyed. This is important during shutdown: discarding a pending consumer event can release the final Session reference while raw input remains buffered, and Session destruction must also settle those stream-node references.
+The multiplexer reports readiness/completion; it does not parse messages. The session manager indexes sessions and coordinates lifetime. A session owns per-connection state and the two streams; the raw stream stores received bytes, while the request stream stores complete protocol units produced by framing. A bound stateful stream Protocol receives the optional `network_protocol_session` on the session-aware `read_stream()` overload; `network_protocol_session::process()` serializes parser calls for that binding. The parser reports progress and, for `complete`, the exact consumed byte prefix. Each stream owns one reference for every node still in its internal queue and releases all remaining queued nodes when destroyed. This is important during shutdown: discarding a pending consumer event can release the final Session reference while raw input remains buffered, and Session destruction must also settle those stream-node references.
 
 TCP/TLS uses a session associated with an accepted socket. UDP/DTLS uses a shared listening socket and preserves peer identity with datagram data; DTLS additionally creates peer-specific security state. Do not model UDP/DTLS as one accepted TCP-like socket per peer.
 
@@ -212,7 +253,7 @@ One read is not one message. TCP can split a message across reads or combine sev
 
 With no protocol registered, the stream can transfer queued data directly. With protocols registered, the protocol group selects an interpreter and framing controls how data is placed in the request stream. The consumer callback is the boundary where completed transport data is handed to higher-level behavior.
 
-Protocol registration retains references through `network_protocol_group`. There is an important implementation caveat in the current removal path: `network_protocol_group::remove()` releases the stored protocol reference but does not erase the map entry. `network_server::remove_protocol()` delegates to that method, so it must not be treated as a safe unregister operation in this source state; the registry can retain an entry after its reference is released. `clear_protocols()` does clear the map and releases the entries. This is recorded as a source-review finding, not as intended API behavior.
+Protocol registration retains references through `network_protocol_group`. The registry's current lifecycle implementation removes only the exact registered object, detaches entries before releasing their references, and protects lookup/selection with its registry lock. A bound `network_session` retains an independent reference to its selected Protocol, so registry removal does not invalidate that Session's Protocol object. For stream Sessions, `network_session::consume()` selects the Protocol from queued input once, binds it to the Session, and uses that retained Protocol for subsequent messages even after registry removal. It passes the optional Protocol Session into the session-aware parser overload; the base overload delegates to the existing `read_stream()` signature for compatibility with stateless and legacy Protocol implementations. A `complete` result must report a nonzero consumed prefix no larger than the available input; incomplete progress retains all input, and trailing bytes remain queued for the next message. UDP/DTLS still use the existing per-datagram registry-selection path without a peer-scoped Protocol Session until peer context is carried through the processing interface. `clear_protocols()` also detaches the map before releasing its entries.
 
 ### Session lifetime and shutdown
 

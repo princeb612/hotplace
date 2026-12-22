@@ -195,6 +195,13 @@ class HOTPLACE_NET_API openssl_tls {
      */
     return_t send(socket_context_t* handle, int mode, const char* data, size_t size_data, size_t* size_sent);
     /**
+     * @brief Encrypt application bytes and retain generated ciphertext in the socket context FIFO.
+     * @param[out] size_sent Number of plaintext bytes accepted by SSL_write().
+     */
+    return_t send_buffered(socket_context_t* handle, const char* data, size_t size_data, size_t* size_sent);
+    /** Flush ciphertext previously retained by send_buffered(). */
+    return_t flush_output(socket_context_t* handle, bool* drained);
+    /**
      * @brief   Protect and send one datagram to the specified peer address.
      * @param[in] handle - (socket_context_t*)
      * @param[in] mode - (int)

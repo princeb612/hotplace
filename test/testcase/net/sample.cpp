@@ -64,7 +64,9 @@ int main(int argc, char** argv) {
 
         testcase_acl();
         testcase_network_session_lifetime();
-        testcase_network_server_shutdown();
+        testcase_network_session_protocol();
+        testcase_network_session_send();
+        testcase_network_server_lifecycle();
 #if defined _WIN32 || defined _WIN64
         testcase_network_session_iocp_lifetime();
 #endif
@@ -90,6 +92,8 @@ int main(int argc, char** argv) {
 
         testcase_http();
         testcase_http1_message_framing();
+        testcase_http1_message_semantics();
+        testcase_http1_client_server_loopback();
         testcase_http2_frame();
         testcase_testvector_http2();
 

@@ -71,10 +71,55 @@ return_t openssl_tls_server_socket::send(socket_context_t* handle, const char* p
             __leave2;
         }
 
-        int mode = tls_io_flag_t::send_all;
-        ret = _tls->send(handle, mode, ptr_data, size_data, cbsent);
+        ret = _tls->send_buffered(handle, ptr_data, size_data, cbsent);
+        if ((errorcode_t::success != ret) && (nullptr != cbsent) && (0 != *cbsent) && (nullptr != handle) && (INVALID_SOCKET != handle->fd)) {
+#if defined __linux__
+            ::shutdown(handle->fd, SHUT_RDWR);
+#elif defined _WIN32 || defined _WIN64
+            ::shutdown(handle->fd, SD_BOTH);
+#endif
+        }
     }
     __finally2 {}
+    return ret;
+}
+
+return_t openssl_tls_server_socket::prepare_send(socket_context_t* handle, const char* ptr_data, size_t size_data, size_t* cbprepared) {
+    if (nullptr != cbprepared) {
+        *cbprepared = 0;
+    }
+    if ((nullptr == handle) || (nullptr == ptr_data && 0 != size_data)) {
+        return errorcode_t::invalid_parameter;
+    }
+    if (nullptr == _tls) {
+        return errorcode_t::invalid_context;
+    }
+
+    // send_buffered() commits TLS record state and appends ciphertext to the
+    // adapter-owned wire FIFO; unlike flush_send(), it performs no socket I/O.
+    return_t ret = _tls->send_buffered(handle, ptr_data, size_data, cbprepared);
+    if ((errorcode_t::success != ret) && (nullptr != cbprepared) && (0 != *cbprepared) && (INVALID_SOCKET != handle->fd)) {
+#if defined __linux__
+        ::shutdown(handle->fd, SHUT_RDWR);
+#elif defined _WIN32 || defined _WIN64
+        ::shutdown(handle->fd, SD_BOTH);
+#endif
+    }
+    return ret;
+}
+
+return_t openssl_tls_server_socket::flush_send(socket_context_t* handle, bool* drained) {
+    if (nullptr == _tls) {
+        return errorcode_t::invalid_context;
+    }
+    return_t ret = _tls->flush_output(handle, drained);
+    if ((errorcode_t::success != ret) && (nullptr != handle) && (INVALID_SOCKET != handle->fd)) {
+#if defined __linux__
+        ::shutdown(handle->fd, SHUT_RDWR);
+#elif defined _WIN32 || defined _WIN64
+        ::shutdown(handle->fd, SD_BOTH);
+#endif
+    }
     return ret;
 }
 
@@ -82,15 +127,9 @@ bool openssl_tls_server_socket::support_tls() const { return true; }
 
 openssl_tls* openssl_tls_server_socket::get_openssl_tls() { return _tls; }
 
-int openssl_tls_server_socket::addref() {
-    _tls->addref();
-    return basic_socket::addref();
-}
+int openssl_tls_server_socket::addref() { return basic_socket::addref(); }
 
-int openssl_tls_server_socket::release() {
-    _tls->release();
-    return basic_socket::release();
-}
+int openssl_tls_server_socket::release() { return basic_socket::release(); }
 
 uint32 openssl_tls_server_socket::get_scheme() const { return socket_scheme_tls | socket_scheme_openssl | socket_scheme_server; }
 

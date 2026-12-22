@@ -17,6 +17,7 @@
 #include <hotplace/sdk/io/basic/zlib.hpp>
 #include <hotplace/sdk/io/string/string.hpp>
 #include <hotplace/sdk/net/http/hpack/hpack_dynamic_table.hpp>
+#include <hotplace/sdk/net/http/http1/http_protocol.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_alt_svc.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_data.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_headers.hpp>
@@ -89,6 +90,8 @@ return_t http_response::open(const char* response, size_t size_response) {
 
         size_t line = 1;
         size_t pos = 0, epos = 0;
+        size_t transfer_encoding_fields = 0;
+        std::string transfer_encoding;
         std::string token;
         do {
             ret_getline = getline(response, size_response, pos, &epos);
@@ -113,6 +116,13 @@ return_t http_response::open(const char* response, size_t size_response) {
                         _statuscode = atoi(status.c_str());
                     } else {
                         std::string remain = tokenize(str, "\r\n", tpos);  // std::string remain = str.substr(tpos);
+                        if (0 == stricmp(token.c_str(), "Transfer-Encoding")) {
+                            if (transfer_encoding_fields) {
+                                transfer_encoding += ", ";
+                            }
+                            transfer_encoding += remain;
+                            ++transfer_encoding_fields;
+                        }
                         _header.add(token, remain);
                     }
                 }
@@ -122,9 +132,39 @@ return_t http_response::open(const char* response, size_t size_response) {
             line++;
         } while (false == token.empty());
 
-        if (size_response > pos) {
-            byte_t* content = (byte_t*)response + pos;
-            size_t content_size = size_response - pos;
+        const bool response_to_head = (_request && "HEAD" == _request->get_method());
+        const bool informational = (100 <= _statuscode && _statuscode < 200);
+        const bool successful_connect = (_request && "CONNECT" == _request->get_method() && 200 <= _statuscode && _statuscode < 300);
+        const bool response_has_no_content = response_to_head || informational || 204 == _statuscode || 304 == _statuscode || successful_connect;
+
+        std::string decoded_content;
+        if (false == response_has_no_content && transfer_encoding_fields) {
+            size_t begin = 0;
+            size_t end = transfer_encoding.size();
+            while (begin < end && (' ' == transfer_encoding[begin] || '\t' == transfer_encoding[begin])) {
+                ++begin;
+            }
+            while (end > begin && (' ' == transfer_encoding[end - 1] || '\t' == transfer_encoding[end - 1])) {
+                --end;
+            }
+            const std::string coding = transfer_encoding.substr(begin, end - begin);
+            if (0 != stricmp(coding.c_str(), "chunked")) {
+                ret = errorcode_t::not_supported;
+                __leave2;
+            }
+
+            const std::string message(response, size_response);
+            ret = detail::decode_http1_chunked_body(message, pos, &decoded_content);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        } else if (false == response_has_no_content && size_response > pos) {
+            decoded_content.assign(response + pos, size_response - pos);
+        }
+
+        if (false == decoded_content.empty()) {
+            byte_t* content = reinterpret_cast<byte_t*>(&decoded_content[0]);
+            size_t content_size = decoded_content.size();
 
             // RFC 2616 3.5 Content Codings
             // RFC 2616 14.11 Content-Encoding

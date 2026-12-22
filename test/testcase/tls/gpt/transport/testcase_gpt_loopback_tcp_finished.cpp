@@ -310,6 +310,12 @@ static void test_tls13_server_finished_failure_retires_network_session_loopback_
             break;
         }
 
+        ret = server.consumer_loop_run(server_context, 1);
+        _test_case.test(ret, function_name, "start the network session consumer loop");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
         ret = server.event_loop_run(server_context, 1);
         _test_case.test(ret, function_name, "start the platform network event loop");
         if (errorcode_t::success != ret) {
@@ -425,8 +431,16 @@ static void test_tls13_server_finished_failure_retires_network_session_loopback_
         if (errorcode_t::success == ret) {
             return_t server_read_result = static_cast<return_t>(state.tls_read_result.load(std::memory_order_acquire));
             if (errorcode_t::verification_failure != server_read_result) {
+                const bool fatal_alert_queued = server_session->has_alert(from_client, tls_alertlevel_t::fatal);
+                const bool terminal = server_session->is_terminal();
+                const uint32 tls_version = static_cast<uint32>(server_session->get_tls_protection().get_tls_version());
+                const uint32 session_status = server_session->get_session_status();
+                const uint32 client_handshake_status = static_cast<uint32>(server_session->get_session_info(from_client).get_status());
                 const std::string message =
-                    "expected verification_failure after Finished verify_data rejection; actual return code=" + std::to_string(static_cast<uint32>(server_read_result));
+                    "expected verification_failure after Finished verify_data rejection; actual return code=" + std::to_string(static_cast<uint32>(server_read_result)) +
+                    "; fatal_alert_queued=" + std::to_string(fatal_alert_queued) + "; terminal=" + std::to_string(terminal) +
+                    "; tls_version=" + std::to_string(tls_version) + "; session_status=" + std::to_string(session_status) +
+                    "; client_handshake_status=" + std::to_string(client_handshake_status);
                 _test_case.assert(false, function_name, message.c_str());
                 ret = server_read_result;
                 break;

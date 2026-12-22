@@ -1,8 +1,12 @@
-/* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
  * @file   testcase_network_epoll_fd_reuse.cpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc   Linux epoll stale-event and descriptor-reuse regression.
+ * @desc   Linux epoll registration-lifetime regressions.
+ *
+ * Scenarios cover stale events after descriptor reuse and transitions into
+ * and out of writable interest. The FD-reuse case uses a pipe barrier rather
+ * than a timing sleep to distinguish an old queued event from a replacement
+ * registration's genuine readiness event.
  */
 
 #include <arpa/inet.h>
@@ -370,7 +374,93 @@ static return_t test_network_epoll_fd_reuse() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+struct network_epoll_write_interest_test_context {
+    multiplexer_epoll* multiplexer;
+    multiplexer_context_t* handle;
+    int event_socket;
+    int identity;
+    std::atomic<int> write_events;
+    std::atomic<bool> failed;
+
+    network_epoll_write_interest_test_context() : multiplexer(nullptr), handle(nullptr), event_socket(-1), identity(0), write_events(0), failed(false) {}
+};
+
+static return_t network_epoll_write_interest_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* user_context) {
+    (void)callback_control;
+    network_epoll_write_interest_test_context* context = static_cast<network_epoll_write_interest_test_context*>(user_context);
+    if ((nullptr == context) || (nullptr == data_array) || (data_count < 2) || (multiplexer_event_type_t::mux_write != type) ||
+        ((int)(arch_t)data_array[1] != context->event_socket)) {
+        if (context) {
+            context->failed.store(true);
+        }
+        return errorcode_t::success;
+    }
+
+    context->write_events.fetch_add(1);
+    return_t ret = context->multiplexer->set_write_interest(context->handle, context->event_socket, &context->identity, false);
+    if (errorcode_t::success != ret) {
+        context->failed.store(true);
+    }
+    return errorcode_t::success;
+}
+
+static return_t test_network_epoll_write_interest() {
+    network_epoll_write_interest_test_context context;
+    multiplexer_epoll multiplexer;
+    multiplexer_context_t* handle = nullptr;
+    int sockets[2] = {-1, -1};
+    return_t loop_result = errorcode_t::invalid_parameter;
+    std::thread event_loop;
+    bool valid = (0 == socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+
+    context.multiplexer = &multiplexer;
+    context.event_socket = sockets[0];
+
+    if (valid) {
+        valid = (errorcode_t::success == multiplexer.open(&handle, 8));
+    }
+    context.handle = handle;
+
+    if (valid) {
+        valid = (errorcode_t::success == multiplexer.bind(handle, sockets[0], &context.identity));
+    }
+    if (valid) {
+        return_t stale_identity = multiplexer.set_write_interest(handle, sockets[0], &context.event_socket, true);
+        valid = (errorcode_t::invalid_context == stale_identity);
+    }
+    if (valid) {
+        valid = (errorcode_t::success == multiplexer.set_write_interest(handle, sockets[0], &context.identity, true));
+    }
+
+    if (valid) {
+        event_loop = std::thread([&]() { loop_result = multiplexer.event_loop_run(handle, sockets[0], network_epoll_write_interest_callback, &context); });
+        for (int i = 0; (i < 500) && (0 == context.write_events.load()) && (false == context.failed.load()); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        multiplexer.event_loop_break_concurrent(handle, 1);
+        event_loop.join();
+        valid = valid && (errorcode_t::success == loop_result) && (1 == context.write_events.load()) && (false == context.failed.load());
+    }
+
+    if (handle) {
+        multiplexer.unbind(handle, sockets[0], &context.identity);
+        multiplexer.close(handle);
+    }
+    if (0 <= sockets[0]) {
+        close(sockets[0]);
+    }
+    if (0 <= sockets[1]) {
+        close(sockets[1]);
+    }
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "EPOLLOUT is dispatched only while enabled and stale registration identities are rejected");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
 void testcase_network_epoll_fd_reuse() {
     _test_case.begin("epoll stale event and FD reuse");
     test_network_epoll_fd_reuse();
+    test_network_epoll_write_interest();
 }

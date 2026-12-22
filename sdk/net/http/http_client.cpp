@@ -8,6 +8,8 @@
  * Date         Name                Description
  */
 
+#include <algorithm>
+#include <cstring>
 #include <hotplace/sdk/net/basic/naive/naive_tcp_client_socket.hpp>
 #include <hotplace/sdk/net/basic/naive/naive_udp_client_socket.hpp>
 #include <hotplace/sdk/net/basic/openssl/openssl_dtls_client_socket.hpp>
@@ -16,15 +18,23 @@
 #include <hotplace/sdk/net/http/http_client.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
 #include <hotplace/sdk/net/http/http_response.hpp>
-#include <hotplace/sdk/net/server/network_protocol.hpp>
-#include <hotplace/sdk/net/server/network_stream.hpp>
 
 namespace hotplace {
 namespace net {
 
-http_client::http_client() : _client_socket(nullptr), _tlsctx(nullptr), _wto(1000) {
+http_client::http_client()
+    : _client_socket(nullptr),
+      _tls_client_socket(nullptr),
+      _tlsctx(nullptr),
+      _wto(1000),
+      _active_client(nullptr),
+      _raw_pending_offset(0),
+      _raw_handoff(false),
+      _raw_transport_more(false) {
     tlscontext_open_simple(&_tlsctx, tlscontext_flag_tls);
-    _tls_client_socket = new openssl_tls_client_socket(new openssl_tls(_tlsctx));
+    openssl_tls* tls = new openssl_tls(_tlsctx);
+    _tls_client_socket = new openssl_tls_client_socket(tls);
+    tls->release();
     _client_socket = new naive_tcp_client_socket;
 }
 
@@ -62,6 +72,35 @@ client_socket* http_client::try_connect() {
     return client;
 }
 
+return_t http_client::send_all(client_socket* client, const char* data, size_t size_data) {
+    return_t ret = errorcode_t::success;
+
+    __try2 {
+        if ((nullptr == client) || (nullptr == data && 0 != size_data)) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        size_t offset = 0;
+        while (offset < size_data) {
+            const size_t remaining = size_data - offset;
+            size_t sent = 0;
+            ret = client->send(data + offset, remaining, &sent);
+            if (errorcode_t::success != ret) {
+                break;
+            }
+            if ((0 == sent) || (sent > remaining)) {
+                ret = errorcode_t::send_failure;
+                break;
+            }
+            offset += sent;
+        }
+    }
+    __finally2 {}
+
+    return ret;
+}
+
 http_client& http_client::request(const std::string& url, http_response** response) {
     url_info_t url_info;
     split_url(url.c_str(), &url_info);
@@ -79,6 +118,7 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
     return_t ret = errorcode_t::success;
     client_socket* client = nullptr;
     http_response* resp = nullptr;
+    bool close_client_on_failure = false;
 
     __try2 {
         if (nullptr == response) {
@@ -88,6 +128,13 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
 
         *response = nullptr;
 
+        // A different endpoint closes the handed-off transport and starts a new HTTP connection.
+        // The same endpoint remains in raw mode and cannot accept another HTTP request.
+        set_url(url_info);
+        if (_raw_handoff) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
         client = try_connect();
         if (nullptr == client) {
             ret = errorcode_t::not_open;
@@ -98,48 +145,201 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
         basic_stream request_stream;
         request.get_request(request_stream);
 
-        size_t cbsent = 0;
-        ret = client->send(request_stream.c_str(), request_stream.size(), &cbsent);
+        ret = send_all(client, request_stream.c_str(), request_stream.size());
+        if (errorcode_t::success != ret) {
+            close_client_on_failure = true;
+            __leave2;
+        }
         if (errorcode_t::success == ret) {
-            network_protocol_group group;
-            http_protocol http;
-            network_stream stream_read;
-            network_stream stream_interpreted;
-            group.add(&http);
-
+            std::string pending_response;
             std::vector<char> buf;
             const size_t bufsize = 1 << 7;
             size_t sizeread = 0;
             buf.resize(bufsize);
 
-            ret = client->read(buf.data(), bufsize, &sizeread);
+            return_t read_result = client->read(buf.data(), bufsize, &sizeread);
+            bool response_complete = false;
+            bool response_parse_failed = false;
+            bool response_bytes_seen = false;
 
-            stream_read.produce((byte_t*)buf.data(), sizeread);
-            while (errorcode_t::more_data == ret) {
-                ret = client->more(buf.data(), bufsize, &sizeread);
+            /*
+             * The HTTP client already knows that it is reading a response. Parse
+             * its accumulated bytes directly; do not construct a connection-local
+             * http_protocol or register a temporary Protocol definition.
+             */
+            while ((errorcode_t::success == read_result) || (errorcode_t::more_data == read_result) || (errorcode_t::closed == read_result) ||
+                   (errorcode_t::disconnect == read_result)) {
+                const bool transport_eof = (errorcode_t::closed == read_result) || (errorcode_t::disconnect == read_result);
+                if (sizeread) {
+                    response_bytes_seen = true;
+                    pending_response.append(buf.data(), sizeread);
+                }
 
-                stream_read.produce((byte_t*)buf.data(), sizeread);
+                /*
+                 * A transport read boundary is not an HTTP message boundary.
+                 * Re-run the stateless response framer against all accumulated
+                 * bytes. A completed informational response is removed and the
+                 * same buffer is immediately checked for a coalesced successor.
+                 */
+                while (false == pending_response.empty()) {
+                    basic_stream response_stream;
+                    response_stream.write(pending_response.data(), pending_response.size());
+
+                    network_protocol_parse_result_t parse_result;
+                    ret = http_protocol::read_response_stream(&response_stream, request.get_method(), transport_eof, &parse_result);
+                    if (errorcode_t::success != ret) {
+                        response_parse_failed = true;
+                        break;
+                    }
+
+                    if (protocol_state_t::complete != parse_result.state) {
+                        if (protocol_state_t::forged == parse_result.state || protocol_state_t::crash == parse_result.state ||
+                            protocol_state_t::large == parse_result.state || protocol_state_t::invalid == parse_result.state) {
+                            ret = errorcode_t::bad_data;
+                            response_parse_failed = true;
+                        }
+                        break;
+                    }
+
+                    if ((0 == parse_result.consumed_size) || (parse_result.consumed_size > pending_response.size())) {
+                        ret = errorcode_t::bad_data;
+                        response_parse_failed = true;
+                        break;
+                    }
+
+                    const std::string framed_response = pending_response.substr(0, parse_result.consumed_size);
+                    pending_response.erase(0, parse_result.consumed_size);
+
+                    http_response* candidate = new http_response(&request);
+                    return_t parsed = candidate->open(framed_response.data(), framed_response.size());
+                    if (errorcode_t::success != parsed) {
+                        candidate->release();
+                        ret = parsed;
+                        response_complete = true;
+                        response_parse_failed = true;
+                        break;
+                    }
+
+                    const int status_code = candidate->status_code();
+                    const bool interim = (100 <= status_code && status_code < 200 && 101 != status_code);
+                    if (interim) {
+                        candidate->release();
+                        continue;
+                    }
+
+                    resp = candidate;
+                    response_complete = true;
+                    break;
+                }
+
+                if (response_complete || response_parse_failed) {
+                    break;
+                }
+
+                if (transport_eof) {
+                    /*
+                     * EOF completes only a close-delimited response. If the
+                     * response parser still reports incomplete bytes, the input
+                     * is truncated; an empty transport remains a transport EOF.
+                     */
+                    if (response_bytes_seen) {
+                        ret = errorcode_t::bad_data;
+                        response_parse_failed = true;
+                    }
+                    break;
+                }
+
+                // more() drains transport data already pending after a full
+                // buffer read. TLS may report pending when it needs another
+                // socket read; in that case return to read() for its wait path.
+                if (errorcode_t::more_data == read_result) {
+                    read_result = client->more(buf.data(), bufsize, &sizeread);
+                    if (errorcode_t::pending == read_result) {
+                        read_result = client->read(buf.data(), bufsize, &sizeread);
+                    }
+                } else {
+                    read_result = client->read(buf.data(), bufsize, &sizeread);
+                }
             }
 
-            stream_read.write(&group, &stream_interpreted);
-            network_stream_data* data = nullptr;
-            stream_interpreted.consume(&data);
-            if (data) {
-                resp = new http_response;
-                resp->open((char*)data->content(), data->size());
-                *response = resp;
+            if (nullptr != resp) {
+                const int status_code = resp->status_code();
+                const bool successful_connect = ("CONNECT" == request.get_method() && 200 <= status_code && status_code < 300);
+                if (101 == status_code || successful_connect) {
+                    _raw_pending.clear();
+                    _raw_pending_offset = 0;
+                    _raw_pending.assign(pending_response.begin(), pending_response.end());
+                    _active_client = client;
+                    _raw_handoff = true;
+                }
+            }
 
-                data->release();
+            if (nullptr != resp) {
+                *response = resp;
+                ret = errorcode_t::success;
+            } else if (false == response_parse_failed) {
+                ret = read_result;
             }
         }
     }
-    __finally2 {}
+    __finally2 {
+        if (close_client_on_failure && nullptr != client) {
+            client->close();
+        }
+    }
 
     return *this;
 }
 
+return_t http_client::read_raw(char* data, size_t size_data, size_t* read_size) {
+    if (nullptr == data || 0 == size_data || nullptr == read_size) {
+        return errorcode_t::invalid_parameter;
+    }
+    *read_size = 0;
+    if (false == _raw_handoff || nullptr == _active_client) {
+        return errorcode_t::invalid_context;
+    }
+
+    if (_raw_pending_offset < _raw_pending.size()) {
+        const size_t available = _raw_pending.size() - _raw_pending_offset;
+        const size_t copied = std::min(size_data, available);
+        std::memcpy(data, _raw_pending.data() + _raw_pending_offset, copied);
+        _raw_pending_offset += copied;
+        *read_size = copied;
+        if (_raw_pending_offset == _raw_pending.size()) {
+            _raw_pending.clear();
+            _raw_pending_offset = 0;
+            return errorcode_t::success;
+        }
+        return errorcode_t::more_data;
+    }
+
+    return_t ret = _raw_transport_more ? _active_client->more(data, size_data, read_size) : _active_client->read(data, size_data, read_size);
+    if (errorcode_t::pending == ret) {
+        ret = _active_client->read(data, size_data, read_size);
+    }
+    _raw_transport_more = (errorcode_t::more_data == ret);
+    return ret;
+}
+
+return_t http_client::write_raw(const char* data, size_t size_data) {
+    if (nullptr == data && 0 != size_data) {
+        return errorcode_t::invalid_parameter;
+    }
+    if (false == _raw_handoff || nullptr == _active_client) {
+        return errorcode_t::invalid_context;
+    }
+    return send_all(_active_client, data, size_data);
+}
+
 http_client& http_client::close() {
     _tls_client_socket->close();
+    _client_socket->close();
+    _active_client = nullptr;
+    _raw_pending.clear();
+    _raw_pending_offset = 0;
+    _raw_handoff = false;
+    _raw_transport_more = false;
     return *this;
 }
 

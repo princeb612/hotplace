@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 2 · Revision 1108                    │
+│ Source base : Revision 1153                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -36,13 +36,15 @@ network_stream
 `network_protocol_group` maps each `protocol_id()` to a protocol instance and protects registry operations with a lock. Adding a protocol retains a reference; lookup and protocol detection return referenced protocol objects that callers must release. `network_protocol` supplies the protocol-specific contract:
 
 - `is_kind_of(prefix)` identifies whether the available bytes match a protocol, or whether more bytes are needed to identify it.
-- `read_stream(buffer, message_size, state, priority)` determines the consumed message size and reports framing state.
+- `read_stream(buffer, consumed_size, state, priority)` reports parser progress; `consumed_size` is the exact byte prefix consumed when the state is `complete`.
+- The session-aware overload `read_stream(buffer, protocol_session, consumed_size, state, priority)` gives a stateful parser access to its per-binding state. Its base implementation delegates to the legacy overload.
+- `network_protocol_session::process()` serializes parser calls for one Protocol Session before invoking the selected shared Protocol.
 - `set_constraints()/get_constraints()` carry generic constraints such as packet-size limits.
-- `protocol_state_t` distinguishes states including `complete`, `more_data` via return status, `forged`, `crash`, and `large`.
+- `protocol_state_t` distinguishes incomplete progress (`ident`, `header`, `data`), one complete message (`complete`), and invalid/oversized input (`forged`, `crash`, `large`). A parser may also return `more_data` to retain the current input without completing a message.
 
 The group is a registry/selector, not the parser itself. The selected protocol interprets the buffer and establishes message boundaries. The generic `use_alpn()` implementation returns false; protocol-specific implementations may override ALPN behavior.
 
-Registration retains a reference to the protocol object. There is a current removal caveat: `network_protocol_group::remove()` locates an entry by `protocol_id()` and releases the stored object reference, but it does not erase the map entry. A later lookup/selection can therefore encounter an entry whose registered reference has already been released. Do not rely on `remove()` as a safe unregister operation in this source state; `clear()` is the operation that releases entries and clears the registry. This is a source-review finding, not the intended registry contract.
+Registration retains a reference to the protocol object. The current registry lifecycle removes only the exact registered object, erases the map entry under the registry lock, and releases the detached reference after unlocking. Registering the same object is idempotent; a different object with the same protocol ID is rejected. A bound `network_session` retains an independent Protocol reference, so registry removal does not invalidate an active binding.
 
 ## 3. Behavior Model
 
@@ -65,21 +67,21 @@ network_stream::read(protocol_group, target)
   -> source.write(protocol_group, target)
   -> concatenate queued node bytes into temporary basic_stream
   -> protocol_group.is_kind_of(prefix)
-  -> selected network_protocol::read_stream(...)
-       complete -> copy one message to target
-       more_data -> wait for additional input / retain remainder
+  -> selected network_protocol::read_stream(..., protocol_session, ...)
+       incomplete -> retain all queued input
+       complete -> copy exact consumed prefix to target
        forged, crash, large -> clear queued invalid input
   -> continue while another complete message is available
 ```
 
-When the protocol group is empty, `do_write()` transfers queued nodes directly to the target stream. With registered protocols, `do_writep()` walks the queue in order and appends each node's bytes to a temporary `basic_stream`. After each append it asks `network_protocol_group::is_kind_of()` to select an interpreter. Once an interpreter is selected, its `read_stream()` reports a protocol state and the number of bytes belonging to the first complete unit.
+When the protocol group is empty, `do_write()` transfers queued nodes directly to the target stream. With registered protocols, `do_writep()` walks the queue in order and appends each node's bytes to a temporary `basic_stream`. After each append it asks `network_protocol_group::is_kind_of()` to select an interpreter. Once an interpreter is selected, the bound stream path supplies its optional Protocol Session to `network_protocol_session::process()`, which serializes the call and invokes the session-aware `read_stream()` overload. When the Protocol Session is null, the base overload delegates to the legacy parser signature. The parser reports a progress state and the exact byte count belonging to the first complete unit.
 
 For `protocol_state_t::complete`, the whole framed unit is copied to the target with `target->produce(bufstream.data(), message_size, ...)`. Queue consumption is then reconciled against that byte count:
 - Nodes wholly before the message boundary are released and erased.
 - If the boundary lands exactly at a node boundary, that node is removed; if later nodes remain, `do_writep()` returns `more_data` so the caller can frame the next unit in the same pass.
 - If the boundary falls inside a node, the bytes after `message_size` are copied from the concatenated `bufstream` back into that node, its priority is updated from the protocol result, and `more_data` requests another framing pass. Later nodes remain queued.
 
-This means the queue does not merely pop the node that completed protocol recognition: it consumes exactly the reported prefix across the node sequence and preserves the suffix for subsequent framing. An incomplete prefix/state leaves the queued bytes in place for a later producer pass. `forged`, `crash`, and `large` release and clear the queued input. If protocol identification returns an error other than success or `more_data`, the nodes examined in that pass are removed. This permits one read to yield several framed units and one unit to span several reads.
+This means the queue does not merely pop the node that completed protocol recognition: it consumes exactly the reported prefix across the node sequence and preserves the suffix for subsequent framing. A `complete` result with zero consumed bytes or a count larger than the accumulated input is rejected as `bad_data`. An incomplete progress state leaves all queued bytes in place for a later producer pass. `forged`, `crash`, and `large` release and clear the queued input. A parser return error is propagated to `network_session::consume()` after the invalid input queue is settled. This permits one read to yield several framed units and one unit to span several reads.
 
 ### Incomplete and invalid input
 

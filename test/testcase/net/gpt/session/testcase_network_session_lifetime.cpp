@@ -1,15 +1,22 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
  * @file testcase_network_session_lifetime.cpp
- * @desc Session ownership/retirement and server shutdown admission regressions.
+ * @desc Session manager references, retirement, and UDP/DTLS peer lifecycle.
+ *
+ * These scenarios use fresh local fixtures unless a multi-step sequence is
+ * itself the behavior under test. No test relies on a preceding testcase.
  */
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <hotplace/test/testcase/net/sample.hpp>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #if defined __linux__
 #include <arpa/inet.h>
@@ -24,72 +31,195 @@
 #include <ws2tcpip.h>
 #endif
 
+#include "../network_session_test_support.hpp"
+
 /*
- * Coordinated Session retirement:
+ * Session lifetime model:
  *
- *   manager map owns reference       epoll / IOCP owns active registration
- *              |                                  |
- *              +---------------+------------------+
- *                              |
- *                       ACTIVE Session
- *                    (new work is admitted)
- *                              |
- *                  ready_to_close() / disconnect
- *                              |
- *                       RETIRING Session
- *             +----------------+-------------------+
- *             |                |                   |
- *       map entry removed  no new producer    no new send/re-arm
- *             |                |                   |
- *             +----------------+-------------------+
- *                              |
- *                existing queue / callback / I/O refs
- *                         drain independently
- *                              |
- *                 pending IOCP completion consumed
- *                              |
- *                adapter socket_context_t closed once
- *                              |
- *                  final Session reference released
- *                              |
- *                         DESTROYED
+ *   manager registration -> lookup/callback references -> retirement
+ *        |                         |                       |
+ *        +-------------------------+-----------------------+
+ *                                  v
+ *                       outstanding work drains
+ *                                  |
+ *                       final reference release
+ *                                  v
+ *                    adapter context / Session cleanup
  *
- * The Session object may outlive its transport context: a retained lookup or
- * application reference protects object memory, not permission to keep the
- * accepted socket context open after retirement.
+ * A retained Session reference protects object memory; it does not permit
+ * new producer or Send work after retirement.
  */
-
-class network_session_lifetime_test_socket : public server_socket {
+class network_session_peer_isolation_test_protocol : public network_protocol {
    public:
-    network_session_lifetime_test_socket(bool& closed, bool& destroyed, int socket_type = SOCK_STREAM, uint32* close_count = nullptr)
-        : _closed(closed), _destroyed(destroyed), _socket_type(socket_type), _close_count(close_count) {}
+    using network_protocol::read_stream;
 
-    ~network_session_lifetime_test_socket() override { _destroyed = true; }
+    network_session_peer_isolation_test_protocol() = default;
 
-    return_t close(socket_context_t* handle) override {
-        _closed = true;
-        if (_close_count) {
-            ++(*_close_count);
+    return_t is_kind_of(void* stream, size_t stream_size) const override {
+        return (nullptr != stream && 0 != stream_size) ? errorcode_t::success : errorcode_t::more_data;
+    }
+
+    return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr) override {
+        if (nullptr == stream || nullptr == consumed_size || nullptr == state) {
+            return errorcode_t::invalid_parameter;
         }
-        if (handle) {
-            delete handle;
+        *consumed_size = 0;
+        *state = protocol_state_t::data;
+        if (priority) {
+            *priority = 0;
         }
+        if (stream->size() < 2) {
+            return errorcode_t::more_data;
+        }
+        *consumed_size = 2;
+        *state = protocol_state_t::complete;
         return errorcode_t::success;
     }
 
-    int socket_type() const override { return _socket_type; }
+    const char* protocol_id() const override { return "network-session-peer-isolation"; }
+};
+
+class network_session_concurrent_udp_test_protocol : public network_protocol {
+   public:
+    using network_protocol::read_stream;
+
+    explicit network_session_concurrent_udp_test_protocol(std::atomic<uint32>* parser_calls = nullptr)
+        : _parser_calls(parser_calls), _entered(false), _released(false), _blocked_once(false) {}
+
+    return_t is_kind_of(void* stream, size_t stream_size) const override {
+        return (nullptr != stream && 0 != stream_size) ? errorcode_t::success : errorcode_t::more_data;
+    }
+
+    return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr) override {
+        if (nullptr == stream || nullptr == consumed_size || nullptr == state) {
+            return errorcode_t::invalid_parameter;
+        }
+        if (_parser_calls) {
+            _parser_calls->fetch_add(1);
+        }
+        {
+            std::unique_lock<std::mutex> guard(_lock);
+            if (false == _blocked_once) {
+                _blocked_once = true;
+                _entered = true;
+                _changed.notify_all();
+                _changed.wait(guard, [&]() { return _released; });
+            }
+        }
+        *consumed_size = 0;
+        *state = protocol_state_t::data;
+        if (priority) {
+            *priority = 0;
+        }
+        if (stream->size() < 2) {
+            return errorcode_t::more_data;
+        }
+        *consumed_size = 2;
+        *state = protocol_state_t::complete;
+        return errorcode_t::success;
+    }
+
+    bool wait_until_entered() {
+        std::unique_lock<std::mutex> guard(_lock);
+        return _changed.wait_for(guard, std::chrono::seconds(5), [&]() { return _entered; });
+    }
+
+    void release_parser() {
+        std::lock_guard<std::mutex> guard(_lock);
+        _released = true;
+        _changed.notify_all();
+    }
+
+    const char* protocol_id() const override { return "network-session-concurrent-udp"; }
 
    private:
-    bool& _closed;
-    bool& _destroyed;
-    int _socket_type;
-    uint32* _close_count;
+    std::atomic<uint32>* _parser_calls;
+    std::mutex _lock;
+    std::condition_variable _changed;
+    bool _entered;
+    bool _released;
+    bool _blocked_once;
+};
+
+class network_session_peer_retirement_test_protocol : public network_protocol {
+   public:
+    using network_protocol::read_stream;
+
+    explicit network_session_peer_retirement_test_protocol(std::atomic<uint32>* parser_calls)
+        : _parser_calls(parser_calls), _entered(false), _released(false), _blocked_once(false) {}
+
+    return_t is_kind_of(void* stream, size_t stream_size) const override {
+        return (nullptr != stream && 0 != stream_size) ? errorcode_t::success : errorcode_t::more_data;
+    }
+
+    return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr) override {
+        if (nullptr == stream || nullptr == consumed_size || nullptr == state) {
+            return errorcode_t::invalid_parameter;
+        }
+        if (_parser_calls) {
+            _parser_calls->fetch_add(1);
+        }
+        *consumed_size = 0;
+        *state = protocol_state_t::data;
+        if (priority) {
+            *priority = 0;
+        }
+        if (stream->size() < 2) {
+            return errorcode_t::more_data;
+        }
+
+        if ('X' == stream->data()[0]) {
+            std::unique_lock<std::mutex> guard(_lock);
+            if (false == _blocked_once) {
+                _blocked_once = true;
+                _entered = true;
+                _changed.notify_all();
+                _changed.wait(guard, [&]() { return _released; });
+            }
+            return errorcode_t::invalid_parameter;
+        }
+
+        *consumed_size = 2;
+        *state = protocol_state_t::complete;
+        return errorcode_t::success;
+    }
+
+    bool wait_until_entered() {
+        std::unique_lock<std::mutex> guard(_lock);
+        return _changed.wait_for(guard, std::chrono::seconds(5), [&]() { return _entered; });
+    }
+
+    void release_parser() {
+        std::lock_guard<std::mutex> guard(_lock);
+        _released = true;
+        _changed.notify_all();
+    }
+
+    const char* protocol_id() const override { return "network-session-peer-retirement"; }
+
+   private:
+    std::atomic<uint32>* _parser_calls;
+    std::mutex _lock;
+    std::condition_variable _changed;
+    bool _entered;
+    bool _released;
+    bool _blocked_once;
+};
+
+struct network_session_dtls_test_state {
+    std::mutex lock;
+    std::condition_variable changed;
+    int active{0};
+    int entered{0};
+    int max_active{0};
+    bool wait_for_pair{false};
+    bool pair_reached{false};
 };
 
 class network_session_lifetime_test_dtls_socket : public network_session_lifetime_test_socket {
    public:
-    network_session_lifetime_test_dtls_socket(bool& closed, bool& destroyed, uint32* close_count)
-        : network_session_lifetime_test_socket(closed, destroyed, SOCK_DGRAM, close_count) {}
+    network_session_lifetime_test_dtls_socket(bool& closed, bool& destroyed, uint32* close_count, network_session_dtls_test_state* state = nullptr)
+        : network_session_lifetime_test_socket(closed, destroyed, SOCK_DGRAM, close_count), _state(state), _handshake_result(errorcode_t::success) {}
 
     bool support_tls() const override { return true; }
 
@@ -100,6 +230,40 @@ class network_session_lifetime_test_dtls_socket : public network_session_lifetim
         *handle = new socket_context_t(listen_sock, tls_using_openssl);
         return errorcode_t::success;
     }
+
+    return_t dtls_handshake(netsession_t* session) override {
+        if (nullptr == session) {
+            return errorcode_t::invalid_parameter;
+        }
+        if (_state) {
+            std::unique_lock<std::mutex> guard(_state->lock);
+            ++_state->active;
+            ++_state->entered;
+            if (_state->max_active < _state->active) {
+                _state->max_active = _state->active;
+            }
+            _state->changed.notify_all();
+            if (_state->wait_for_pair) {
+                /*
+                 * Hold the first peer in its handshake until the second peer
+                 * enters, so max_active measures manager concurrency rather
+                 * than scheduler timing. Keep the rendezvous bounded to avoid
+                 * hanging the testcase if admission/handshake is serialized.
+                 */
+                _state->pair_reached = _state->changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 <= _state->entered; });
+                _state->changed.notify_all();
+            }
+            --_state->active;
+            _state->changed.notify_all();
+        }
+        return _handshake_result;
+    }
+
+    void set_handshake_result(return_t result) { _handshake_result = result; }
+
+   private:
+    network_session_dtls_test_state* _state;
+    return_t _handshake_result;
 };
 
 static return_t test_network_session_manager_lookup_lease() {
@@ -115,6 +279,13 @@ static return_t test_network_session_manager_lookup_lease() {
         network_session* registered = nullptr;
         return_t connected = manager.connected((handle_t)1, &address, socket, new socket_context_t(INVALID_SOCKET), &registered);
         valid = valid && (errorcode_t::success == connected) && (nullptr != registered);
+        if (registered) {
+            network_wire_stream* wire_stream = registered->getwire_stream();
+            protocol_stream* composed_stream = registered->getprotocol_stream();
+            valid = valid && (nullptr != wire_stream) && (nullptr != composed_stream) && (static_cast<netstream_base*>(wire_stream) == registered->getstream()) &&
+                    (static_cast<netstream_base*>(composed_stream) == registered->getrequest()) &&
+                    (static_cast<netstream_base*>(wire_stream) != static_cast<netstream_base*>(composed_stream));
+        }
 
         network_session* lookup = nullptr;
         return_t find = manager.find((handle_t)1, &lookup);
@@ -292,6 +463,187 @@ static return_t test_network_session_find_retirement_race() {
  * The shared UDP/DTLS wrappers borrow the listener descriptor; only accepted
  * stream Sessions own native client descriptors that retirement force-closes.
  */
+static return_t test_network_session_manager_dtls_peer_unregister() {
+    bool closed = false;
+    bool destroyed = false;
+    uint32 close_count = 0;
+    network_session_lifetime_test_dtls_socket* socket = new network_session_lifetime_test_dtls_socket(closed, destroyed, &close_count);
+    bool valid = true;
+
+    sockaddr_storage_t peer = {};
+    sockaddr_in* peer4 = (sockaddr_in*)&peer;
+    peer4->sin_family = AF_INET;
+    peer4->sin_port = htons(12001);
+    peer4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    {
+        network_session_manager manager;
+        network_session* original = nullptr;
+        return_t first_lookup = manager.get_dgram_cookie_session(&original, (handle_t)77, &peer, socket, nullptr);
+        valid = valid && (errorcode_t::success == first_lookup) && (nullptr != original);
+
+        network_session* original_manager_reference = nullptr;
+        return_t first_remove = manager.ready_to_close_dgram(&peer, original, &original_manager_reference);
+        valid = valid && (errorcode_t::success == first_remove) && (original == original_manager_reference);
+
+        network_session* replacement = nullptr;
+        return_t replacement_lookup = manager.get_dgram_cookie_session(&replacement, (handle_t)77, &peer, socket, nullptr);
+        valid = valid && (errorcode_t::success == replacement_lookup) && (nullptr != replacement) && (replacement != original);
+
+        network_session* stale_manager_reference = nullptr;
+        return_t stale_remove = manager.ready_to_close_dgram(&peer, original, &stale_manager_reference);
+        valid = valid && (errorcode_t::invalid_context == stale_remove) && (nullptr == stale_manager_reference);
+
+        network_session* current = nullptr;
+        return_t current_lookup = manager.get_dgram_cookie_session(&current, (handle_t)77, &peer, socket, nullptr);
+        valid = valid && (errorcode_t::success == current_lookup) && (replacement == current);
+
+        network_session* replacement_manager_reference = nullptr;
+        return_t replacement_remove = manager.ready_to_close_dgram(&peer, replacement, &replacement_manager_reference);
+        valid = valid && (errorcode_t::success == replacement_remove) && (replacement == replacement_manager_reference);
+
+        if (original_manager_reference) original_manager_reference->release();
+        if (replacement_manager_reference) replacement_manager_reference->release();
+        if (original) original->release();
+        if (replacement) replacement->release();
+        if (current) current->release();
+    }
+
+    socket->release();
+    valid = valid && closed && destroyed && (2 == close_count);
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "DTLS peer unregister removes only the expected Session and preserves a replacement");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_session_manager_dtls_handshake_failure_rollback() {
+    bool closed = false;
+    bool destroyed = false;
+    uint32 close_count = 0;
+    network_session_lifetime_test_dtls_socket* socket = new network_session_lifetime_test_dtls_socket(closed, destroyed, &close_count);
+    bool valid = true;
+
+    sockaddr_storage_t peer = {};
+    sockaddr_in* peer4 = (sockaddr_in*)&peer;
+    peer4->sin_family = AF_INET;
+    peer4->sin_port = htons(12002);
+    peer4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    {
+        network_session_manager manager;
+        socket->set_handshake_result(errorcode_t::disconnect);
+        network_session* failed = nullptr;
+        return_t failed_lookup = manager.get_dgram_cookie_session(&failed, (handle_t)78, &peer, socket, nullptr);
+        valid = valid && (errorcode_t::disconnect == failed_lookup) && (nullptr == failed);
+
+        socket->set_handshake_result(errorcode_t::success);
+        network_session* recovered = nullptr;
+        return_t recovered_lookup = manager.get_dgram_cookie_session(&recovered, (handle_t)78, &peer, socket, nullptr);
+        valid = valid && (errorcode_t::success == recovered_lookup) && (nullptr != recovered);
+        if (recovered) {
+            network_session* manager_reference = nullptr;
+            return_t remove = manager.ready_to_close_dgram(&peer, recovered, &manager_reference);
+            valid = valid && (errorcode_t::success == remove) && (recovered == manager_reference);
+            if (manager_reference) manager_reference->release();
+            recovered->release();
+        }
+    }
+
+    socket->release();
+    valid = valid && closed && destroyed && (2 == close_count);
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "failed DTLS handshake retires and removes the peer entry so a later lookup can recreate it");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_session_manager_dtls_handshakes_are_peer_concurrent() {
+    bool closed = false;
+    bool destroyed = false;
+    uint32 close_count = 0;
+    network_session_dtls_test_state state;
+    state.wait_for_pair = true;
+    network_session_lifetime_test_dtls_socket* socket = new network_session_lifetime_test_dtls_socket(closed, destroyed, &close_count, &state);
+
+    sockaddr_storage_t first_peer = {};
+    sockaddr_storage_t second_peer = {};
+    sockaddr_in* first4 = (sockaddr_in*)&first_peer;
+    sockaddr_in* second4 = (sockaddr_in*)&second_peer;
+    first4->sin_family = AF_INET;
+    first4->sin_port = htons(12003);
+    first4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    second4->sin_family = AF_INET;
+    second4->sin_port = htons(12004);
+    second4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    bool first_success = false;
+    bool second_success = false;
+    bool distinct_sessions = false;
+    bool pair_reached = false;
+    bool concurrent_handshakes = false;
+    bool retired_two_sessions = false;
+    bool late_creation_rejected = false;
+    bool sockets_closed = false;
+
+    {
+        network_session_manager manager;
+        network_session* first = nullptr;
+        network_session* second = nullptr;
+        return_t first_result = errorcode_t::unexpected;
+        return_t second_result = errorcode_t::unexpected;
+
+        std::thread first_thread([&]() { first_result = manager.get_dgram_cookie_session(&first, (handle_t)79, &first_peer, socket, nullptr); });
+        std::thread second_thread([&]() { second_result = manager.get_dgram_cookie_session(&second, (handle_t)79, &second_peer, socket, nullptr); });
+        first_thread.join();
+        second_thread.join();
+
+        first_success = (errorcode_t::success == first_result) && (nullptr != first);
+        second_success = (errorcode_t::success == second_result) && (nullptr != second);
+        distinct_sessions = (nullptr != first) && (nullptr != second) && (first != second);
+        {
+            std::lock_guard<std::mutex> guard(state.lock);
+            pair_reached = state.pair_reached;
+            concurrent_handshakes = (2 == state.max_active);
+        }
+
+        network_session_manager::retirement_batch_t batch;
+        manager.take_all_for_retirement(batch);
+        retired_two_sessions = (2 == batch.datagram_sessions.size());
+
+        sockaddr_storage_t late_peer = {};
+        sockaddr_in* late4 = (sockaddr_in*)&late_peer;
+        late4->sin_family = AF_INET;
+        late4->sin_port = htons(12005);
+        late4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        network_session* late_session = nullptr;
+        return_t late_lookup = manager.get_dgram_cookie_session(&late_session, (handle_t)79, &late_peer, socket, nullptr);
+        late_creation_rejected = (errorcode_t::invalid_context == late_lookup) && (nullptr == late_session);
+
+        for (auto& item : batch.datagram_sessions) {
+            item.second->release();
+        }
+        if (first) first->release();
+        if (second) second->release();
+    }
+
+    socket->release();
+    sockets_closed = closed && destroyed && (2 == close_count);
+
+    std::string description = "DTLS peer handshakes run independently and manager shutdown rejects later peer creation";
+    if (false == first_success) description += " [first-handshake]";
+    if (false == second_success) description += " [second-handshake]";
+    if (false == distinct_sessions) description += " [distinct-sessions]";
+    if (false == pair_reached) description += " [two-peer-rendezvous-timeout]";
+    if (false == concurrent_handshakes) description += " [max-active-not-two]";
+    if (false == retired_two_sessions) description += " [retired-session-count]";
+    if (false == late_creation_rejected) description += " [late-peer-admission]";
+    if (false == sockets_closed) description += " [socket-close-lifecycle]";
+
+    bool valid =
+        first_success && second_success && distinct_sessions && pair_reached && concurrent_handshakes && retired_two_sessions && late_creation_rejected && sockets_closed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, description.c_str());
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
 static return_t test_network_session_manager_shutdown_retirement() {
     bool stream_closed = false;
     bool stream_destroyed = false;
@@ -430,1109 +782,672 @@ static return_t test_network_session_manager_shutdown_retirement() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+static return_t test_network_session_plain_udp_peer_isolation_and_capacity() {
+    bool socket_closed = false;
+    bool socket_destroyed = false;
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_DGRAM);
+    network_session_peer_isolation_test_protocol protocol;
+    network_protocol_group group;
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_peer_state_idle_timeout, 1).set(netserver_config_t::serverconf_peer_state_max_entries, 2);
+
+    bool valid = (errorcode_t::success == group.add(&protocol));
+    network_session* session = nullptr;
+    {
+        network_session_manager manager;
+        manager.set_server_conf(&conf);
+        return_t ret = manager.get_dgram_session(&session, (handle_t)0x2345, socket, nullptr);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != session);
+
+        sockaddr_storage_t peer_a = {};
+        sockaddr_storage_t peer_a_padding_variant;
+        memset(&peer_a_padding_variant, 0xa5, sizeof(peer_a_padding_variant));
+        sockaddr_storage_t peer_b = {};
+        sockaddr_storage_t peer_c = {};
+        sockaddr_in address_a = {};
+        sockaddr_in address_b = {};
+        sockaddr_in address_c = {};
+        address_a.sin_family = AF_INET;
+        address_a.sin_port = htons(10001);
+        address_a.sin_addr.s_addr = htonl(0x7f000001);
+        address_b.sin_family = AF_INET;
+        address_b.sin_port = htons(10002);
+        address_b.sin_addr.s_addr = htonl(0x7f000001);
+        address_c.sin_family = AF_INET;
+        address_c.sin_port = htons(10003);
+        address_c.sin_addr.s_addr = htonl(0x7f000001);
+        memcpy(&peer_a, &address_a, sizeof(address_a));
+        memcpy(&peer_a_padding_variant, &address_a, sizeof(address_a));
+        memcpy(&peer_b, &address_b, sizeof(address_b));
+        memcpy(&peer_c, &address_c, sizeof(address_c));
+
+        /* Compare semantic IPv4 endpoint fields, never sockaddr_storage padding. */
+        auto same_ipv4_peer = [](const sockaddr_storage_t& actual, const sockaddr_storage_t& expected) -> bool {
+            const sockaddr_in* actual_address = (const sockaddr_in*)&actual;
+            const sockaddr_in* expected_address = (const sockaddr_in*)&expected;
+            return (AF_INET == actual_address->sin_family) && (AF_INET == expected_address->sin_family) && (actual_address->sin_port == expected_address->sin_port) &&
+                   (actual_address->sin_addr.s_addr == expected_address->sin_addr.s_addr);
+        };
+
+        auto receive = [&](const sockaddr_storage_t& peer, byte_t value, netstream_data** output) -> return_t {
+            return_t produced = session->getnetwork_stream()->get_read_queue().produce(&value, 1, &peer);
+            if (errorcode_t::success != produced) {
+                return produced;
+            }
+            return session->consume(&group, output);
+        };
+
+        netstream_data* output = nullptr;
+        ret = receive(peer_a, 'A', &output);
+        valid = valid && (errorcode_t::empty == ret) && (nullptr == output);
+        ret = receive(peer_b, 'B', &output);
+        valid = valid && (errorcode_t::empty == ret) && (nullptr == output);
+
+        /* A third peer is rejected at capacity, without disturbing A or B. */
+        ret = receive(peer_c, 'C', &output);
+        valid = valid && (errorcode_t::empty == ret) && (nullptr == output);
+
+        ret = receive(peer_a_padding_variant, '1', &output);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != output);
+        if (output) {
+            sockaddr_storage_t output_addr = {};
+            output->get_sockaddr(&output_addr);
+            valid = valid && (2 == output->size()) && ('A' == output->content()[0]) && ('1' == output->content()[1]) && same_ipv4_peer(output_addr, peer_a);
+            output->release();
+            output = nullptr;
+        }
+
+        ret = receive(peer_b, '2', &output);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != output);
+        if (output) {
+            sockaddr_storage_t output_addr = {};
+            output->get_sockaddr(&output_addr);
+            valid = valid && (2 == output->size()) && ('B' == output->content()[0]) && ('2' == output->content()[1]) && same_ipv4_peer(output_addr, peer_b);
+            output->release();
+            output = nullptr;
+        }
+        /* After the idle deadline, safe expiry frees capacity for a new peer. */
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        ret = receive(peer_c, 'C', &output);
+        valid = valid && (errorcode_t::empty == ret) && (nullptr == output);
+        ret = receive(peer_c, '3', &output);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != output);
+        if (output) {
+            valid = valid && (2 == output->size()) && ('C' == output->content()[0]) && ('3' == output->content()[1]);
+            output->release();
+            output = nullptr;
+        }
+        if (session) {
+            session->release();
+            session = nullptr;
+        }
+    }
+
+    valid = valid && (errorcode_t::success == group.remove(&protocol));
+    socket->release();
+    valid = valid && socket_closed && socket_destroyed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "Plain UDP keeps accumulated input peer-scoped, rejects a third peer at capacity, and preserves active peers");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_session_plain_udp_expiry_preserves_inflight_peer() {
+    bool socket_closed = false;
+    bool socket_destroyed = false;
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_DGRAM);
+    std::atomic<uint32> parser_calls(0);
+    network_session_concurrent_udp_test_protocol protocol(&parser_calls);
+    network_protocol_group group;
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_peer_state_idle_timeout, 1).set(netserver_config_t::serverconf_peer_state_max_entries, 4);
+    bool valid = (errorcode_t::success == group.add(&protocol));
+
+    network_session* session = nullptr;
+    {
+        network_session_manager manager;
+        manager.set_server_conf(&conf);
+        return_t ret = manager.get_dgram_session(&session, (handle_t)0x2348, socket, nullptr);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != session);
+
+        sockaddr_storage_t peer = {};
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(10013);
+        address.sin_addr.s_addr = htonl(0x7f000001);
+        memcpy(&peer, &address, sizeof(address));
+
+        byte_t first[] = {'A', '0'};
+        byte_t second[] = {'A', '1'};
+        ret = session->getnetwork_stream()->get_read_queue().produce(first, RTL_NUMBER_OF(first), &peer);
+        valid = valid && (errorcode_t::success == ret);
+
+        netstream_data* first_output = nullptr;
+        netstream_data* second_output = nullptr;
+        return_t first_ret = errorcode_t::unexpected;
+        return_t second_ret = errorcode_t::unexpected;
+        std::thread first_consumer([&]() { first_ret = session->consume(&group, &first_output); });
+        bool parser_entered = protocol.wait_until_entered();
+        valid = valid && parser_entered;
+
+        if (parser_entered) {
+            /* The configured idle deadline passes while the first peer is pinned by its active drainer. */
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+            ret = session->getnetwork_stream()->get_read_queue().produce(second, RTL_NUMBER_OF(second), &peer);
+            valid = valid && (errorcode_t::success == ret);
+            std::thread second_consumer([&]() { second_ret = session->consume(&group, &second_output); });
+            second_consumer.join();
+            valid = valid && (errorcode_t::empty == second_ret) && (nullptr == second_output) && (1 == parser_calls.load());
+        }
+
+        protocol.release_parser();
+        first_consumer.join();
+        valid = valid && (errorcode_t::success == first_ret) && (nullptr == second_output) && (2 == parser_calls.load());
+        if (first_output) {
+            netstream_data* first_unit = first_output;
+            netstream_data* second_unit = first_unit->next();
+            valid = valid && (nullptr != second_unit) && (nullptr == second_unit->next()) && (2 == first_unit->size()) && ('A' == first_unit->content()[0]) &&
+                    ('0' == first_unit->content()[1]) && (2 == second_unit->size()) && ('A' == second_unit->content()[0]) && ('1' == second_unit->content()[1]);
+            while (first_output) {
+                netstream_data* next = first_output->next();
+                first_output->release();
+                first_output = next;
+            }
+        } else {
+            valid = false;
+        }
+
+        /* After the active generation becomes idle, concurrent admissions must publish only one replacement. */
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        byte_t concurrent_a[] = {'A', '2'};
+        byte_t concurrent_b[] = {'A', '3'};
+        netstream_data* concurrent_output_a = nullptr;
+        netstream_data* concurrent_output_b = nullptr;
+        return_t concurrent_ret_a = errorcode_t::unexpected;
+        return_t concurrent_ret_b = errorcode_t::unexpected;
+        std::mutex start_lock;
+        std::condition_variable start_changed;
+        bool start = false;
+        auto consume_concurrently = [&](byte_t* data, netstream_data** output, return_t* result) {
+            {
+                std::unique_lock<std::mutex> guard(start_lock);
+                start_changed.wait(guard, [&]() { return start; });
+            }
+            return_t produced = session->getnetwork_stream()->get_read_queue().produce(data, 2, &peer);
+            if (errorcode_t::success != produced) {
+                *result = produced;
+                return;
+            }
+            *result = session->consume(&group, output);
+        };
+        std::thread concurrent_consumer_a(consume_concurrently, concurrent_a, &concurrent_output_a, &concurrent_ret_a);
+        std::thread concurrent_consumer_b(consume_concurrently, concurrent_b, &concurrent_output_b, &concurrent_ret_b);
+        {
+            std::lock_guard<std::mutex> guard(start_lock);
+            start = true;
+        }
+        start_changed.notify_all();
+        concurrent_consumer_a.join();
+        concurrent_consumer_b.join();
+
+        valid = valid && (errorcode_t::success == concurrent_ret_a || errorcode_t::empty == concurrent_ret_a) &&
+                (errorcode_t::success == concurrent_ret_b || errorcode_t::empty == concurrent_ret_b) && (4 == parser_calls.load());
+        size_t concurrent_units = 0;
+        bool saw_a2 = false;
+        bool saw_a3 = false;
+        auto inspect_output = [&](netstream_data* output) {
+            while (output) {
+                valid = valid && (2 == output->size()) && ('A' == output->content()[0]);
+                if (2 == output->size()) {
+                    saw_a2 = saw_a2 || ('2' == output->content()[1]);
+                    saw_a3 = saw_a3 || ('3' == output->content()[1]);
+                }
+                ++concurrent_units;
+                netstream_data* next = output->next();
+                output->release();
+                output = next;
+            }
+        };
+        inspect_output(concurrent_output_a);
+        inspect_output(concurrent_output_b);
+        valid = valid && (2 == concurrent_units) && saw_a2 && saw_a3;
+
+        if (session) {
+            session->release();
+            session = nullptr;
+        }
+    }
+
+    valid = valid && (errorcode_t::success == group.remove(&protocol));
+    socket->release();
+    valid = valid && socket_closed && socket_destroyed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "idle expiry preserves an in-flight peer, then concurrent same-peer admissions publish one replacement generation and deliver both datagrams");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_session_plain_udp_peer_unregister_inflight_replacement() {
+    bool socket_closed = false;
+    bool socket_destroyed = false;
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_DGRAM);
+    std::atomic<uint32> parser_calls(0);
+    network_session_peer_retirement_test_protocol protocol(&parser_calls);
+    network_protocol_group group;
+    bool valid = (errorcode_t::success == group.add(&protocol));
+
+    network_session* session = nullptr;
+    {
+        network_session_manager manager;
+        return_t ret = manager.get_dgram_session(&session, (handle_t)0x2347, socket, nullptr);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != session);
+
+        sockaddr_storage_t peer = {};
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(10012);
+        address.sin_addr.s_addr = htonl(0x7f000001);
+        memcpy(&peer, &address, sizeof(address));
+
+        byte_t failing[] = {'X', '0'};
+        byte_t queued[] = {'A', '1'};
+        byte_t replacement[] = {'B', '2'};
+        ret = session->getnetwork_stream()->get_read_queue().produce(failing, RTL_NUMBER_OF(failing), &peer);
+        valid = valid && (errorcode_t::success == ret);
+
+        netstream_data* failed_output = nullptr;
+        return_t first_ret = errorcode_t::unexpected;
+        std::thread first_consumer([&]() { first_ret = session->consume(&group, &failed_output); });
+        bool parser_entered = protocol.wait_until_entered();
+        valid = valid && parser_entered;
+
+        return_t queued_ret = errorcode_t::unexpected;
+        if (parser_entered) {
+            ret = session->getnetwork_stream()->get_read_queue().produce(queued, RTL_NUMBER_OF(queued), &peer);
+            valid = valid && (errorcode_t::success == ret);
+            netstream_data* queued_output = nullptr;
+            queued_ret = session->consume(&group, &queued_output);
+            valid = valid && (errorcode_t::empty == queued_ret) && (nullptr == queued_output);
+        }
+
+        protocol.release_parser();
+        first_consumer.join();
+        valid = valid && (errorcode_t::empty == first_ret) && (nullptr == failed_output) && (1 == parser_calls.load());
+
+        ret = session->getnetwork_stream()->get_read_queue().produce(replacement, RTL_NUMBER_OF(replacement), &peer);
+        valid = valid && (errorcode_t::success == ret);
+        netstream_data* replacement_output = nullptr;
+        ret = session->consume(&group, &replacement_output);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != replacement_output) && (2 == parser_calls.load());
+        if (replacement_output) {
+            valid = valid && (2 == replacement_output->size()) && ('B' == replacement_output->content()[0]) && ('2' == replacement_output->content()[1]);
+            replacement_output->release();
+        }
+
+        if (session) {
+            session->release();
+            session = nullptr;
+        }
+    }
+
+    valid = valid && (errorcode_t::success == group.remove(&protocol));
+    socket->release();
+    valid = valid && socket_closed && socket_destroyed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "fatal peer parser failure unregisters only its active generation, drops queued work, and allows a fresh generation for the same peer");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_session_plain_udp_concurrent_consumer_order() {
+    bool socket_closed = false;
+    bool socket_destroyed = false;
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_DGRAM);
+    network_session_concurrent_udp_test_protocol protocol;
+    network_protocol_group group;
+    bool valid = (errorcode_t::success == group.add(&protocol));
+
+    network_session* session = nullptr;
+    {
+        network_session_manager manager;
+        return_t ret = manager.get_dgram_session(&session, (handle_t)0x2346, socket, nullptr);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != session);
+
+        sockaddr_storage_t peer = {};
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(10011);
+        address.sin_addr.s_addr = htonl(0x7f000001);
+        memcpy(&peer, &address, sizeof(address));
+
+        byte_t first[] = {'A', '0'};
+        byte_t second[] = {'A', '1'};
+        ret = session->getnetwork_stream()->get_read_queue().produce(first, RTL_NUMBER_OF(first), &peer);
+        valid = valid && (errorcode_t::success == ret);
+
+        netstream_data* first_output = nullptr;
+        netstream_data* second_output = nullptr;
+        return_t first_ret = errorcode_t::unexpected;
+        return_t second_ret = errorcode_t::unexpected;
+        std::thread first_consumer([&]() { first_ret = session->consume(&group, &first_output); });
+        bool parser_entered = protocol.wait_until_entered();
+        valid = valid && parser_entered;
+        if (parser_entered) {
+            ret = session->getnetwork_stream()->get_read_queue().produce(second, RTL_NUMBER_OF(second), &peer);
+            valid = valid && (errorcode_t::success == ret);
+            std::thread second_consumer([&]() { second_ret = session->consume(&group, &second_output); });
+            second_consumer.join();
+        }
+
+        protocol.release_parser();
+        first_consumer.join();
+
+        valid = valid && (errorcode_t::success == first_ret) && (errorcode_t::empty == second_ret) && (nullptr == second_output);
+        if (first_output) {
+            netstream_data* first_unit = first_output;
+            netstream_data* second_unit = first_unit->next();
+            valid = valid && (nullptr != second_unit) && (nullptr == second_unit->next()) && (2 == first_unit->size()) && ('A' == first_unit->content()[0]) &&
+                    ('0' == first_unit->content()[1]) && (2 == second_unit->size()) && ('A' == second_unit->content()[0]) && ('1' == second_unit->content()[1]);
+            while (first_output) {
+                netstream_data* next = first_output->next();
+                first_output->release();
+                first_output = next;
+            }
+        } else {
+            valid = false;
+        }
+
+        if (session) {
+            session->release();
+            session = nullptr;
+        }
+    }
+
+    valid = valid && (errorcode_t::success == group.remove(&protocol));
+    socket->release();
+    valid = valid && socket_closed && socket_destroyed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "concurrent Consumers admit a later same-peer batch while the active parser is blocked, then drain both datagrams in FIFO order");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_session_plain_udp_concurrent_capacity_admission() {
+    bool socket_closed = false;
+    bool socket_destroyed = false;
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_DGRAM);
+    std::atomic<uint32> parser_calls(0);
+    network_session_concurrent_udp_test_protocol protocol(&parser_calls);
+    network_protocol_group group;
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_peer_state_idle_timeout, 0).set(netserver_config_t::serverconf_peer_state_max_entries, 1);
+    bool valid = (errorcode_t::success == group.add(&protocol));
+
+    network_session* session = nullptr;
+    {
+        network_session_manager manager;
+        manager.set_server_conf(&conf);
+        return_t ret = manager.get_dgram_session(&session, (handle_t)0x2349, socket, nullptr);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != session);
+
+        sockaddr_storage_t peer_a = {};
+        sockaddr_storage_t peer_b = {};
+        sockaddr_in address_a = {};
+        sockaddr_in address_b = {};
+        address_a.sin_family = AF_INET;
+        address_a.sin_port = htons(10014);
+        address_a.sin_addr.s_addr = htonl(0x7f000001);
+        address_b.sin_family = AF_INET;
+        address_b.sin_port = htons(10015);
+        address_b.sin_addr.s_addr = htonl(0x7f000001);
+        memcpy(&peer_a, &address_a, sizeof(address_a));
+        memcpy(&peer_b, &address_b, sizeof(address_b));
+
+        byte_t first[] = {'A', '0'};
+        byte_t second[] = {'B', '0'};
+        ret = session->getnetwork_stream()->get_read_queue().produce(first, RTL_NUMBER_OF(first), &peer_a);
+        valid = valid && (errorcode_t::success == ret);
+
+        netstream_data* first_output = nullptr;
+        return_t first_ret = errorcode_t::unexpected;
+        std::thread first_consumer([&]() { first_ret = session->consume(&group, &first_output); });
+        bool parser_entered = protocol.wait_until_entered();
+        valid = valid && parser_entered;
+
+        if (parser_entered) {
+            /* The first peer is pinned in its parser while a distinct peer races admission. */
+            ret = session->getnetwork_stream()->get_read_queue().produce(second, RTL_NUMBER_OF(second), &peer_b);
+            valid = valid && (errorcode_t::success == ret);
+            netstream_data* second_output = nullptr;
+            return_t second_ret = session->consume(&group, &second_output);
+            valid = valid && (errorcode_t::empty == second_ret) && (nullptr == second_output) && (1 == parser_calls.load());
+        }
+
+        protocol.release_parser();
+        first_consumer.join();
+        valid = valid && (errorcode_t::success == first_ret) && (1 == parser_calls.load()) && (nullptr != first_output) && (nullptr == first_output->next());
+        if (first_output) {
+            sockaddr_storage_t actual_peer = {};
+            first_output->get_sockaddr(&actual_peer);
+            const sockaddr_in* actual = reinterpret_cast<const sockaddr_in*>(&actual_peer);
+            valid = valid && (2 == first_output->size()) && ('A' == first_output->content()[0]) && ('0' == first_output->content()[1]) &&
+                    (AF_INET == actual->sin_family) && (address_a.sin_port == actual->sin_port) && (address_a.sin_addr.s_addr == actual->sin_addr.s_addr);
+            first_output->release();
+        }
+
+        if (session) {
+            session->release();
+            session = nullptr;
+        }
+    }
+
+    valid = valid && (errorcode_t::success == group.remove(&protocol));
+    socket->release();
+    valid = valid && socket_closed && socket_destroyed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "a distinct peer is rejected at capacity while another peer is pinned in its parser, without disturbing the active peer");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+class network_datagram_peer_failure_test_protocol : public network_protocol {
+   public:
+    using network_protocol::read_stream;
+
+    return_t is_kind_of(void* stream, size_t stream_size) const override {
+        return (nullptr != stream && 0 != stream_size) ? errorcode_t::success : errorcode_t::more_data;
+    }
+
+    return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr) override {
+        if (nullptr == stream || nullptr == consumed_size || nullptr == state) {
+            return errorcode_t::invalid_parameter;
+        }
+        *consumed_size = 0;
+        *state = protocol_state_t::forged;
+        if (priority) {
+            *priority = 0;
+        }
+        if (0 == stream->size()) {
+            *state = protocol_state_t::data;
+            return errorcode_t::more_data;
+        }
+        if ('A' == reinterpret_cast<const char*>(stream->data())[0]) {
+            return errorcode_t::bad_data;
+        }
+        *consumed_size = 1;
+        *state = protocol_state_t::complete;
+        return errorcode_t::success;
+    }
+
+    const char* protocol_id() const override { return "datagram-peer-failure-probe"; }
+};
+
+static return_t test_network_session_datagram_peer_failure_isolation() {
+    bool socket_closed = false;
+    bool socket_destroyed = false;
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_DGRAM);
+    network_session* session = new network_session(socket);
+    socket->release();
+
+    network_datagram_peer_failure_test_protocol* protocol = new network_datagram_peer_failure_test_protocol();
+    network_protocol_group group;
+    return_t ret = group.add(protocol);
+    bool valid = (errorcode_t::success == ret);
+
+    sockaddr_storage_t peer_a = {};
+    sockaddr_storage_t peer_b = {};
+    sockaddr_in* ipv4_a = reinterpret_cast<sockaddr_in*>(&peer_a);
+    sockaddr_in* ipv4_b = reinterpret_cast<sockaddr_in*>(&peer_b);
+    ipv4_a->sin_family = AF_INET;
+    ipv4_a->sin_port = htons(12001);
+    ipv4_a->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ipv4_b->sin_family = AF_INET;
+    ipv4_b->sin_port = htons(12002);
+    ipv4_b->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    byte_t malformed[] = {'A'};
+    byte_t valid_message[] = {'B'};
+    ret = session->getnetwork_stream()->produce(malformed, RTL_NUMBER_OF(malformed), &peer_a);
+    valid = valid && (errorcode_t::success == ret);
+    ret = session->getnetwork_stream()->produce(valid_message, RTL_NUMBER_OF(valid_message), &peer_b);
+    valid = valid && (errorcode_t::success == ret);
+
+    netstream_data* completed = nullptr;
+    ret = session->consume(&group, &completed);
+    valid = valid && (errorcode_t::success == ret) && (nullptr != completed);
+    size_t completed_count = 0;
+    while (completed) {
+        netstream_data* current = completed;
+        completed = completed->next();
+        current->set_next(nullptr);
+        valid = valid && (1 == current->size()) && ('B' == current->content()[0]);
+        const sockaddr_storage_t* actual_peer = current->get_sockaddr();
+        valid = valid && (nullptr != actual_peer) && (reinterpret_cast<const sockaddr_in*>(actual_peer)->sin_port == ipv4_b->sin_port);
+        ++completed_count;
+        current->release();
+    }
+    valid = valid && (1 == completed_count);
+
+    /* A malformed datagram from one peer must not turn into a listener-level error. */
+    ret = session->getnetwork_stream()->produce(malformed, RTL_NUMBER_OF(malformed), &peer_a);
+    valid = valid && (errorcode_t::success == ret);
+    completed = nullptr;
+    ret = session->consume(&group, &completed);
+    valid = valid && (errorcode_t::empty == ret) && (nullptr == completed);
+
+    ret = group.remove(protocol);
+    valid = valid && (errorcode_t::success == ret);
+    int protocol_release = protocol->release();
+    valid = valid && (0 == protocol_release);
+
+    int session_release = session->release();
+    valid = valid && (0 == session_release) && socket_destroyed && (false == socket_closed);
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "a malformed Datagram Peer is retired locally while valid peers and the shared UDP listener continue");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_session_datagram_peer_options_propagation() {
+    bool closed = false;
+    bool destroyed = false;
+    network_session_lifetime_test_socket* server_socket = new network_session_lifetime_test_socket(closed, destroyed, SOCK_DGRAM);
+    server_conf conf;
+    bool valid = (300 == conf.get(netserver_config_t::serverconf_peer_state_idle_timeout));
+    valid = valid && (4096 == conf.get(netserver_config_t::serverconf_peer_state_max_entries));
+
+    conf.set(netserver_config_t::serverconf_peer_state_idle_timeout, 1).set(netserver_config_t::serverconf_peer_state_max_entries, 1);
+
+    {
+        network_session_manager manager;
+        manager.set_server_conf(&conf);
+        network_session* session = nullptr;
+        return_t ret = manager.get_dgram_session(&session, (handle_t)0x1234, server_socket, nullptr);
+        valid = valid && (errorcode_t::success == ret) && (nullptr != session);
+
+        if (session) {
+            sockaddr_storage_t peer_a = {};
+            sockaddr_storage_t peer_b = {};
+            sockaddr_in* ipv4_a = reinterpret_cast<sockaddr_in*>(&peer_a);
+            sockaddr_in* ipv4_b = reinterpret_cast<sockaddr_in*>(&peer_b);
+            ipv4_a->sin_family = AF_INET;
+            ipv4_a->sin_port = htons(11001);
+            ipv4_a->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            ipv4_b->sin_family = AF_INET;
+            ipv4_b->sin_port = htons(11002);
+            ipv4_b->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+            network_server_shutdown_protocol* protocol = new network_server_shutdown_protocol(nullptr);
+            network_protocol_group group;
+            ret = group.add(protocol);
+            valid = valid && (errorcode_t::success == ret);
+
+            byte_t first[] = {'A'};
+            byte_t second[] = {'B'};
+            ret = session->getnetwork_stream()->produce(first, RTL_NUMBER_OF(first), &peer_a);
+            valid = valid && (errorcode_t::success == ret);
+            ret = session->getnetwork_stream()->produce(second, RTL_NUMBER_OF(second), &peer_b);
+            valid = valid && (errorcode_t::success == ret);
+
+            netstream_data* completed = nullptr;
+            ret = session->consume(&group, &completed);
+            valid = valid && (errorcode_t::success == ret) && (nullptr != completed);
+            size_t completed_count = 0;
+            if (completed) {
+                netstream_data* current = completed;
+                completed = nullptr;
+                while (current) {
+                    netstream_data* next = current->next();
+                    current->set_next(nullptr);
+                    valid = valid && (1 == current->size()) && ('A' == current->content()[0]);
+                    const sockaddr_storage_t* actual_peer = current->get_sockaddr();
+                    valid = valid && (nullptr != actual_peer) && (reinterpret_cast<const sockaddr_in*>(actual_peer)->sin_port == ipv4_a->sin_port);
+                    ++completed_count;
+                    current->release();
+                    current = next;
+                }
+            }
+            valid = valid && (1 == completed_count);
+
+            /* The configured one-second idle timeout retires peer A before peer B is admitted. */
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+            ret = session->getnetwork_stream()->produce(second, RTL_NUMBER_OF(second), &peer_b);
+            valid = valid && (errorcode_t::success == ret);
+            completed = nullptr;
+            ret = session->consume(&group, &completed);
+            valid = valid && (errorcode_t::success == ret) && (nullptr != completed);
+            if (completed) {
+                valid = valid && (1 == completed->size()) && ('B' == completed->content()[0]);
+                const sockaddr_storage_t* actual_peer = completed->get_sockaddr();
+                valid = valid && (nullptr != actual_peer) && (reinterpret_cast<const sockaddr_in*>(actual_peer)->sin_port == ipv4_b->sin_port);
+                completed->release();
+            }
+
+            group.clear();
+            protocol->release();
+            session->release();
+        }
+    }
+
+    server_socket->release();
+    /* Session retirement closes the invalidated borrowed socket-context wrapper; it must not close the listener descriptor. */
+    valid = valid && destroyed && closed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "server_conf peer capacity rejects a second active peer, idle expiry permits later admission, and retirement releases the borrowed wrapper");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
 void testcase_network_session_lifetime() {
     _test_case.begin("network session lifetime");
     test_network_session_manager_lookup_lease();
     test_network_session_callback_lease();
     test_network_session_manager_shutdown_retirement();
+    test_network_session_manager_dtls_peer_unregister();
+    test_network_session_manager_dtls_handshake_failure_rollback();
+    test_network_session_manager_dtls_handshakes_are_peer_concurrent();
 #if defined __linux__
     test_network_session_find_retirement_race();
 #endif
-}
-
-struct network_server_shutdown_test_state {
-    std::mutex lock;
-    std::condition_variable changed;
-    bool accept_control_entered;
-    bool release_accept_control;
-    bool listener_closed;
-    bool block_accepted_context_close;
-    bool accepted_context_close_entered;
-    bool release_accepted_context_close;
-    bool block_read_callback;
-    bool read_callback_entered;
-    bool release_read_callback;
-    network_session* read_session;
-    std::atomic<socket_t> listener_fd;
-    std::atomic<uint16> port;
-    std::atomic<uint32> listener_close_count;
-    std::atomic<uint32> accepted_context_close_count;
-    std::atomic<uint32> server_socket_destroy_count;
-    std::atomic<uint32> connect_callback_count;
-    std::atomic<uint32> disconnect_callback_count;
-    std::atomic<uint32> read_callback_count;
-    std::atomic<uint32> protocol_destroy_count;
-
-    network_server_shutdown_test_state()
-        : accept_control_entered(false),
-          release_accept_control(false),
-          listener_closed(false),
-          block_accepted_context_close(false),
-          accepted_context_close_entered(false),
-          release_accepted_context_close(false),
-          block_read_callback(false),
-          read_callback_entered(false),
-          release_read_callback(false),
-          read_session(nullptr),
-          listener_fd(INVALID_SOCKET),
-          port(0),
-          listener_close_count(0),
-          accepted_context_close_count(0),
-          server_socket_destroy_count(0),
-          connect_callback_count(0),
-          disconnect_callback_count(0),
-          read_callback_count(0),
-          protocol_destroy_count(0) {}
-};
-
-class network_server_shutdown_test_socket : public naive_tcp_server_socket {
-   public:
-    explicit network_server_shutdown_test_socket(network_server_shutdown_test_state* state) : _state(state) {}
-
-    ~network_server_shutdown_test_socket() override {
-        if (_state) {
-            _state->server_socket_destroy_count.fetch_add(1);
-        }
-    }
-
-    return_t open(socket_context_t** handle, unsigned int family, uint16 port) override {
-        return_t ret = naive_tcp_server_socket::open(handle, family, port);
-        if (errorcode_t::success == ret && handle && *handle) {
-            sockaddr_in address = {};
-#if defined _WIN32 || defined _WIN64
-            int address_length = sizeof(address);
-#else
-            socklen_t address_length = sizeof(address);
-#endif
-            if (0 == getsockname((*handle)->fd, (sockaddr*)&address, &address_length)) {
-                _state->listener_fd.store((*handle)->fd);
-                _state->port.store(ntohs(address.sin_port));
-            } else {
-                ret = get_lasterror(-1);
-            }
-        }
-        return ret;
-    }
-
-    return_t close(socket_context_t* handle) override {
-        if (handle && _state) {
-            if (handle->fd == _state->listener_fd.load()) {
-                _state->listener_close_count.fetch_add(1);
-                {
-                    std::lock_guard<std::mutex> guard(_state->lock);
-                    _state->listener_closed = true;
-                }
-                _state->changed.notify_all();
-            } else {
-                _state->accepted_context_close_count.fetch_add(1);
-                std::unique_lock<std::mutex> guard(_state->lock);
-                if (_state->block_accepted_context_close && false == _state->accepted_context_close_entered) {
-                    _state->accepted_context_close_entered = true;
-                    _state->changed.notify_all();
-                    _state->changed.wait(guard, [&]() { return _state->release_accepted_context_close; });
-                }
-            }
-        }
-        return server_socket::close(handle);
-    }
-
-    void detach_state() { _state = nullptr; }
-
-   private:
-    network_server_shutdown_test_state* _state;
-};
-
-static return_t network_server_shutdown_accept_control(socket_t client_socket, sockaddr_storage_t* client_addr, CALLBACK_CONTROL* control, void* parameter) {
-    (void)client_socket;
-    (void)client_addr;
-    network_server_shutdown_test_state* state = static_cast<network_server_shutdown_test_state*>(parameter);
-    if ((nullptr == state) || (nullptr == control)) {
-        return errorcode_t::invalid_parameter;
-    }
-
-    std::unique_lock<std::mutex> guard(state->lock);
-    state->accept_control_entered = true;
-    *control = CONTINUE_CONTROL;
-    state->changed.notify_all();
-    state->changed.wait(guard, [&]() { return state->release_accept_control; });
-    return errorcode_t::success;
-}
-
-class network_server_shutdown_protocol : public network_protocol {
-   public:
-    explicit network_server_shutdown_protocol(std::atomic<uint32>* destroyed) : _destroyed(destroyed) {}
-
-    ~network_server_shutdown_protocol() override {
-        if (_destroyed) {
-            _destroyed->fetch_add(1);
-        }
-    }
-
-    return_t is_kind_of(void* stream, size_t stream_size) const override { return (stream && stream_size) ? errorcode_t::success : errorcode_t::more_data; }
-
-    return_t read_stream(basic_stream* stream, size_t* request_size, protocol_state_t* state, int* priority) override {
-        (void)stream;
-        if (nullptr == request_size || nullptr == state) {
-            return errorcode_t::invalid_parameter;
-        }
-        *request_size = 1;
-        *state = protocol_state_t::complete;
-        if (priority) {
-            *priority = 0;
-        }
-        return errorcode_t::success;
-    }
-
-    const char* protocol_id() const override { return "shutdown-probe"; }
-
-   private:
-    std::atomic<uint32>* _destroyed;
-};
-
-static return_t network_server_shutdown_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* parameter) {
-    (void)data_count;
-    (void)data_array;
-    (void)callback_control;
-    network_server_shutdown_test_state* state = static_cast<network_server_shutdown_test_state*>(parameter);
-    if (nullptr != state) {
-        if (multiplexer_event_type_t::mux_connect == type) {
-            state->connect_callback_count.fetch_add(1);
-        } else if (multiplexer_event_type_t::mux_disconnect == type) {
-            state->disconnect_callback_count.fetch_add(1);
-        } else if (multiplexer_event_type_t::mux_read == type) {
-            uint32 callback_index = state->read_callback_count.fetch_add(1);
-            if (state->block_read_callback && (0 == callback_index)) {
-                network_session* session = (data_array ? static_cast<network_session*>(data_array[3]) : nullptr);
-                if (session) {
-                    session->addref();
-                }
-
-                std::unique_lock<std::mutex> guard(state->lock);
-                state->read_session = session;
-                state->read_callback_entered = true;
-                state->changed.notify_all();
-                state->changed.wait(guard, [&]() { return state->release_read_callback; });
-            }
-        }
-    }
-    return errorcode_t::success;
-}
-
-static socket_t network_server_shutdown_connect(uint16 port) {
-    socket_t client = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (INVALID_SOCKET == client) {
-        return INVALID_SOCKET;
-    }
-
-    sockaddr_in address = {};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(port);
-
-    if (0 != ::connect(client, (sockaddr*)&address, sizeof(address))) {
-#if defined _WIN32 || defined _WIN64
-        closesocket(client);
-#else
-        ::close(client);
-#endif
-        return INVALID_SOCKET;
-    }
-    return client;
-}
-
-static void network_server_shutdown_close_client(socket_t client) {
-    if (INVALID_SOCKET != client) {
-#if defined _WIN32 || defined _WIN64
-        closesocket(client);
-#else
-        ::close(client);
-#endif
-    }
-}
-
-/*
- * Consumer/queue shutdown contract:
- *
- *   producer posts Session reference A -> consumer owns A while callback runs
- *   producer posts Session reference B -> B remains queued behind the callback
- *   close retires manager ownership and stops/joins consumers
- *   callback A returns -> consumer releases A and exits on its stop signal
- *   event_queue.clear() discards B and releases its queue reference
- *   protocol registrations are cleared only after consumers have joined
- */
-static return_t test_network_server_consumer_queue_shutdown_settlement() {
-    network_server_shutdown_test_state state;
-    state.block_read_callback = true;
-    network_server server;
-    network_server_shutdown_test_socket* server_socket = new network_server_shutdown_test_socket(&state);
-    network_server_shutdown_protocol* protocol = new network_server_shutdown_protocol(&state.protocol_destroy_count);
-    network_multiplexer_context_t* handle = nullptr;
-    socket_t client = INVALID_SOCKET;
-    network_session* retained_session = nullptr;
-    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
-    std::atomic<bool> close_completed(false);
-    bool valid = true;
-
-    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_shutdown_callback, &state);
-    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
-
-    if (valid) {
-        ret = server.add_protocol(handle, protocol);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        ret = server.consumer_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        ret = server.event_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        client = network_server_shutdown_connect(state.port.load());
-        valid = valid && (INVALID_SOCKET != client);
-    }
-
-    if (valid) {
-        for (uint32 i = 0; (i < 500) && (1 != state.connect_callback_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        valid = (1 == state.connect_callback_count.load());
-    }
-
-    if (valid) {
-        valid = (1 == ::send(client, "A", 1, 0));
-    }
-    if (valid) {
-        std::unique_lock<std::mutex> guard(state.lock);
-        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.read_callback_entered; });
-        retained_session = state.read_session;
-    }
-
-    if (valid && retained_session) {
-        valid = (1 == ::send(client, "B", 1, 0));
-    } else {
-        valid = false;
-    }
-
-    if (valid) {
-        bool queued_input = false;
-        for (uint32 i = 0; i < 500; ++i) {
-            if (retained_session->getstream()->ready()) {
-                queued_input = true;
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        valid = queued_input;
-    }
-
-    std::thread closer;
-    if (nullptr != handle) {
-        network_multiplexer_context_t* close_handle = handle;
-        closer = std::thread([&, close_handle]() {
-            return_t close_ret = server.close(close_handle);
-            close_result.store((int32_t)close_ret);
-            close_completed.store(true);
-            state.changed.notify_all();
-        });
-        handle = nullptr;
-    }
-
-    if (closer.joinable()) {
-        for (uint32 i = 0; (i < 500) && (1 != state.disconnect_callback_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        valid = valid && (1 == state.disconnect_callback_count.load());
-
-        /* The callback is deliberately held; close must still be waiting for its worker. */
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        valid = valid && (false == close_completed.load());
-
-        /*
-         * Caller + server registration are the two expected protocol references
-         * after the first parser invocation has returned. A third reference is
-         * this probe; a lower value would mean shutdown cleared registration
-         * before the consumer worker had joined.
-         */
-        int protocol_ref_probe = protocol->addref();
-        int protocol_ref_release = protocol->release();
-        valid = valid && (3 == protocol_ref_probe) && (2 == protocol_ref_release);
-
-        {
-            std::lock_guard<std::mutex> guard(state.lock);
-            state.release_read_callback = true;
-        }
-        state.changed.notify_all();
-        closer.join();
-    } else if (nullptr != handle) {
-        /* Release a blocked callback before taking the synchronous cleanup path. */
-        {
-            std::lock_guard<std::mutex> guard(state.lock);
-            state.release_read_callback = true;
-        }
-        state.changed.notify_all();
-        server.close(handle);
-        handle = nullptr;
-    }
-
-    network_server_shutdown_close_client(client);
-
-    valid = valid && close_completed.load() && (0 == close_result.load());
-    valid = valid && (1 == state.read_callback_count.load());
-    valid = valid && (1 == state.disconnect_callback_count.load());
-
-    /*
-     * The test-held Session reference is now the only remaining reference:
-     * manager ownership, the in-flight callback reference, the queued entry,
-     * and any platform I/O pin must all have been released.
-     */
-    int session_release = retained_session ? retained_session->release() : -1;
-    int protocol_release = protocol->release();
-    valid = valid && (0 == session_release);
-    valid = valid && (0 == protocol_release) && (1 == state.protocol_destroy_count.load());
-    valid = valid && (1 == state.accepted_context_close_count.load());
-
-    server_socket->release();
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown joins active consumers, discards pending Session work, releases queue references once, and clears protocols afterward");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-static return_t test_network_server_shutdown_rejects_late_session_admission() {
-    return_t ret = errorcode_t::success;
-    network_server_shutdown_test_state state;
-    network_server server;
-    network_server_shutdown_test_socket* server_socket = new network_server_shutdown_test_socket(&state);
-    network_multiplexer_context_t* handle = nullptr;
-    socket_t client = INVALID_SOCKET;
-    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
-    bool close_invoked = false;
-    bool valid = true;
-
-    ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_shutdown_callback, &state);
-    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
-
-    if (valid) {
-        ret = server.set_accept_control_handler(handle, network_server_shutdown_accept_control);
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    if (valid) {
-        ret = server.event_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    if (valid) {
-        client = network_server_shutdown_connect(state.port.load());
-        valid = valid && (INVALID_SOCKET != client);
-    }
-
-    if (valid) {
-        std::unique_lock<std::mutex> guard(state.lock);
-        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.accept_control_entered; });
-    }
-
-    std::thread closer;
-    if (valid) {
-        close_invoked = true;
-        closer = std::thread([&]() {
-            return_t close_ret = server.close(handle);
-            close_result.store((int32_t)close_ret);
-        });
-
-        std::unique_lock<std::mutex> guard(state.lock);
-        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.listener_closed; });
-        guard.unlock();
-
-        if (valid) {
-            return_t late_event_loop = server.event_loop_run(handle, 1);
-            return_t late_consumer_loop = server.consumer_loop_run(handle, 1);
-            return_t late_tls_accept_loop = server.tls_accept_loop_run(handle, 1);
-            valid = valid && (errorcode_t::invalid_context == late_event_loop) && (errorcode_t::invalid_context == late_consumer_loop) &&
-                    (errorcode_t::invalid_context == late_tls_accept_loop);
-        }
-
-        {
-            std::lock_guard<std::mutex> release_guard(state.lock);
-            state.release_accept_control = true;
-        }
-        state.changed.notify_all();
-    }
-
-    if (closer.joinable()) {
-        closer.join();
-    }
-
-    network_server_shutdown_close_client(client);
-
-    if (nullptr != handle && false == close_invoked) {
-        {
-            std::lock_guard<std::mutex> guard(state.lock);
-            state.release_accept_control = true;
-        }
-        state.changed.notify_all();
-        server.close(handle);
-    }
-    server_socket->release();
-
-    valid = valid && (true == close_invoked) && (0 == close_result.load());
-    valid = valid && (1 == state.accepted_context_close_count.load());
-    valid = valid && (0 == state.connect_callback_count.load());
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown admission boundary rejects a connection accepted before Session registration");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-static return_t test_network_server_shutdown_retires_managed_stream_sessions() {
-    network_server_shutdown_test_state state;
-    network_server server;
-    network_server_shutdown_test_socket* server_socket = new network_server_shutdown_test_socket(&state);
-    network_multiplexer_context_t* handle = nullptr;
-    socket_t client = INVALID_SOCKET;
-    bool valid = true;
-
-    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_shutdown_callback, &state);
-    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
-
-    if (valid) {
-        ret = server.event_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        client = network_server_shutdown_connect(state.port.load());
-        valid = valid && (INVALID_SOCKET != client);
-    }
-    if (valid) {
-        for (uint32 i = 0; (i < 500) && (0 == state.connect_callback_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        valid = (1 == state.connect_callback_count.load());
-    }
-
-    if (nullptr != handle) {
-        return_t close_ret = server.close(handle);
-        handle = nullptr;
-        valid = valid && (errorcode_t::success == close_ret);
-    }
-
-    network_server_shutdown_close_client(client);
-#if defined __linux__
-    /* epoll has no outstanding overlapped receive; context close is immediate. */
-    valid = valid && (1 == state.accepted_context_close_count.load());
-#endif
-    valid = valid && (1 == state.disconnect_callback_count.load());
-
-    /*
-     * On IOCP the adapter context may remain pinned until its cancellation
-     * completion is consumed. TG-01-05-04 owns the full completion-drain gate;
-     * detach this stack-backed observer before any deferred adapter cleanup.
-     */
-    server_socket->detach_state();
-    server_socket->release();
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown retires each managed stream Session and dispatches one disconnect callback");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-/*
- * TLS-accept shutdown ownership:
- *
- *   accept -> pending accept_queue
- *                 |
- *          worker dequeues + registers active socket (one lock)
- *                 |
- *             tls_accept()
- *                 |
- *   close() -> close queued sockets through tls_accept_fails()
- *          -> shutdown active socket (interrupt only; do not close)
- *                 |
- *          tls_accept() returns
- *                 |
- *          worker unregisters active socket
- *                 |
- *          tls_accept_fails() closes the active raw socket
- *                 |
- *          tls_stop_accept() -> worker join -> context teardown
- *
- * A successful tls_accept() instead transfers its socket context to
- * session_accepted(), which either registers the Session or closes the
- * context when shutdown has already crossed the admission boundary.
- */
-struct network_server_tls_shutdown_test_state {
-    std::mutex lock;
-    std::condition_variable changed;
-    std::atomic<socket_t> listener_fd;
-    std::atomic<uint16> port;
-    std::atomic<uint32> accepted_count;
-    std::atomic<uint32> tryconnect_count;
-    std::atomic<uint32> tls_accept_count;
-    std::atomic<uint32> tls_accept_fail_count;
-    std::atomic<uint32> tls_stop_count;
-    std::atomic<uint32> adapter_context_close_count;
-    std::atomic<int> handshake_recv_result;
-    bool tls_accept_entered;
-
-    network_server_tls_shutdown_test_state()
-        : listener_fd(INVALID_SOCKET),
-          port(0),
-          accepted_count(0),
-          tryconnect_count(0),
-          tls_accept_count(0),
-          tls_accept_fail_count(0),
-          tls_stop_count(0),
-          adapter_context_close_count(0),
-          handshake_recv_result(-2),
-          tls_accept_entered(false) {}
-};
-
-class network_server_tls_shutdown_test_socket : public naive_tcp_server_socket {
-   public:
-    explicit network_server_tls_shutdown_test_socket(network_server_tls_shutdown_test_state* state) : _state(state) {}
-
-    return_t open(socket_context_t** handle, unsigned int family, uint16 port) override {
-        return_t ret = naive_tcp_server_socket::open(handle, family, port);
-        if (errorcode_t::success == ret && handle && *handle) {
-            sockaddr_in address = {};
-#if defined _WIN32 || defined _WIN64
-            int address_length = sizeof(address);
-#else
-            socklen_t address_length = sizeof(address);
-#endif
-            if (0 == getsockname((*handle)->fd, (sockaddr*)&address, &address_length)) {
-                _state->listener_fd.store((*handle)->fd);
-                _state->port.store(ntohs(address.sin_port));
-            } else {
-                ret = get_lasterror(-1);
-            }
-        }
-        return ret;
-    }
-
-    return_t close(socket_context_t* handle) override {
-        if (handle && _state) {
-            if (handle->fd != _state->listener_fd.load()) {
-                _state->adapter_context_close_count.fetch_add(1);
-            }
-        }
-        return server_socket::close(handle);
-    }
-
-    return_t accept(socket_t* client_socket, socket_t listen_socket, struct sockaddr* addr, socklen_t* addrlen) override {
-        return_t ret = naive_tcp_server_socket::accept(client_socket, listen_socket, addr, addrlen);
-        if (errorcode_t::success == ret) {
-            _state->accepted_count.fetch_add(1);
-            _state->changed.notify_all();
-        }
-        return ret;
-    }
-
-    return_t tls_accept(socket_context_t** handle, socket_t cli_socket) override {
-        _state->tls_accept_count.fetch_add(1);
-        {
-            std::lock_guard<std::mutex> guard(_state->lock);
-            _state->tls_accept_entered = true;
-        }
-        _state->changed.notify_all();
-
-        /*
-         * Mirror the production TLS adapter's nonblocking handshake loop.
-         * A blocking recv() is not reliably interrupted by shutdown(SD_BOTH)
-         * on Windows, which would make this test double unlike SSL_accept().
-         * Retry nonblocking reads around a bounded readiness wait so the
-         * shutdown-induced socket state is observed without a client write.
-         */
-#if defined _WIN32 || defined _WIN64
-        u_long nonblocking = 1;
-        if (0 != ioctlsocket(cli_socket, FIONBIO, &nonblocking)) {
-            _state->handshake_recv_result.store(-1);
-            return errorcode_t::disconnect;
-        }
-#else
-        int original_flags = fcntl(cli_socket, F_GETFL, 0);
-        if ((-1 == original_flags) || (0 != fcntl(cli_socket, F_SETFL, original_flags | O_NONBLOCK))) {
-            _state->handshake_recv_result.store(-1);
-            return errorcode_t::disconnect;
-        }
-#endif
-
-        char probe = 0;
-        int received = -1;
-        for (;;) {
-            received = (int)::recv(cli_socket, &probe, sizeof(probe), 0);
-            if (0 <= received) {
-                break;
-            }
-
-#if defined _WIN32 || defined _WIN64
-            int socket_error = WSAGetLastError();
-            bool would_block = (WSAEWOULDBLOCK == socket_error);
-            bool interrupted = (WSAEINTR == socket_error);
-#else
-            int socket_error = errno;
-            bool would_block = (EAGAIN == socket_error) || (EWOULDBLOCK == socket_error);
-            bool interrupted = (EINTR == socket_error);
-#endif
-            if (interrupted) {
-                continue;
-            }
-            if (false == would_block) {
-                break;
-            }
-
-            /*
-             * Use the shared socket readiness abstraction also used by the
-             * production OpenSSL handshake path. Timeout is only a polling
-             * interval here; retry recv() to observe shutdown state.
-             */
-            return_t wait_ret = hotplace::io::wait_socket(cli_socket, 100, hotplace::io::SOCK_WAIT_READABLE);
-            if (errorcode_t::timeout == wait_ret) {
-                continue;
-            }
-            if (errorcode_t::success != wait_ret) {
-                received = -1;
-                break;
-            }
-        }
-
-#if defined _WIN32 || defined _WIN64
-        nonblocking = 0;
-        ioctlsocket(cli_socket, FIONBIO, &nonblocking);
-#else
-        fcntl(cli_socket, F_SETFL, original_flags);
-#endif
-        _state->handshake_recv_result.store(received);
-        if (0 >= received) {
-            return errorcode_t::disconnect;
-        }
-
-        *handle = new socket_context_t(cli_socket, closesocket_ondestroy);
-        return errorcode_t::success;
-    }
-
-    return_t tls_accept_fails(socket_t socket) override {
-        _state->tls_accept_fail_count.fetch_add(1);
-        return close_socket(socket, true, 0);
-    }
-
-    return_t tls_stop_accept() override {
-        _state->tls_stop_count.fetch_add(1);
-        return errorcode_t::success;
-    }
-
-    bool support_tls() const override { return true; }
-
-   private:
-    network_server_tls_shutdown_test_state* _state;
-};
-
-static return_t network_server_tls_shutdown_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* parameter) {
-    (void)data_count;
-    (void)data_array;
-    (void)callback_control;
-    network_server_tls_shutdown_test_state* state = static_cast<network_server_tls_shutdown_test_state*>(parameter);
-    if ((nullptr != state) && (multiplexer_event_type_t::mux_tryconnect == type)) {
-        state->tryconnect_count.fetch_add(1);
-        state->changed.notify_all();
-    }
-    return errorcode_t::success;
-}
-
-#if defined _WIN32 || defined _WIN64
-/*
- * IOCP completion drain:
- *
- *   close admission + retire every managed Session
- *                 |
- *        close accepted sockets
- *                 |
- *       cancellation completions
- *                 |
- *      IOCP producer dispatchers
- *                 |
- *    complete_io_operation() + close
- *                 |
- *       pending operation count = 0
- *                 |
- *       stop/join producer workers
- *
- * Multiple accepted Sessions ensure that stopping the sole IOCP dispatcher
- * after the first cancellation would leave later completion references alive.
- */
-static return_t test_network_server_iocp_completion_drain() {
-    network_server_shutdown_test_state state;
-    state.block_accepted_context_close = true;
-    network_server server;
-    network_server_shutdown_test_socket* server_socket = new network_server_shutdown_test_socket(&state);
-    network_multiplexer_context_t* handle = nullptr;
-    const uint32 connection_count = 3;
-    socket_t clients[connection_count] = {INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET};
-    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
-    std::atomic<bool> close_completed(false);
-    bool valid = true;
-
-    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_shutdown_callback, &state);
-    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
-
-    if (valid) {
-        ret = server.event_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    for (uint32 i = 0; valid && (i < connection_count); ++i) {
-        clients[i] = network_server_shutdown_connect(state.port.load());
-        valid = valid && (INVALID_SOCKET != clients[i]);
-    }
-
-    if (valid) {
-        for (uint32 i = 0; (i < 500) && (connection_count != state.connect_callback_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        valid = (connection_count == state.connect_callback_count.load());
-    }
-
-    std::thread closer;
-    if (nullptr != handle) {
-        closer = std::thread([&]() {
-            return_t close_ret = server.close(handle);
-            close_result.store((int32_t)close_ret);
-            close_completed.store(true);
-            state.changed.notify_all();
-        });
-
-        bool completion_entered = false;
-        {
-            std::unique_lock<std::mutex> guard(state.lock);
-            completion_entered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
-                return state.accepted_context_close_entered || close_completed.load();
-            }) && state.accepted_context_close_entered;
-        }
-        valid = valid && completion_entered;
-
-        /*
-         * Keep the first completion callback blocked until shutdown has
-         * dispatched disconnect for every Session and reached the drain/stop
-         * boundary. With one IOCP worker, an early stop would then strand the
-         * remaining cancellation packets behind this first callback.
-         */
-        for (uint32 i = 0; (i < 500) && (connection_count != state.disconnect_callback_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        valid = valid && (connection_count == state.disconnect_callback_count.load());
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        bool close_waited_for_completion = completion_entered && (false == close_completed.load());
-
-        {
-            std::lock_guard<std::mutex> guard(state.lock);
-            state.release_accepted_context_close = true;
-        }
-        state.changed.notify_all();
-
-        if (false == close_waited_for_completion) {
-            valid = false;
-        }
-    }
-
-    if (closer.joinable()) {
-        closer.join();
-    }
-
-    handle = nullptr;
-    for (uint32 i = 0; i < connection_count; ++i) {
-        network_server_shutdown_close_client(clients[i]);
-    }
-
-    valid = valid && close_completed.load() && (0 == close_result.load());
-    valid = valid && (connection_count == state.accepted_context_close_count.load());
-    valid = valid && (connection_count == state.disconnect_callback_count.load());
-
-    /* Protect the stack-backed observer even if a failing regression leaves deferred cleanup. */
-    server_socket->detach_state();
-    server_socket->release();
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown consumes every IOCP cancellation completion before stopping the producer and releasing adapter contexts");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-#endif
-
-static return_t test_network_server_tls_accept_shutdown_quiescence() {
-    return_t ret = errorcode_t::success;
-    network_server_tls_shutdown_test_state state;
-    network_server server;
-    network_server_tls_shutdown_test_socket* server_socket = new network_server_tls_shutdown_test_socket(&state);
-    network_multiplexer_context_t* handle = nullptr;
-    socket_t first_client = INVALID_SOCKET;
-    socket_t queued_client = INVALID_SOCKET;
-    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
-    std::atomic<bool> close_completed(false);
-    bool valid = true;
-
-    ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_shutdown_callback, &state);
-    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
-
-    if (valid) {
-        ret = server.event_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    if (valid) {
-        first_client = network_server_shutdown_connect(state.port.load());
-        valid = valid && (INVALID_SOCKET != first_client);
-    }
-
-    if (valid) {
-        std::unique_lock<std::mutex> guard(state.lock);
-        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.tls_accept_entered; });
-    }
-
-    if (valid) {
-        queued_client = network_server_shutdown_connect(state.port.load());
-        valid = valid && (INVALID_SOCKET != queued_client);
-    }
-
-    if (valid) {
-        for (uint32 i = 0; (i < 500) && (2 != state.tryconnect_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        valid = (2 == state.tryconnect_count.load()) && (2 == state.accepted_count.load());
-    }
-
-    std::thread closer;
-    if (nullptr != handle) {
-        closer = std::thread([&]() {
-            return_t close_ret = server.close(handle);
-            close_result.store((int32_t)close_ret);
-            close_completed.store(true);
-            state.changed.notify_all();
-        });
-
-        for (uint32 i = 0; (i < 500) && (false == close_completed.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-
-        if (false == close_completed.load()) {
-            /* Bound the regression even if shutdown fails to interrupt the adapter. */
-            if (INVALID_SOCKET != first_client) {
-#if defined _WIN32 || defined _WIN64
-                ::shutdown(first_client, SD_SEND);
-#else
-                ::shutdown(first_client, SHUT_WR);
-#endif
-            }
-            valid = false;
-        }
-    }
-
-    if (closer.joinable()) {
-        closer.join();
-    }
-
-    char received = 0;
-    auto first_peer_result = (INVALID_SOCKET != first_client) ? ::recv(first_client, &received, sizeof(received), 0) : -1;
-    auto queued_peer_result = (INVALID_SOCKET != queued_client) ? ::recv(queued_client, &received, sizeof(received), 0) : -1;
-    bool peers_closed = (0 >= first_peer_result) && (0 >= queued_peer_result);
-
-    network_server_shutdown_close_client(first_client);
-    network_server_shutdown_close_client(queued_client);
-    server_socket->release();
-
-    valid = valid && close_completed.load() && (0 == close_result.load());
-    valid = valid && (2 == state.accepted_count.load()) && (2 == state.tryconnect_count.load());
-    valid = valid && (1 == state.tls_accept_count.load()) && (2 == state.tls_accept_fail_count.load());
-    valid = valid && (1 == state.tls_stop_count.load()) && (0 == state.adapter_context_close_count.load());
-    valid = valid && (0 >= state.handshake_recv_result.load()) && peers_closed;
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown interrupts one in-flight TLS accept, closes the queued socket, and joins the TLS worker before context teardown");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-/*
- * Final context teardown:
- *
- *   open() owns listener + multiplexer + server_socket reference
- *     -> worker groups may be started and individually stopped
- *     -> close() releases listener and joins any remaining workers
- *     -> protocol registrations and multiplexer context are cleared
- *     -> context destruction releases its member-owned resources
- *     -> caller releases its independent server_socket/protocol references
- *
- * The listener and adapter are observed separately: close() must close the
- * listener once, release only the server's server_socket reference, and leave
- * the caller's reference valid until the caller releases it.
- */
-static return_t test_multiplexer_controller_pending_break() {
-    multiplexer_controller controller;
-    multiplexer_controller_context_t* context = nullptr;
-    arch_t token = 0;
-    bool valid = (errorcode_t::success == controller.open(&context)) && (nullptr != context);
-    bool registered = false;
-
-    if (valid) {
-        return_t request = controller.event_loop_break_concurrent(context, 1);
-        valid = valid && (errorcode_t::success == request);
-    }
-    if (valid) {
-        return_t create = controller.event_loop_new(context, &token);
-        registered = (errorcode_t::success == create);
-        valid = valid && registered;
-    }
-    if (registered) {
-        valid = valid && controller.event_loop_test_broken(context, token);
-        return_t repeated = controller.event_loop_break_concurrent(context, 1);
-        valid = valid && (errorcode_t::success == repeated);
-        controller.event_loop_close(context, token);
-
-        arch_t next_token = 0;
-        return_t next_create = controller.event_loop_new(context, &next_token);
-        valid = valid && (errorcode_t::success == next_create);
-        if (errorcode_t::success == next_create) {
-            valid = valid && (false == controller.event_loop_test_broken(context, next_token));
-            controller.event_loop_close(context, next_token);
-        }
-    }
-
-    /*
-     * Keep one already-broken registration alive beside another active
-     * registration. Repeating a one-loop stop must be absorbed by the broken
-     * registration rather than stopping the unrelated active event loop.
-     */
-    arch_t active_token = 0;
-    bool active_registered = false;
-    if (valid) {
-        return_t create = controller.event_loop_new(context, &active_token);
-        active_registered = (errorcode_t::success == create);
-        valid = valid && active_registered;
-    }
-
-    std::atomic<bool> worker_ready(false);
-    std::atomic<bool> release_worker(false);
-    std::atomic<arch_t> worker_token(0);
-    std::atomic<int32_t> worker_create_result((int32_t)errorcode_t::unexpected);
-    std::thread worker;
-
-    if (valid) {
-        worker = std::thread([&]() {
-            arch_t local_token = 0;
-            return_t create = controller.event_loop_new(context, &local_token);
-            worker_token.store(local_token);
-            worker_create_result.store((int32_t)create);
-            worker_ready.store(true);
-            while (false == release_worker.load()) {
-                std::this_thread::yield();
-            }
-            if (errorcode_t::success == create) {
-                controller.event_loop_close(context, local_token);
-            }
-        });
-
-        for (uint32 i = 0; (i < 500) && (false == worker_ready.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        valid = valid && worker_ready.load();
-        valid = valid && (errorcode_t::success == (return_t)worker_create_result.load());
-    }
-
-    if (valid) {
-        return_t break_active = controller.event_loop_break(context, &active_token);
-        valid = valid && (errorcode_t::success == break_active);
-        return_t repeated = controller.event_loop_break_concurrent(context, 1);
-        valid = valid && (errorcode_t::success == repeated);
-        valid = valid && controller.event_loop_test_broken(context, active_token);
-        valid = valid && (false == controller.event_loop_test_broken(context, worker_token.load()));
-    }
-
-    release_worker.store(true);
-    if (worker.joinable()) {
-        worker.join();
-    }
-    if (active_registered) {
-        controller.event_loop_close(context, active_token);
-    }
-
-    if (nullptr != context) {
-        controller.close(context);
-    }
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "pending breaks stop a late worker, repeated breaks do not stop another active loop, and later loops remain unbroken");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-static return_t test_network_server_final_resource_teardown() {
-    network_server_shutdown_test_state state;
-    network_server server;
-    network_server_shutdown_test_socket* server_socket = new network_server_shutdown_test_socket(&state);
-    network_server_shutdown_protocol* protocol = new network_server_shutdown_protocol(&state.protocol_destroy_count);
-    network_multiplexer_context_t* handle = nullptr;
-    bool valid = true;
-
-    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_shutdown_callback, &state);
-    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
-
-    if (valid) {
-        ret = server.add_protocol(handle, protocol);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        ret = server.consumer_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        ret = server.event_loop_run(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    /*
-     * Exercise a partially stopped context: the caller has already joined
-     * both worker groups before close() performs final resource teardown.
-     */
-    if (valid) {
-        ret = server.event_loop_break(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        ret = server.consumer_loop_break(handle, 1);
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    if (nullptr != handle) {
-        return_t close_ret = server.close(handle);
-        handle = nullptr;
-        valid = valid && (errorcode_t::success == close_ret);
-    }
-
-    /* close() has released its references, but caller references still live. */
-    valid = valid && (1 == state.listener_close_count.load());
-    valid = valid && (0 == state.accepted_context_close_count.load());
-    valid = valid && (0 == state.protocol_destroy_count.load());
-    valid = valid && (0 == state.server_socket_destroy_count.load());
-
-    int protocol_release = protocol->release();
-    int socket_release = server_socket->release();
-    valid = valid && (0 == protocol_release) && (0 == socket_release);
-    valid = valid && (1 == state.protocol_destroy_count.load());
-    valid = valid && (1 == state.server_socket_destroy_count.load());
-    valid = valid && (1 == state.listener_close_count.load());
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "final teardown closes the listener once, joins partially stopped workers, and releases context-owned references before caller references");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-void testcase_network_server_shutdown() {
-    _test_case.begin("network server shutdown");
-    test_network_server_shutdown_rejects_late_session_admission();
-    test_network_server_shutdown_retires_managed_stream_sessions();
-    test_network_server_consumer_queue_shutdown_settlement();
-    test_multiplexer_controller_pending_break();
-    test_network_server_final_resource_teardown();
-#if defined _WIN32 || defined _WIN64
-    test_network_server_iocp_completion_drain();
-#endif
-    test_network_server_tls_accept_shutdown_quiescence();
+    test_network_session_plain_udp_peer_isolation_and_capacity();
+    test_network_session_plain_udp_expiry_preserves_inflight_peer();
+    test_network_session_plain_udp_peer_unregister_inflight_replacement();
+    test_network_session_plain_udp_concurrent_consumer_order();
+    test_network_session_plain_udp_concurrent_capacity_admission();
+    test_network_session_datagram_peer_failure_isolation();
+    test_network_session_datagram_peer_options_propagation();
 }

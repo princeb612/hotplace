@@ -16,6 +16,7 @@
 #include <hotplace/sdk/io/string/string.hpp>       // url_info_t
 #include <hotplace/sdk/net/http/http_request.hpp>  // http_request
 #include <hotplace/sdk/net/http/types.hpp>
+#include <vector>
 
 namespace hotplace {
 namespace net {
@@ -60,11 +61,16 @@ class HOTPLACE_NET_API http_client {
     http_client& request(const std::string& url, http_response** response);
     /** @brief Send a caller-composed request using the currently configured URL. */
     http_client& request(http_request& request, http_response** response);
+    /** @brief Read bytes from a transport after a 101 or successful CONNECT handoff. Buffered bytes are returned first. */
+    return_t read_raw(char* data, size_t size_data, size_t* read_size);
+    /** @brief Write bytes to the handed-off TCP or TLS transport. */
+    return_t write_raw(const char* data, size_t size_data);
     /** @brief Close and release the active client transport. */
     http_client& close();
 
    protected:
     client_socket* try_connect();
+    static return_t send_all(client_socket* client, const char* data, size_t size_data);
 
     http_client& do_request_and_response(const url_info_t& url_info, http_request& request, http_response** response);
 
@@ -75,6 +81,11 @@ class HOTPLACE_NET_API http_client {
     SSL_CTX* _tlsctx;
     url_info_t _url_info;
     uint32 _wto;
+    client_socket* _active_client;
+    std::vector<char> _raw_pending;
+    size_t _raw_pending_offset;
+    bool _raw_handoff;
+    bool _raw_transport_more;
 };
 
 }  // namespace net
