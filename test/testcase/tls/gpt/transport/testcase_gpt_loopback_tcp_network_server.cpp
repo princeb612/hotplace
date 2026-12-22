@@ -8,8 +8,9 @@
 #include <memory>
 #include <utility>
 
-#include "../../../net/gpt/network_server_loopback.hpp"
 #include "testcase_gpt_common.hpp"
+
+#include "../../../net/gpt/network_server_loopback.hpp"
 
 namespace hotplace {
 namespace net {
