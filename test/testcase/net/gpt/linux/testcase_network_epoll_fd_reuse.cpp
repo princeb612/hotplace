@@ -459,8 +459,44 @@ static return_t test_network_epoll_write_interest() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+static return_t test_network_epoll_operation_lease_drain() {
+    multiplexer_epoll multiplexer;
+    multiplexer_context_t* handle = nullptr;
+    multiplexer_operation_lease operation_lease;
+    multiplexer_operation_lease rejected_lease;
+    bool valid = (errorcode_t::success == multiplexer.open(&handle, 8));
+
+    if (valid) {
+        valid = (errorcode_t::success == multiplexer.acquire_operation(handle, &operation_lease));
+    }
+    if (valid) {
+        valid = (errorcode_t::success == multiplexer.request_shutdown(handle));
+    }
+    if (valid) {
+        return_t rejected = multiplexer.acquire_operation(handle, &rejected_lease);
+        valid = (errorcode_t::invalid_context == rejected) && (false == rejected_lease.valid());
+    }
+    if (valid) {
+        valid = (errorcode_t::invalid_context == multiplexer.close(handle));
+    }
+    operation_lease.reset();
+    rejected_lease.reset();
+    if (handle) {
+        return_t close_result = multiplexer.close(handle);
+        valid = valid && (errorcode_t::success == close_result);
+        if (errorcode_t::success == close_result) {
+            handle = nullptr;
+        }
+    }
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "epoll rejects new operation leases after shutdown and retains Context until existing leases drain");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
 void testcase_network_epoll_fd_reuse() {
     _test_case.begin("epoll stale event and FD reuse");
     test_network_epoll_fd_reuse();
     test_network_epoll_write_interest();
+    test_network_epoll_operation_lease_drain();
 }

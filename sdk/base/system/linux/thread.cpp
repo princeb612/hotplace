@@ -12,27 +12,48 @@
 
 namespace hotplace {
 
-thread::thread(THREAD_CALLBACK_ROUTINE callback, void* param) : _tid(0), _callback(callback), _param(param) {}
+namespace {
+thread_local return_t (*thread_start_test_hook)(void*) = nullptr;
+thread_local void* thread_start_test_parameter = nullptr;
+}  // namespace
+
+void thread::set_start_test_hook(return_t (*hook)(void*), void* parameter) {
+    thread_start_test_hook = hook;
+    thread_start_test_parameter = parameter;
+}
+
+thread::thread(THREAD_CALLBACK_ROUTINE callback, void* param)
+    : _tid(0), _callback(callback), _param(param), _callback_result(errorcode_t::success), _callback_result_ready(false) {}
 
 thread::~thread() { join(); }
 
 void* thread::thread_routine(void* param) {
     thread* this_ptr = static_cast<thread*>(param);
 
-    this_ptr->thread_routine_implementation();
+    return_t result = this_ptr->thread_routine_implementation();
+    this_ptr->_callback_result = result;
+    this_ptr->_callback_result_ready = true;
 
     pthread_exit(nullptr);
 
     return nullptr;
 }
 
-void thread::thread_routine_implementation() { _callback(_param); }
+return_t thread::thread_routine_implementation() { return _callback(_param); }
 
 return_t thread::start() {
     return_t ret = errorcode_t::success;
     int ret_value = 0;
 
     if (0 == _tid) {
+        _callback_result = errorcode_t::success;
+        _callback_result_ready = false;
+        if (thread_start_test_hook) {
+            ret = thread_start_test_hook(thread_start_test_parameter);
+            if (errorcode_t::success != ret) {
+                return ret;
+            }
+        }
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
@@ -100,5 +121,13 @@ return_t thread::wait(unsigned msec) {
 }
 
 threadid_t thread::gettid() { return _tid; }
+
+bool thread::get_result(return_t* result) const {
+    if ((nullptr == result) || !_callback_result_ready) {
+        return false;
+    }
+    *result = _callback_result;
+    return true;
+}
 
 }  // namespace hotplace

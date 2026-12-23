@@ -89,6 +89,7 @@ crypto_keygen& crypto_keygen::gen() {
     auto nid = advisor->nidof_name(_name);
 
     crypto_keychain keychain;
+    _key->remove_nid(_desc.get_kid_cstr(), nid, static_cast<crypto_use_t>(_desc.get_use()));
     keychain.add(_key, nid, std::move(_desc));
 
     return *this;
@@ -153,6 +154,10 @@ crypto_keygen& crypto_keygen::build() {
         return ret;
     };
 
+    auto replace_existing = [&]() -> void {
+        _key->remove_nid(_desc.get_kid_cstr(), nid, static_cast<crypto_use_t>(_desc.get_use()));
+    };
+
     bool check = false;
     switch (kty) {
         case kty_dh: {
@@ -161,6 +166,7 @@ crypto_keygen& crypto_keygen::build() {
             finder_binary(crypt_item_t::dh_x, bin_x);
             check = finder_binary(crypt_item_t::dh_y, bin_y);
             if (check) {
+                replace_existing();
                 keychain.add_dh(_key, nid, bin_y, bin_x, std::move(_desc));
             } else {
                 binary_t bin_p;
@@ -169,6 +175,7 @@ crypto_keygen& crypto_keygen::build() {
                 finder_binary(crypt_item_t::dh_p, bin_p);
                 finder_binary(crypt_item_t::dh_q, bin_q);
                 finder_binary(crypt_item_t::dh_g, bin_g);
+                replace_existing();
                 keychain.add_dh(_key, nid, bin_p, bin_q, bin_g, bin_x, std::move(_desc));
             }
         } break;
@@ -183,6 +190,7 @@ crypto_keygen& crypto_keygen::build() {
             finder_binary(crypt_item_t::dsa_p, bin_p);
             finder_binary(crypt_item_t::dsa_q, bin_q);
             finder_binary(crypt_item_t::dsa_g, bin_g);
+            replace_existing();
             keychain.add_dsa(_key, nid, bin_y, bin_x, bin_p, bin_q, bin_g, std::move(_desc));
         } break;
         case kty_ec: {
@@ -195,11 +203,13 @@ crypto_keygen& crypto_keygen::build() {
                 binary_t bin_y;
                 check = finder_binary(crypt_item_t::ec_y, bin_y);
                 if (check) {
+                    replace_existing();
                     keychain.add_ec(_key, _name.c_str(), bin_x, bin_y, bin_d, std::move(_desc));
                 } else {
                     bool ysign = true;
                     check = finder_bool(crypt_item_t::ec_ybit, ysign);
                     if (check) {
+                        replace_existing();
                         keychain.add_ec_compressed(_key, _name.c_str(), bin_x, ysign, bin_d, std::move(_desc));
                     }
                 }
@@ -207,6 +217,7 @@ crypto_keygen& crypto_keygen::build() {
                 binary_t bin_pub;
                 check = finder_binary(crypt_item_t::ec_pub_uncompressed, bin_pub);
                 if (check) {
+                    replace_existing();
                     keychain.add_ec_uncompressed(_key, _name.c_str(), bin_pub, bin_d, std::move(_desc));
                 }
             }
@@ -214,6 +225,7 @@ crypto_keygen& crypto_keygen::build() {
         case kty_oct: {
             binary_t bin_k;
             finder_binary(crypt_item_t::k, bin_k);
+            replace_existing();
             keychain.add_oct(_key, bin_k, std::move(_desc));
         } break;
         case kty_okp: {
@@ -223,6 +235,7 @@ crypto_keygen& crypto_keygen::build() {
             binary_t bin_x;
             check = finder_binary(crypt_item_t::ec_x, bin_x);
             if (check) {
+                replace_existing();
                 keychain.add_okp(_key, _name.c_str(), bin_x, bin_d, std::move(_desc));
             }
         } break;
@@ -235,6 +248,7 @@ crypto_keygen& crypto_keygen::build() {
             finder_binary(crypt_item_t::rsa_e, bin_e);
             finder_binary(crypt_item_t::rsa_d, bin_d);
 
+            replace_existing();
             keychain.add_rsa(_key, nid, bin_n, bin_e, bin_d, std::move(_desc));
         } break;
         case kty_mldsa:

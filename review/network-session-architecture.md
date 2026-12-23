@@ -2,8 +2,9 @@
 
 ## Source Baseline
 
-- Source revision: 1149
-- Source base : Revision 1149
+- Source revision: 1155
+- Source base : Revision 1155
+- Coverage: incremental recheck of Protocol registry removal and Network Server shutdown/Session retirement; earlier explicitly versioned QUIC observations remain historical.
 - Review question: how does the session boundary separate network lifecycle from protocol-specific wire construction and reconstruction?
 
 ## 1. Perspective
@@ -159,7 +160,7 @@ At this layer, concepts such as the following are interpreted:
 - handshake
 - application data
 
-The protocol registry also has a current lifetime defect worth keeping visible during source review. `network_protocol_group::remove()` finds an entry by protocol ID and releases the stored reference, but does not erase the map entry. Since `network_server::remove_protocol()` delegates to it, removal is not a safe unregister operation in this source state; `clear()` is the path that releases the registered references and empties the map. This is an implementation caveat, not the intended registry contract.
+The registry-removal defect observed in the Revision 1149 review is corrected in Revision 1155. `network_protocol_group::remove()` now verifies both the protocol ID and pointer identity while holding its lock, erases the map entry, then releases the registry reference after unlocking. `network_server::remove_protocol()` delegates to this operation. The older warning is historical and is not a current Revision 1155 finding.
 
 The responsibilities can therefore be summarized as:
 
@@ -267,6 +268,15 @@ The current server implementation makes this separation concrete: `network_serve
 The important architectural direction is that **I/O readiness can be separated from protocol processing**.
 
 ---
+
+## 8.1 Revision 1155 lifecycle recheck
+
+The current shutdown implementation has two important lifetime boundaries beyond the conceptual producer/consumer model:
+
+- **Linux epoll registration retirement:** after Session operation admission closes, `network_server::close()` snapshots active stream Sessions and unbinds their epoll registrations before listener and Worker teardown. This prevents repeated level-triggered HUP dispatch while coordinated shutdown is emptying the manager. The later retirement callback path does not unbind those Linux stream Sessions a second time.
+- **Context-owned retirement and retry:** after Listener and Accept/TLS-Accept work quiesce, the manager transfers its Session references into a persistent Retirement Container. Shutdown keeps those references while callbacks, Adapter contexts, IOCP completions, and Producer/Consumer Workers settle. TLS-Accept sockets whose close fails remain in a Context-owned queue; cleanup is repeated after the TLS-Accept Workers join. The Multiplexer close is the final backend gate, and a failed final close retains the Context and Server Socket/Adapter reference for retry.
+
+The corresponding source anchors are `sdk/net/server/network_server.cpp` (`network_server::close()`, `cleanup_tls_accept()`, and `session_closed()`), `network_session_manager.cpp` (`take_all_for_retirement()`), and `network_protocol_group.cpp` (`remove()`). The lifecycle regression groups are split under `test/testcase/net/gpt/session/`; TLS-Accept-specific retry cases are under `test/testcase/tls/gpt/transport/testcase_gpt_loopback_tcp_network_server.cpp`. These are source-presence and source-review statements, not runtime verification claims.
 
 ## 9. Overall Structure
 

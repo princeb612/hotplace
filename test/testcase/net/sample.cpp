@@ -63,16 +63,6 @@ int main(int argc, char** argv) {
         openssl_startup();
 
         testcase_acl();
-        testcase_network_session_lifetime();
-        testcase_network_session_protocol();
-        testcase_network_session_send();
-        testcase_network_server_lifecycle();
-#if defined _WIN32 || defined _WIN64
-        testcase_network_session_iocp_lifetime();
-#endif
-#if defined __linux__
-        testcase_network_epoll_fd_reuse();
-#endif
 
         _test_case.reset_time();
         // RFC 7541 Appendix B. Huffman Code
@@ -91,16 +81,15 @@ int main(int argc, char** argv) {
         testcase_testvector_hpack();
 
         testcase_http();
-        testcase_http1_message_framing();
-        testcase_http1_message_semantics();
-        testcase_http1_client_server_loopback();
-        testcase_http2_frame();
         testcase_testvector_http2();
 
         // QPACK
         testcase_rfc9204();
         testcase_capacity();
         testcase_qpack_stream();
+
+        // Network and HTTP GPT scenarios are dispatched from testcase_gpt.cpp.
+        testcase_gpt();
     }
     __finally2 {
         openssl_cleanup();

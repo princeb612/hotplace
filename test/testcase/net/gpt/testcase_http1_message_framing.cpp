@@ -516,6 +516,55 @@ void test_http_gpt_expect_continue_header_ready() {
     }
 }
 
+class http_expect_marker_test_adapter : public server_socket_adapter {
+   public:
+    http_expect_marker_test_adapter() : server_socket_adapter() {}
+};
+
+class http_expect_marker_test_socket : public server_socket {
+   public:
+    http_expect_marker_test_socket() : server_socket() {}
+    int socket_type() const override { return SOCK_STREAM; }
+};
+
+class http_expect_marker_test_server : public http_server {
+   public:
+    explicit http_expect_marker_test_server(server_socket_adapter* adapter) : http_server(adapter) {}
+
+    return_t dispatch(uint32 type, uint32 data_count, void* data_array[]) { return consume(type, data_count, data_array, nullptr, nullptr); }
+};
+
+void test_http_gpt_expect_marker_cleared_after_rejected_complete_request() {
+    _test_case.begin(__FUNCTION__);
+
+    http_expect_marker_test_adapter adapter;
+    http_expect_marker_test_server server(&adapter);
+    http_expect_marker_test_socket socket;
+    network_session session(&socket);
+
+    const std::string malformed = "POST /unsupported HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n";
+    basic_stream framed;
+    framed << malformed;
+    network_protocol_parse_result_t parse_result;
+    return_t parse_ret = server.get_http_protocol().read_stream(&framed, &parse_result);
+    _test_case.assert(errorcode_t::success == parse_ret && protocol_state_t::complete == parse_result.state &&
+                          malformed.size() == parse_result.consumed_size,
+                      __FUNCTION__, "unsupported transfer-coding request is framing-complete");
+
+    static const char expect_marker[] = "http1.expect_continue.pending";
+    return_t marker_ret = session.get_session_data()->set(expect_marker, "1", key_value_mode_t::kv_keep);
+    _test_case.assert(errorcode_t::success == marker_ret, __FUNCTION__, "model the already-sent interim response marker");
+
+    void* read_data[4] = {session.socket_info(), const_cast<char*>(malformed.data()), (void*)malformed.size(), &session};
+    return_t read_ret = server.dispatch(multiplexer_event_type_t::mux_read, RTL_NUMBER_OF(read_data), read_data);
+    _test_case.assert(errorcode_t::not_supported == read_ret, __FUNCTION__, "completed request reaches semantic HTTP parsing and is rejected");
+
+    void* header_data[4] = {session.socket_info(), nullptr, nullptr, &session};
+    return_t header_ret = server.dispatch(multiplexer_event_type_t::mux_protocol_header, RTL_NUMBER_OF(header_data), header_data);
+    _test_case.assert(errorcode_t::invalid_context == header_ret, __FUNCTION__,
+                      "next header-ready event is not suppressed by the completed request's stale Expect marker");
+}
+
 void testcase_http1_message_framing() {
     {
         const std::string request = "POST / HTTP/1.1\r\ncontent-length: 4\r\n\r\nDATA";
@@ -811,4 +860,5 @@ void testcase_http1_message_framing() {
     test_http_gpt_stateless_dispatch_concurrent_streams();
     test_http_gpt_stateless_dispatch_every_split_point();
     test_http_gpt_expect_continue_header_ready();
+    test_http_gpt_expect_marker_cleared_after_rejected_complete_request();
 }

@@ -28,10 +28,15 @@ read_queue::~read_queue() {
 }
 
 return_t read_queue::produce(byte_t* buf_read, size_t size_buf_read, const sockaddr_storage_t* addr) {
-    if (0 == size_buf_read) {
+    /*
+     * A zero-byte stream read contributes no input. A zero-length Datagram is
+     * still a complete message, however, and its source address distinguishes
+     * it from an empty stream append.
+     */
+    if ((0 == size_buf_read) && (nullptr == addr)) {
         return errorcode_t::success;
     }
-    if (nullptr == buf_read) {
+    if ((size_buf_read > 0) && (nullptr == buf_read)) {
         return errorcode_t::invalid_parameter;
     }
 
@@ -39,7 +44,9 @@ return_t read_queue::produce(byte_t* buf_read, size_t size_buf_read, const socka
     netstream_data* buffer_object = nullptr;
     try {
         buffer_object = new netstream_data;
-        ret = buffer_object->assign(buf_read, size_buf_read);
+        if (size_buf_read) {
+            ret = buffer_object->assign(buf_read, size_buf_read);
+        }
         if (errorcode_t::success == ret) {
             if (addr) {
                 buffer_object->set_sockaddr(addr);

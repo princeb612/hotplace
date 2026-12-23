@@ -18,7 +18,7 @@
 
 namespace hotplace {
 
-signalwait_threads::signalwait_threads() {}
+signalwait_threads::signalwait_threads() : _capacity(0), _thread_callback_routine(nullptr), _signal_callback_routine(nullptr), _thread_callback_param(nullptr), _failed(false) {}
 
 signalwait_threads::~signalwait_threads() { signal_and_wait_all(); }
 
@@ -28,13 +28,13 @@ return_t signalwait_threads::set(size_t max_concurrent, SIGNALWAITTHREADS_CALLBA
 
     critical_section_guard guard(_lock);
 
-    if (true == _container.empty()) {
+    if ((nullptr == thread_routine) || (_thread_callback_routine != nullptr) || (false == _container.empty())) {
+        ret = errorcode_t::not_available;
+    } else {
         _capacity = max_concurrent;
         _thread_callback_routine = thread_routine;
         _signal_callback_routine = signal_callback;
         _thread_callback_param = thread_param;
-    } else {
-        ret = errorcode_t::not_available;
     }
     return ret;
 }
@@ -47,8 +47,18 @@ return_t signalwait_threads::create() {
             ret = errorcode_t::bad_request;
             __leave2;
         }
-
         critical_section_guard guard(_lock);
+
+        /*
+         * Serialize failure-state observation with Worker registration.
+         * A Worker publishes _failed before taking _lock to publish readiness;
+         * checking only before acquiring _lock could admit a replacement after
+         * that failure had already become visible.
+         */
+        if (_failed.load()) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
 
         if (_container.size() < _capacity) { /* check max concurrent thread */
             auto thread_rt = custom::make_unique<thread_info>();
@@ -57,19 +67,30 @@ return_t signalwait_threads::create() {
             // set members before thread starts
             thread_rt->set_thread(thread_obj.get());
             thread_rt->set_container(this);
-            // thread starts here
+            /*
+             * Register ownership before starting the Worker. The Worker cannot
+             * publish completion until it acquires _lock, which is held here.
+             */
+            _container.emplace(thread_rt.get(), thread_rt.get());
             ret = thread_obj->start(); /* CreateThread, pthread_create here */
             if (errorcode_t::success == ret) {
                 threadid_t tid = thread_obj->gettid();
-                _container.emplace(tid, thread_rt.get());
+                thread_info* thread_context = thread_rt.get();
+                /*
+                 * Transfer ownership immediately after successful start. No
+                 * later diagnostic operation may unwind into a local thread
+                 * destructor while the Worker is waiting for _lock.
+                 */
+                thread_rt.release();
+                thread_obj.release();
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_internal, loglevel_t::loglevel_debug)) {
                     trace_debug_event(trace_category_t::trace_category_internal, trace_event_t::trace_event_internal,
-                                      [&](basic_stream& dbs) -> void { dbs.println(R"(thread.create  ["%s"] tid %p %p)", _tag.c_str(), tid, thread_rt.get()); });
+                                      [&](basic_stream& dbs) -> void { dbs.println(R"(thread.create  ["%s"] tid %p %p)", _tag.c_str(), tid, thread_context); });
                 }
 #endif
-                thread_rt.release();
-                thread_obj.release();
+            } else {
+                _container.erase(thread_rt.get());
             }
         } else {
             ret = errorcode_t::max_reached;
@@ -79,62 +100,146 @@ return_t signalwait_threads::create() {
     return ret;
 }
 
-void signalwait_threads::join() {
-    size_t run = running();
-    if (run && _signal_callback_routine) {
-        (*_signal_callback_routine)(_thread_callback_param);
-        join_signaled();
-    }
+return_t signalwait_threads::join() {
+    critical_section_guard join_guard(_join_lock);
+    return join_locked();
 }
 
-void signalwait_threads::join_signaled() {
-    return_t ret = errorcode_t::success;
-    ret = _sem.wait(-1);
-    if (errorcode_t::success == ret) {
-        thread_info* thread_context = nullptr;
-        thread* thread = nullptr;
-#if defined DEBUG
-        threadid_t tid;
-#endif
+return_t signalwait_threads::join_locked() {
+    bool should_signal = false;
+    {
+        critical_section_guard guard(_lock);
+        bool ready = false;
+        for (auto& item : _container) {
+            if (item.second->is_ready()) {
+                ready = true;
+                break;
+            }
+        }
+        if (!ready) {
+            if (_container.empty()) {
+                return errorcode_t::max_reached;
+            }
+            should_signal = true;
+        }
+    }
 
+    if (should_signal) {
+        if (nullptr == _signal_callback_routine) {
+            return errorcode_t::invalid_context;
+        }
+        return_t signal_ret = (*_signal_callback_routine)(_thread_callback_param);
+        if (errorcode_t::success != signal_ret) {
+            critical_section_guard guard(_lock);
+            bool ready = false;
+            for (auto& item : _container) {
+                if (item.second->is_ready()) {
+                    ready = true;
+                    break;
+                }
+            }
+            if (!ready) {
+                return signal_ret;
+            }
+        }
+    }
+    return join_signaled();
+}
+
+return_t signalwait_threads::join_signaled() {
+    /*
+     * Completion is stored in the pre-registered Worker record. No allocation
+     * is required on the Worker exit path; the semaphore is only a wake-up hint.
+     */
+    thread_info* thread_context = nullptr;
+    thread* thread = nullptr;
+    threadid_t tid = 0;
+    for (;;) {
         {
             critical_section_guard guard(_lock);
-            if (_readytojoin.size()) {
-                auto iter = _readytojoin.begin();
-#if defined DEBUG
-                tid = iter->first;
-#endif
-                thread_context = iter->second;
-                thread = thread_context->get_thread();
-                _readytojoin.erase(iter);
+            for (auto& item : _container) {
+                if (item.second->is_ready()) {
+                    thread_context = item.second;
+                    thread = thread_context->get_thread();
+                    tid = thread->gettid();
+                    break;
+                }
+            }
+            if (nullptr != thread_context) {
+                break;
             }
         }
 
-        if (thread) {
-#if defined DEBUG
-            if (istraceable(trace_category_t::trace_category_internal, loglevel_t::loglevel_debug)) {
-                trace_debug_event(trace_category_t::trace_category_internal, trace_event_t::trace_event_internal,
-                                  [&](basic_stream& dbs) -> void { dbs.println(R"(thread.tryjoin ["%s"] tid %p %p)", _tag.c_str(), tid, thread_context); });
-            }
+        return_t wait_ret = _sem.wait(100);
+        if ((errorcode_t::success != wait_ret) && (errorcode_t::timeout != wait_ret)
+#if defined __linux__
+            && (errorcode_t::eintr != wait_ret)
 #endif
-            thread->join();
-            delete thread;
-            delete thread_context;
-#if defined DEBUG
-            if (istraceable(trace_category_t::trace_category_internal, loglevel_t::loglevel_debug)) {
-                trace_debug_event(trace_category_t::trace_category_internal, trace_event_t::trace_event_internal,
-                                  [&](basic_stream& dbs) -> void { dbs.println(R"(thread.join    ["%s"] tid %p %p)", _tag.c_str(), tid, thread_context); });
-            }
-#endif
+        ) {
+            return wait_ret;
         }
     }
+
+    if (nullptr == thread) {
+        return errorcode_t::unexpected;
+    }
+
+#if defined DEBUG
+    if (istraceable(trace_category_t::trace_category_internal, loglevel_t::loglevel_debug)) {
+        trace_debug_event(trace_category_t::trace_category_internal, trace_event_t::trace_event_internal,
+                          [&](basic_stream& dbs) -> void { dbs.println(R"(thread.tryjoin ["%s"] tid %p %p)", _tag.c_str(), tid, thread_context); });
+    }
+#endif
+    return_t join_ret = thread->join();
+    if (errorcode_t::success != join_ret) {
+        return join_ret;
+    }
+
+    return_t callback_result = errorcode_t::unexpected;
+    bool result_ready = thread->get_result(&callback_result);
+    void* thread_context_address = static_cast<void*>(thread_context);
+    {
+        critical_section_guard guard(_lock);
+        auto iter = _container.find(thread_context);
+        if ((iter == _container.end()) || (iter->second != thread_context)) {
+            return errorcode_t::unexpected;
+        }
+        _container.erase(iter);
+    }
+
+    delete thread;
+    delete thread_context;
+#if defined DEBUG
+    if (istraceable(trace_category_t::trace_category_internal, loglevel_t::loglevel_debug)) {
+        trace_debug_event(trace_category_t::trace_category_internal, trace_event_t::trace_event_internal,
+                          [&](basic_stream& dbs) -> void { dbs.println(R"(thread.join    ["%s"] tid %p %p)", _tag.c_str(), tid, thread_context_address); });
+    }
+#endif
+    if (!result_ready) {
+        return return_t(errorcode_t::unexpected);
+    }
+    return callback_result;
 }
 
-void signalwait_threads::signal_and_wait_all(int reserved) {
-    size_t loop = running();
-    for (size_t i = 0; i < loop; i++) {
-        join();
+return_t signalwait_threads::signal_and_wait_all(int reserved) {
+    critical_section_guard join_guard(_join_lock);
+    return_t result = errorcode_t::success;
+    for (;;) {
+        size_t before = running();
+        if (0 == before) {
+            break;
+        }
+        return_t join_ret = join_locked();
+        size_t after = running();
+        if ((errorcode_t::success != join_ret) && (errorcode_t::success == result)) {
+            result = join_ret;
+        }
+        /* A failed stop signal leaves the Worker active; do not spin or abandon it silently. */
+        if ((errorcode_t::success != join_ret) && (after >= before)) {
+            break;
+        }
     }
+    return result;
 }
 
 size_t signalwait_threads::capacity() const { return _capacity; }
@@ -143,8 +248,19 @@ size_t signalwait_threads::running() const {
     size_t size = 0;
 
     critical_section_guard guard(_lock);
-    size = _readytojoin.size() + _container.size();
+    size = _container.size();
     return size;
+}
+
+size_t signalwait_threads::active() const {
+    critical_section_guard guard(_lock);
+    size_t count = 0;
+    for (auto& item : _container) {
+        if (!item.second->is_ready()) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 return_t signalwait_threads::dummy_signal(void* param) { return errorcode_t::success; }
@@ -163,28 +279,35 @@ return_t signalwait_threads::thread_routine_implementation(void* param) {
     return_t ret = errorcode_t::success;
     thread_info* thread_rt = (thread_info*)param;
 
-    _thread_callback_routine(_thread_callback_param);
+    ret = _thread_callback_routine(_thread_callback_param);
+    if (errorcode_t::success != ret) {
+        /*
+         * Serialize failure publication with create() admission. The lock
+         * makes the failure transition and the admission check share one
+         * ordering point.
+         */
+        critical_section_guard guard(_lock);
+        _failed.store(true);
+    }
 
-    ready_to_join(thread_rt->get_thread()->gettid());
+    ready_to_join(thread_rt);
 
     return ret;
 }
 
-return_t signalwait_threads::ready_to_join(threadid_t tid) {
-    return_t ret = errorcode_t::success;
-
-    critical_section_guard guard(_lock);
-
-    auto iter = _container.find(tid);
-    if (_container.end() == iter) {
-        throw exception(errorcode_t::unexpected);
-    } else {
-        _readytojoin.emplace(iter->first, iter->second);
-        _container.erase(iter);
-        _sem.signal();
+return_t signalwait_threads::ready_to_join(thread_info* thread_context) {
+    if (nullptr == thread_context) {
+        return errorcode_t::invalid_parameter;
     }
 
-    return ret;
+    critical_section_guard guard(_lock);
+    auto iter = _container.find(thread_context);
+    if ((iter == _container.end()) || (iter->second != thread_context)) {
+        throw exception(errorcode_t::unexpected);
+    }
+
+    thread_context->set_ready();
+    return _sem.signal();
 }
 
 void signalwait_threads::set_tag(const std::string& name) { _tag = name; }

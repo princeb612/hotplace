@@ -35,6 +35,7 @@ namespace net {
  */
 class HOTPLACE_NET_API server_socket_adapter {
    public:
+    /** @brief Destroy the Adapter and release any socket references still owned by its scheme map. */
     virtual ~server_socket_adapter();
 
     /** @brief Map the requested scheme to a backend-specific scheme and report the result. */
@@ -46,11 +47,23 @@ class HOTPLACE_NET_API server_socket_adapter {
      *          auto svrsock = get_server_socket(socket_scheme_tls);
      *          shutdown(socket_scheme_tls);
      */
-    /** @brief Initialize the selected server socket implementation with its TLS settings. */
+    /**
+     * @brief Initialize the selected server socket implementation with its TLS settings.
+     * @return already_exist when the scheme is already registered; shut it down before reinitializing.
+     * @remarks Calls to startup(), get_server_socket(), and shutdown() for the same scheme must be externally serialized. This prevents lazy registration from racing configured startup.
+     */
     virtual return_t startup(uint32 scheme, const std::string& server_cert, const std::string& server_key, const std::string& cipher_suites, int verify_peer);
-    /** @brief Shut down and release the server socket associated with the scheme. */
+    /**
+     * @brief Shut down and release the server socket associated with the scheme.
+     * @remarks Do not race shutdown with startup(), get_server_socket(), or users of the borrowed socket pointer.
+     */
     virtual return_t shutdown(uint32 scheme);
-    /** @brief Return the adapter-managed server socket for the requested scheme. */
+    /**
+     * @brief Return the adapter-managed server socket for the requested scheme.
+     * @remarks The returned pointer is borrowed. Keep the adapter and scheme alive, and
+     *          externally serialize its use against shutdown until the consumer has
+     *          acquired its own reference or finished the operation.
+     */
     virtual server_socket* get_server_socket(uint32 scheme);
 
     /** @brief Register an ALPN protocol with the selected secure backend. */

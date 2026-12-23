@@ -574,6 +574,90 @@ static const X509* find_tls_certificate(tls_session* session, const char* kid, c
     return certificate;
 }
 
+struct tls13_candidate_key_t {
+    std::shared_ptr<const EVP_PKEY> key;
+    crypto_kty_t key_type = kty_unknown;
+    uint32 key_nid = 0;
+};
+
+static void collect_tls13_private_keys(crypto_key& keys, tls_session* session, tls_sigscheme_t scheme, std::vector<tls13_candidate_key_t>& candidates) {
+    if (nullptr == session) {
+        return;
+    }
+
+    auto& context = session->get_tls_protection().get_protection_context();
+    auto advisor = crypto_advisor::get_instance();
+    keys.for_each([&](const crypto_key_object* item, void*) -> void {
+        if (nullptr == item) {
+            return;
+        }
+        const auto& desc = item->get_desc();
+        if ((desc.get_kid_str() != KID_TLS_SERVER_CERTIFICATE_PRIVATE) || (0 == (desc.get_use() & crypto_use_t::use_sig))) {
+            return;
+        }
+
+        auto pkey = item->get_pkey();
+        if (nullptr == pkey) {
+            return;
+        }
+
+        hint_advisor_t hint;
+        advisor->hintof_pkey(pkey, hint);
+        if (false == context.is_signature_algorithm_compatible(scheme, hint.kty, hint.nid, true)) {
+            return;
+        }
+        if (1 != EVP_PKEY_up_ref(const_cast<EVP_PKEY*>(pkey))) {
+            return;
+        }
+
+        tls13_candidate_key_t candidate;
+        candidate.key = std::shared_ptr<const EVP_PKEY>(pkey, [](const EVP_PKEY* value) -> void { EVP_PKEY_free(const_cast<EVP_PKEY*>(value)); });
+        candidate.key_type = hint.kty;
+        candidate.key_nid = hint.nid;
+        candidates.emplace_back(std::move(candidate));
+    });
+}
+
+static std::shared_ptr<const X509> find_tls13_certificate(crypto_key& keys, const EVP_PKEY* private_key) {
+    std::shared_ptr<const X509> certificate;
+    if (nullptr == private_key) {
+        return certificate;
+    }
+
+    keys.for_each([&](const crypto_key_object* item, void*) -> void {
+        if (certificate || (nullptr == item)) {
+            return;
+        }
+        const auto& desc = item->get_desc();
+        if ((desc.get_kid_str() != KID_TLS_SERVER_CERTIFICATE_PUBLIC) || (0 == (desc.get_use() & crypto_use_t::use_sig))) {
+            return;
+        }
+
+        auto candidate = item->get_x509();
+        if ((nullptr == candidate) || (false == tls_certificate_matches_private_key(private_key, candidate))) {
+            return;
+        }
+        if (1 == X509_up_ref(const_cast<X509*>(candidate))) {
+            certificate = std::shared_ptr<const X509>(candidate, [](const X509* value) -> void { X509_free(const_cast<X509*>(value)); });
+        }
+    });
+    return certificate;
+}
+
+static std::shared_ptr<const X509> find_tls13_server_certificate(tls_session* session, const EVP_PKEY* private_key) {
+    std::shared_ptr<const X509> certificate;
+    if (nullptr == session || nullptr == private_key) {
+        return certificate;
+    }
+
+    auto& local_keys = session->get_tls_protection().get_key();
+    certificate = find_tls13_certificate(local_keys, private_key);
+    if (!certificate) {
+        certificate = find_tls13_certificate(tls_advisor::get_instance()->get_certs(), private_key);
+    }
+    return certificate;
+}
+
 const EVP_PKEY* tls_advisor::get_key(tls_session* session, const char* kid) {
     const EVP_PKEY* ret_value = nullptr;
     __try2 {
@@ -796,6 +880,64 @@ return_t tls_advisor::select_tls12_server_signature_identity(tls_session* sessio
         if (nullptr == identity.private_key) {
             ret = errorcode_t::handshake_failure;
             __leave2;
+        }
+    }
+    __finally2 {}
+    return ret;
+}
+
+
+return_t tls_advisor::select_tls13_server_signature_identity(tls_session* session, std::shared_ptr<const tls13_server_signature_identity_t>& identity) {
+    return_t ret = errorcode_t::handshake_failure;
+    identity.reset();
+
+    __try2 {
+        if (nullptr == session) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& protection = session->get_tls_protection();
+        if (false == protection.is_kindof_tls1_3()) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& context = protection.get_protection_context();
+        if (false == context.has_signature_algorithms()) {
+            __leave2;
+        }
+
+        auto& local_keys = protection.get_key();
+        auto& global_keys = get_certs();
+        std::shared_ptr<const tls13_server_signature_identity_t> selected;
+
+        context.for_each_signature_algorithms([&](tls_sigscheme_t scheme, bool* stop) -> void {
+            std::vector<tls13_candidate_key_t> candidates;
+            collect_tls13_private_keys(local_keys, session, scheme, candidates);
+            collect_tls13_private_keys(global_keys, session, scheme, candidates);
+
+            for (const auto& candidate : candidates) {
+                auto certificate = find_tls13_server_certificate(session, candidate.key.get());
+                if (!certificate) {
+                    continue;
+                }
+
+                auto result = std::make_shared<tls13_server_signature_identity_t>();
+                result->scheme = scheme;
+                result->key_type = candidate.key_type;
+                result->key_nid = candidate.key_nid;
+                result->private_key = candidate.key;
+                result->certificate = std::move(certificate);
+                selected = std::move(result);
+                *stop = true;
+                break;
+            }
+        });
+
+        if (selected) {
+            identity = std::move(selected);
+            ret = errorcode_t::success;
         }
     }
     __finally2 {}

@@ -48,15 +48,26 @@ class HOTPLACE_BASE_API thread : public thread_t {
 
     virtual threadid_t gettid();
 
+    /**
+     * @brief retrieve the callback result after a successful wait/join
+     * @param[out] result - (return_t*) callback execution result
+     * @return true when a callback result is available
+     */
+    bool get_result(return_t* result) const;
+
     thread& operator=(const thread&) = delete;
 
    private:
+    friend class thread_test_access;
+    static void set_start_test_hook(return_t (*hook)(void*), void* parameter);
     static DWORD thread_routine(void* param);
-    void thread_routine_implementation();
+    return_t thread_routine_implementation();
 
     threadid_t _tid;
     THREAD_CALLBACK_ROUTINE _callback;
     void* _param;
+    return_t _callback_result;
+    bool _callback_result_ready;
 };
 
 }  // namespace hotplace

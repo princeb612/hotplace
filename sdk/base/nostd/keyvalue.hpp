@@ -20,7 +20,6 @@
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/datetime.hpp>
 #include <map>
-#include <mutex>
 
 namespace hotplace {
 
@@ -421,7 +420,7 @@ class t_key_value {
      *          own handler. Register nullptr to disable the hook.
      */
     void set_hook(hook_handler_t handler, void* parameter = nullptr) {
-        std::lock_guard<std::mutex> guard(_hook_lock);
+        critical_section_guard guard(_hook_lock);
         _hook_handler = handler;
         _hook_parameter = parameter;
         _hook_enabled.store(nullptr != handler, std::memory_order_release);
@@ -640,7 +639,7 @@ class t_key_value {
             return disabled;
         }
 
-        std::lock_guard<std::mutex> guard(_hook_lock);
+        critical_section_guard guard(_hook_lock);
         hook_binding_t binding = {_hook_handler, _hook_parameter};
         return binding;
     }
@@ -672,7 +671,7 @@ class t_key_value {
     keyvalue_map_t _keyvalue_map;
 
     // Hook registration is local to this t_key_value instance.
-    mutable std::mutex _hook_lock;
+    mutable critical_section _hook_lock;
     std::atomic<bool> _hook_enabled{false};
     hook_handler_t _hook_handler = nullptr;
     void* _hook_parameter = nullptr;

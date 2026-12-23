@@ -28,6 +28,7 @@ typedef struct _multiplexer_event_loop_controller_context_t : public multiplexer
     critical_section lock;
     multiplexer_event_loop_controler_map_t control;
     size_t pending_breaks;
+    bool closing;
 } multiplexer_event_loop_controller_context_t;
 
 multiplexer_controller::multiplexer_controller() {}
@@ -46,6 +47,7 @@ return_t multiplexer_controller::open(multiplexer_controller_context_t** handle)
         auto context = custom::make_unique<multiplexer_event_loop_controller_context_t>();
         context->signature = MULTIPLEXER_EVENT_LOOP_CONTROLLER_CONTEXT_SIGNATURE;
         context->pending_breaks = 0;
+        context->closing = false;
 
         *handle = context.get();
 
@@ -68,6 +70,15 @@ return_t multiplexer_controller::close(multiplexer_controller_context_t* handle)
         if (MULTIPLEXER_EVENT_LOOP_CONTROLLER_CONTEXT_SIGNATURE != context->signature) {
             ret = errorcode_t::invalid_context;
             __leave2;
+        }
+
+        {
+            critical_section_guard guard(context->lock);
+            if (false == context->control.empty()) {
+                ret = errorcode_t::invalid_context;
+                __leave2;
+            }
+            context->closing = true;
         }
 
         context->signature = 0;
@@ -95,6 +106,10 @@ return_t multiplexer_controller::event_loop_new(multiplexer_controller_context_t
         arch_t tid = get_thread_id();
 
         critical_section_guard guard(context->lock);
+        if (context->closing) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
 
         uint32 run_state = (context->pending_breaks ? 0 : 1);
         auto pib = context->control.emplace(tid, run_state);

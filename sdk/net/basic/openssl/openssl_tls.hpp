@@ -200,7 +200,7 @@ class HOTPLACE_NET_API openssl_tls {
      */
     return_t send_buffered(socket_context_t* handle, const char* data, size_t size_data, size_t* size_sent);
     /** Flush ciphertext previously retained by send_buffered(). */
-    return_t flush_output(socket_context_t* handle, bool* drained);
+    return_t flush_send(socket_context_t* handle, bool* drained);
     /**
      * @brief   Protect and send one datagram to the specified peer address.
      * @param[in] handle - (socket_context_t*)

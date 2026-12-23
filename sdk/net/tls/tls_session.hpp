@@ -35,6 +35,19 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief Owning TLS 1.3 server identity selected for one connection handshake.
+ * @details The pinned key and leaf certificate are reused by Certificate and
+ *          CertificateVerify and released independently from configured credentials.
+ */
+struct tls13_server_signature_identity_t {
+    tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
+    crypto_kty_t key_type = kty_unknown;
+    uint32 key_nid = 0;
+    std::shared_ptr<const EVP_PKEY> private_key;
+    std::shared_ptr<const X509> certificate;
+};
+
+/**
  * @brief Cached TLS 1.3 resumption ticket and its associated PSK metadata.
  * @details The identity is sent by the client; the nonce and PSK are used to derive
  *          the resumption PSK. SNI, ALPN, version, cipher suite, lifetime, and early-data
@@ -414,6 +427,12 @@ class HOTPLACE_NET_API tls_session {
     tls_session& operator=(tls_session&& other) = delete;
 
     tls_protection& get_tls_protection();
+    /** Return the owning server identity selected for this TLS 1.3 handshake. */
+    std::shared_ptr<const tls13_server_signature_identity_t> get_tls13_server_signature_identity() const;
+    /** Publish the first selected identity shared by TLS 1.3 Certificate and CertificateVerify. */
+    void set_tls13_server_signature_identity(std::shared_ptr<const tls13_server_signature_identity_t> identity);
+    /** Clear only the selected identity; configured credentials remain registered. */
+    void clear_tls13_server_signature_identity();
     dtls_record_publisher& get_dtls_record_publisher();
     dtls_record_arrange& get_dtls_record_arrange();
     quic_session& get_quic_session();
@@ -703,6 +722,8 @@ class HOTPLACE_NET_API tls_session {
     t_shared_reference<tls_session> _shared;
 
     std::map<tls_direction_t, session_info> _direction;
+    mutable critical_section _tls13_server_identity_lock;
+    std::shared_ptr<const tls13_server_signature_identity_t> _tls13_server_identity;
     critical_section _certificate_request_context_lock;
     std::vector<binary_t> _certificate_request_contexts;
     std::vector<binary_t> _pending_certificate_request_contexts;

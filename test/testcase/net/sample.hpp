@@ -47,32 +47,21 @@ void test_dump(binary_t& bin, const char* text, ...);
 // ipaddr
 void testcase_acl();
 
-// network session lifetime
-void testcase_network_session_lifetime();
-void testcase_network_session_protocol();
-void testcase_network_session_send();
-void testcase_network_server_lifecycle();
-void testcase_network_session_iocp_lifetime();
-void testcase_network_epoll_fd_reuse();
-
 // HPACK
-
 void testcase_huffman();
 void testcase_rfc7541();
 void testcase_testvector_hpack();
 
 // HTTP
 void testcase_http();
-void testcase_http1_message_framing();
-void testcase_http1_message_semantics();
-void testcase_http1_client_server_loopback();
-void testcase_http2_frame();
 void testcase_testvector_http2();
 
 // QPACK
-
 void testcase_capacity();
 void testcase_qpack_stream();
 void testcase_rfc9204();
+
+// GPT
+void testcase_gpt();
 
 #endif

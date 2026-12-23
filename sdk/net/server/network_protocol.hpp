@@ -68,13 +68,7 @@ enum network_protocol_send_kind_t {
     protocol_send_data = 0,
     protocol_send_close_after_flush,
     protocol_send_abort,
-    /* Legacy output-named enumerators retained for source compatibility. */
-    protocol_output_data = protocol_send_data,
-    protocol_output_close_after_flush = protocol_send_close_after_flush,
-    protocol_output_abort = protocol_send_abort,
 };
-
-using network_protocol_output_kind_t = network_protocol_send_kind_t;
 
 struct network_protocol_send_t {
     network_protocol_send_kind_t kind;
@@ -82,8 +76,6 @@ struct network_protocol_send_t {
 
     network_protocol_send_t() : kind(protocol_send_data) {}
 };
-
-using network_protocol_output_t = network_protocol_send_t;
 
 /**
  * @brief Standalone collection for subordinate Network Session data.

@@ -112,7 +112,7 @@ return_t openssl_tls_server_socket::flush_send(socket_context_t* handle, bool* d
     if (nullptr == _tls) {
         return errorcode_t::invalid_context;
     }
-    return_t ret = _tls->flush_output(handle, drained);
+    return_t ret = _tls->flush_send(handle, drained);
     if ((errorcode_t::success != ret) && (nullptr != handle) && (INVALID_SOCKET != handle->fd)) {
 #if defined __linux__
         ::shutdown(handle->fd, SHUT_RDWR);

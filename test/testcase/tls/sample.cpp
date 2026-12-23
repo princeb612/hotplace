@@ -243,6 +243,7 @@ int main(int argc, char** argv) {
             load_certificate("server-ecdsa.crt", "server-ecdsa.key", nullptr);
             load_certificate("server-eddsa.crt", "server-eddsa.key", nullptr);
             load_certificate("server-mldsa.crt", "server-mldsa.key", nullptr);
+            load_certificate("server-slhdsa.crt", "server-slhdsa.key", nullptr);
 
             testcase_tls12_aead();
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L

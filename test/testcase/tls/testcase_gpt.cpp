@@ -32,6 +32,7 @@ void testcase_gpt_early_data();
 void testcase_gpt_early_data_buffer();
 void testcase_gpt_renegotiation();
 void testcase_gpt_secure_prosumer();
+void testcase_gpt_network_session_adapter();
 void testcase_gpt_loopback_tcp();
 void testcase_gpt_openssl_external_psk();
 void testcase_gpt_openssl_type33();
@@ -89,6 +90,8 @@ void testcase_gpt(test_case& tc) {
 
     // Local queue lifecycle, then live transport integration.
     measure("gpt.secure_prosumer", "dispatch", testcase_gpt_secure_prosumer);
+    // TLS Adapter boundary: Session queue ownership, Adapter reentrancy, input errors, and close-after-flush.
+    measure("gpt.network_session_adapter", "dispatch", testcase_gpt_network_session_adapter);
     measure("gpt.loopback_tcp", "dispatch", testcase_gpt_loopback_tcp);
     // Independent OpenSSL TLS 1.3 external-PSK interoperability (ordinary PSK and certificate fallback).
     measure("gpt.openssl_external_psk", "dispatch", testcase_gpt_openssl_external_psk);

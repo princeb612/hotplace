@@ -892,7 +892,7 @@ return_t openssl_tls::send_buffered(socket_context_t* handle, const char* data, 
                 break;
             }
 
-            ret = wire_stream->enqueue_output(std::move(wire));
+            ret = wire_stream->enqueue_send(std::move(wire));
             if (errorcode_t::success != ret) {
                 break;
             }
@@ -905,7 +905,7 @@ return_t openssl_tls::send_buffered(socket_context_t* handle, const char* data, 
     return ret;
 }
 
-return_t openssl_tls::flush_output(socket_context_t* handle, bool* drained) {
+return_t openssl_tls::flush_send(socket_context_t* handle, bool* drained) {
     if ((nullptr == handle) || (nullptr == drained)) {
         return errorcode_t::invalid_parameter;
     }
@@ -914,7 +914,7 @@ return_t openssl_tls::flush_output(socket_context_t* handle, bool* drained) {
         *drained = true;
         return errorcode_t::success;
     }
-    return handle->wire_stream->flush_output(
+    return handle->wire_stream->flush_send(
         [handle](const char* data, size_t size, size_t* sent) -> return_t {
             if (nullptr == sent) {
                 return errorcode_t::invalid_parameter;

@@ -231,6 +231,18 @@ void test_keyexchange_mlkem(tls_group_t group) {
 
 void test_keyexchange() {
     _test_case.begin("keyexchange");
+
+    crypto_key replacement_key;
+    crypto_keyexchange replacement_exchange(tls_group_t::secp256r1);
+    binary_t replacement_share;
+    return_t replacement_ret = replacement_exchange.keygen(&replacement_key, "same-group", replacement_share);
+    _test_case.test(replacement_ret, __FUNCTION__, "generate an initial same-name key-exchange key");
+    const size_t initial_key_count = replacement_key.size();
+    replacement_ret = replacement_exchange.keygen(&replacement_key, "same-group", replacement_share);
+    _test_case.test(replacement_ret, __FUNCTION__, "regenerate the same key-exchange group and KID");
+    _test_case.assert((1 == initial_key_count) && (initial_key_count == replacement_key.size()), __FUNCTION__,
+                      "crypto_keyexchange::keygen replaces the same KID and NID");
+
     test_keyexchange_ecdhe(tls_group_t::sect163k1);
     test_keyexchange_ecdhe(tls_group_t::sect163r1);
     test_keyexchange_ecdhe(tls_group_t::sect163r2);

@@ -1,0 +1,560 @@
+/* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
+/**
+ * @file testcase_network_multiplexer_lifecycle.cpp
+ * @desc Focused Network Server testcase scenarios.
+ *
+ * These scenarios use fresh local fixtures unless a multi-step sequence is
+ * itself the behavior under test. No test relies on a preceding testcase.
+ */
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <hotplace/test/testcase/net/sample.hpp>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#if defined __linux__
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cerrno>
+#elif defined _WIN32 || defined _WIN64
+#include <ws2tcpip.h>
+#endif
+
+#include "../network_server_loopback.hpp"
+#include "../network_session_test_support.hpp"
+
+/*
+ * This helper is a separate test caller used to overlap Controller registration
+ * with pending event-loop breaks. It is not a Multiplexer-owned Worker or a
+ * thread abstraction added to the Multiplexer API.
+ */
+struct multiplexer_controller_pending_break_worker_state {
+    multiplexer_controller* controller;
+    multiplexer_controller_context_t* context;
+    semaphore ready;
+    semaphore release;
+    std::atomic<arch_t> token;
+    std::atomic<int32_t> create_result;
+
+    multiplexer_controller_pending_break_worker_state(multiplexer_controller* controller_object,
+                                                       multiplexer_controller_context_t* controller_context)
+        : controller(controller_object), context(controller_context), token(0), create_result((int32_t)errorcode_t::unexpected) {}
+};
+
+static return_t multiplexer_controller_pending_break_worker(void* parameter) {
+    multiplexer_controller_pending_break_worker_state* state = static_cast<multiplexer_controller_pending_break_worker_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->controller) || (nullptr == state->context)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    arch_t local_token = 0;
+    return_t create = state->controller->event_loop_new(state->context, &local_token);
+    state->token.store(local_token);
+    state->create_result.store((int32_t)create);
+    state->ready.signal();
+    if (errorcode_t::success == create) {
+        return_t release = state->release.wait((unsigned)-1);
+        return_t close = state->controller->event_loop_close(state->context, local_token);
+        return (errorcode_t::success == release) ? close : release;
+    }
+    return create;
+}
+
+static return_t test_multiplexer_controller_pending_break() {
+    multiplexer_controller controller;
+    multiplexer_controller_context_t* context = nullptr;
+    arch_t token = 0;
+    bool valid = (errorcode_t::success == controller.open(&context)) && (nullptr != context);
+    bool registered = false;
+
+    /*
+     * Controller Context cannot be destroyed while a backend event loop still
+     * owns a registration token. A failed close must leave the registration
+     * usable so the owner can retire it and retry close.
+     */
+    arch_t close_guard_token = 0;
+    bool close_guard_registered = false;
+    if (valid) {
+        return_t create = controller.event_loop_new(context, &close_guard_token);
+        close_guard_registered = (errorcode_t::success == create);
+        valid = valid && close_guard_registered;
+    }
+    if (valid) {
+        return_t close_busy = controller.close(context);
+        valid = (errorcode_t::invalid_context == close_busy) && (false == controller.event_loop_test_broken(context, close_guard_token));
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                        "Controller close rejects a live registration and preserves its token for retirement");
+    }
+    if (close_guard_registered) {
+        controller.event_loop_close(context, close_guard_token);
+    }
+
+    if (valid) {
+        return_t request = controller.event_loop_break_concurrent(context, 1);
+        valid = valid && (errorcode_t::success == request);
+    }
+    if (valid) {
+        return_t create = controller.event_loop_new(context, &token);
+        registered = (errorcode_t::success == create);
+        valid = valid && registered;
+    }
+    if (registered) {
+        valid = valid && controller.event_loop_test_broken(context, token);
+        return_t repeated = controller.event_loop_break_concurrent(context, 1);
+        valid = valid && (errorcode_t::success == repeated);
+        controller.event_loop_close(context, token);
+
+        arch_t next_token = 0;
+        return_t next_create = controller.event_loop_new(context, &next_token);
+        valid = valid && (errorcode_t::success == next_create);
+        if (errorcode_t::success == next_create) {
+            valid = valid && (false == controller.event_loop_test_broken(context, next_token));
+            controller.event_loop_close(context, next_token);
+        }
+    }
+
+    /*
+     * Keep one already-broken registration alive beside another active
+     * registration. Repeating a one-loop stop must be absorbed by the broken
+     * registration rather than stopping the unrelated active event loop.
+     */
+    arch_t active_token = 0;
+    bool active_registered = false;
+    if (valid) {
+        return_t create = controller.event_loop_new(context, &active_token);
+        active_registered = (errorcode_t::success == create);
+        valid = valid && active_registered;
+    }
+
+    multiplexer_controller_pending_break_worker_state worker_state(&controller, context);
+    hotplace::thread worker(multiplexer_controller_pending_break_worker, &worker_state);
+    bool worker_started = false;
+
+    if (valid) {
+        return_t start = worker.start();
+        worker_started = (errorcode_t::success == start);
+        valid = valid && worker_started;
+        if (worker_started) {
+            return_t ready = worker_state.ready.wait(5000);
+            valid = valid && (errorcode_t::success == ready);
+            valid = valid && (errorcode_t::success == (return_t)worker_state.create_result.load());
+        }
+    }
+
+    if (valid) {
+        return_t break_active = controller.event_loop_break(context, &active_token);
+        valid = valid && (errorcode_t::success == break_active);
+        return_t repeated = controller.event_loop_break_concurrent(context, 1);
+        valid = valid && (errorcode_t::success == repeated);
+        valid = valid && controller.event_loop_test_broken(context, active_token);
+        valid = valid && (false == controller.event_loop_test_broken(context, worker_state.token.load()));
+    }
+
+    if (worker_started) {
+        worker_state.release.signal();
+        return_t join_ret = worker.join();
+        return_t worker_result = errorcode_t::unexpected;
+        valid = valid && (errorcode_t::success == join_ret) && worker.get_result(&worker_result) &&
+                (errorcode_t::success == worker_result);
+    }
+    if (active_registered) {
+        controller.event_loop_close(context, active_token);
+    }
+
+    if (nullptr != context) {
+        controller.close(context);
+    }
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "pending breaks stop a late worker, repeated breaks do not stop another active loop, and later loops remain unbroken");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+
+static return_t test_multiplexer_operation_lease_lifecycle() {
+    multiplexer_context_t* context = nullptr;
+    multiplexer_operation_lease lease;
+#if defined __linux__
+    multiplexer_epoll mplexer;
+#else
+    multiplexer_iocp mplexer;
+#endif
+    multiplexer_lifecycle_state_t lifecycle_state = multiplexer_lifecycle_closed;
+    bool valid = (errorcode_t::success == mplexer.open(&context, 16)) && (nullptr != context);
+    if (valid) {
+        return_t state_ret = mplexer.get_lifecycle_state(context, &lifecycle_state);
+        valid = (errorcode_t::success == state_ret) && (multiplexer_lifecycle_created == lifecycle_state);
+    }
+    if (valid) {
+        return_t acquire = mplexer.acquire_operation(context, &lease);
+        return_t state_ret = mplexer.get_lifecycle_state(context, &lifecycle_state);
+        valid = valid && (errorcode_t::success == acquire) && lease.valid() &&
+                (errorcode_t::success == state_ret) && (multiplexer_lifecycle_running == lifecycle_state);
+    }
+    multiplexer_operation_lease moved(std::move(lease));
+    valid = valid && (false == lease.valid()) && moved.valid();
+    if (valid) {
+        return_t shutdown = mplexer.request_shutdown(context);
+        valid = valid && (errorcode_t::success == shutdown);
+        return_t repeated_shutdown = mplexer.request_shutdown(context);
+        return_t state_ret = mplexer.get_lifecycle_state(context, &lifecycle_state);
+        valid = valid && (errorcode_t::success == repeated_shutdown) && (errorcode_t::success == state_ret) &&
+                (multiplexer_lifecycle_quiescing == lifecycle_state);
+    }
+    if (valid) {
+        multiplexer_operation_lease rejected;
+        return_t acquire = mplexer.acquire_operation(context, &rejected);
+        valid = valid && (errorcode_t::invalid_context == acquire) && (false == rejected.valid());
+        return_t bind = mplexer.bind(context, (handle_t)-1, reinterpret_cast<void*>(1));
+        valid = valid && (errorcode_t::invalid_context == bind);
+        return_t start_dispatcher = mplexer.event_loop_run(context, nullptr, nullptr);
+        valid = valid && (errorcode_t::invalid_context == start_dispatcher);
+        return_t close_busy = mplexer.close(context);
+        valid = valid && (errorcode_t::invalid_context == close_busy);
+        return_t shutdown_after_close_gate = mplexer.request_shutdown(context);
+        return_t state_ret = mplexer.get_lifecycle_state(context, &lifecycle_state);
+        valid = valid && (errorcode_t::success == shutdown_after_close_gate) && (errorcode_t::success == state_ret) &&
+                (multiplexer_lifecycle_draining == lifecycle_state);
+    }
+    moved.reset();
+    if (context) {
+        return_t state_ret = mplexer.get_lifecycle_state(context, &lifecycle_state);
+        valid = valid && (errorcode_t::success == state_ret) && (multiplexer_lifecycle_stopped == lifecycle_state);
+    }
+    if (context) {
+        return_t close = mplexer.close(context);
+        valid = valid && (errorcode_t::success == close);
+        if (errorcode_t::success == close) context = nullptr;
+    }
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "move-only operation lease survives shutdown admission closure; new leases and binds are rejected, and close waits for lease release");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+struct network_server_udp_start_test_state {
+    critical_section lock;
+    std::condition_variable_any changed;
+    semaphore delay;
+    std::atomic<uint16> port;
+    std::atomic<uint32> datagram_count;
+    std::atomic<uint32> nonempty_datagram_count;
+    std::atomic<uint32> zero_length_datagram_count;
+    std::atomic<uint32> session_acquire_attempts;
+    std::atomic<uint32> listener_bind_attempts;
+    std::atomic<uint32> receive_submit_attempts;
+
+    network_server_udp_start_test_state()
+        : port(0), datagram_count(0), nonempty_datagram_count(0), zero_length_datagram_count(0), session_acquire_attempts(0),
+          listener_bind_attempts(0), receive_submit_attempts(0) {}
+};
+
+class network_server_udp_start_test_socket : public naive_udp_server_socket {
+   public:
+    explicit network_server_udp_start_test_socket(network_server_udp_start_test_state* state) : _state(state) {}
+
+    return_t open(socket_context_t** handle, unsigned int family, uint16 port) override {
+        return_t ret = naive_udp_server_socket::open(handle, family, port);
+        if (errorcode_t::success == ret) {
+            sockaddr_in address = {};
+#if defined _WIN32 || defined _WIN64
+            int address_length = sizeof(address);
+#else
+            socklen_t address_length = sizeof(address);
+#endif
+            if (0 == getsockname((*handle)->fd, (sockaddr*)&address, &address_length)) {
+                _state->port.store(ntohs(address.sin_port));
+            } else {
+                ret = get_lasterror(-1);
+            }
+        }
+        return ret;
+    }
+
+   private:
+    network_server_udp_start_test_state* _state;
+};
+
+static return_t network_server_udp_session_acquire_test_hook(void* parameter) {
+    network_server_udp_start_test_state* state = static_cast<network_server_udp_start_test_state*>(parameter);
+    if (nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+    uint32 attempt = state->session_acquire_attempts.fetch_add(1);
+    return (0 == attempt) ? static_cast<return_t>(errorcode_t::unexpected) : static_cast<return_t>(errorcode_t::success);
+}
+
+static return_t network_server_udp_listener_bind_test_hook(void* parameter) {
+    network_server_udp_start_test_state* state = static_cast<network_server_udp_start_test_state*>(parameter);
+    if (nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+    uint32 attempt = state->listener_bind_attempts.fetch_add(1);
+    return (0 == attempt) ? static_cast<return_t>(errorcode_t::unexpected) : static_cast<return_t>(errorcode_t::success);
+}
+
+#if defined _WIN32 || defined _WIN64
+static return_t network_server_udp_receive_submit_test_hook(void* parameter) {
+    network_server_udp_start_test_state* state = static_cast<network_server_udp_start_test_state*>(parameter);
+    if (nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+    uint32 attempt = state->receive_submit_attempts.fetch_add(1);
+    /* Fail the first startup submission and the first completion rearm. */
+    return ((0 == attempt) || (2 == attempt)) ? static_cast<return_t>(errorcode_t::unexpected) : static_cast<return_t>(errorcode_t::success);
+}
+#endif
+
+static return_t network_server_udp_start_test_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control,
+                                                        void* parameter) {
+    (void)callback_control;
+    network_server_udp_start_test_state* state = static_cast<network_server_udp_start_test_state*>(parameter);
+    if (nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+    if (multiplexer_event_type_t::mux_dgram == type) {
+        if ((nullptr == data_array) || (data_count < 3)) {
+            return errorcode_t::invalid_parameter;
+        }
+        size_t datagram_size = reinterpret_cast<size_t>(data_array[2]);
+        {
+            critical_section_guard guard(state->lock);
+            if (0 == datagram_size) {
+                state->zero_length_datagram_count.fetch_add(1);
+            } else {
+                state->nonempty_datagram_count.fetch_add(1);
+            }
+            state->datagram_count.fetch_add(1);
+        }
+        state->changed.notify_all();
+    }
+    return errorcode_t::success;
+}
+
+static return_t test_network_server_udp_repeated_start() {
+    network_server_udp_start_test_state state;
+    network_server server;
+    network_server_udp_start_test_socket* server_socket = new network_server_udp_start_test_socket(&state);
+    network_multiplexer_context_t* handle = nullptr;
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_concurrent_network, 2).set(netserver_config_t::serverconf_concurrent_consume, 1);
+
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, &conf, network_server_udp_start_test_callback, &state);
+    bool valid = (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "UDP Network Server open / ephemeral port");
+    if (valid) {
+        ret = network_server_test_access::set_udp_session_acquire_test_hook(handle, network_server_udp_session_acquire_test_hook, &state);
+        valid = (errorcode_t::success == ret);
+        _test_case.test(ret, __FUNCTION__, "UDP Datagram Session acquisition failure hook installed");
+    }
+    if (valid) {
+        ret = network_server_test_access::set_udp_listener_bind_test_hook(handle, network_server_udp_listener_bind_test_hook, &state);
+        valid = (errorcode_t::success == ret);
+        _test_case.test(ret, __FUNCTION__, "UDP listener bind failure hook installed");
+    }
+#if defined _WIN32 || defined _WIN64
+    if (valid) {
+        ret = network_server_test_access::set_iocp_udp_receive_submit_test_hook(handle, network_server_udp_receive_submit_test_hook, &state);
+        valid = (errorcode_t::success == ret);
+        _test_case.test(ret, __FUNCTION__, "IOCP UDP Receive failure hook installed before Producer startup");
+    }
+#endif
+
+    if (valid) {
+        ret = server.event_loop_run(handle, 0);
+        valid = (errorcode_t::max_reached == ret) && (0 == state.session_acquire_attempts.load()) && (0 == state.listener_bind_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "zero-Producer UDP startup returns max_reached without acquiring or binding the listener");
+    }
+    if (valid) {
+        ret = server.consumer_loop_run(handle, 1);
+        valid = (errorcode_t::success == ret);
+        _test_case.test(ret, __FUNCTION__, "UDP Consumer startup");
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 1);
+        valid = (errorcode_t::unexpected == ret) && (1 == state.session_acquire_attempts.load()) && (0 == state.listener_bind_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "UDP Session acquisition failure propagates before bind and Producer creation");
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 0);
+        valid = (errorcode_t::max_reached == ret) && (1 == state.session_acquire_attempts.load()) && (0 == state.listener_bind_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "Session acquisition failure leaves no active Producer");
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 1);
+        valid = (errorcode_t::unexpected == ret) && (2 == state.session_acquire_attempts.load()) && (1 == state.listener_bind_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "UDP listener bind failure propagates before Producer creation");
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 0);
+        valid = (errorcode_t::max_reached == ret) && (2 == state.session_acquire_attempts.load()) && (1 == state.listener_bind_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "listener bind failure leaves no active Producer");
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 3);
+#if defined _WIN32 || defined _WIN64
+        valid = (errorcode_t::unexpected == ret) && (1 == state.receive_submit_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "synchronous IOCP UDP Receive failure is propagated after successful bind");
+#else
+        valid = (errorcode_t::success == ret);
+        _test_case.test(ret, __FUNCTION__, "UDP startup succeeds after Session and bind retries");
+#endif
+        valid = valid && (3 == state.session_acquire_attempts.load()) && (2 == state.listener_bind_attempts.load());
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 3);
+        valid = (errorcode_t::success == ret);
+#if defined _WIN32 || defined _WIN64
+        valid = valid && (2 == state.receive_submit_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "UDP Receive retry skips successful bind and unwinds failed submission pins");
+#else
+        _test_case.test(ret, __FUNCTION__, "UDP repeated Event Loop startup does not repeat bind or initial Receive");
+#endif
+        valid = valid && (4 == state.session_acquire_attempts.load()) && (2 == state.listener_bind_attempts.load());
+    }
+    if (valid) {
+#if defined _WIN32 || defined _WIN64
+        ret = server.event_loop_break(handle, 2);
+        valid = (errorcode_t::max_reached == ret);
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "IOCP refuses to stop the final Producer while the UDP Receive completion is pending");
+        if (valid) {
+            ret = server.event_loop_break(handle, 1);
+            valid = (errorcode_t::max_reached == ret);
+            _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                            "IOCP rejects stopping the final completion dispatcher while the UDP Receive is pending");
+        }
+#else
+        ret = server.event_loop_break(handle, 2);
+        valid = (errorcode_t::success == ret);
+        _test_case.test(ret, __FUNCTION__, "epoll Event Loop break joins both additive Producers");
+#endif
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 1);
+        valid = (errorcode_t::success == ret);
+        _test_case.test(ret, __FUNCTION__, "UDP Event Loop start reuses the existing listener and Receive");
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 1);
+        valid = (errorcode_t::success == ret);
+#if defined _WIN32 || defined _WIN64
+        valid = valid && (2 == state.receive_submit_attempts.load());
+#endif
+        valid = valid && (6 == state.session_acquire_attempts.load()) && (2 == state.listener_bind_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "UDP repeated startup does not duplicate bind or initial Receive");
+    }
+
+    socket_t client = INVALID_SOCKET;
+    sockaddr_in destination = {};
+    if (valid) {
+        client = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        valid = (INVALID_SOCKET != client);
+        destination.sin_family = AF_INET;
+        destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        destination.sin_port = htons(state.port.load());
+        static const char payload[] = "udp-start-once";
+        if (valid) {
+            int sent = (int)::sendto(client, payload, sizeof(payload) - 1, 0, (sockaddr*)&destination, sizeof(destination));
+            valid = ((int)(sizeof(payload) - 1) == sent);
+        }
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "UDP loopback datagram sent");
+    }
+    if (valid) {
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 1 == state.datagram_count.load(); });
+        if (valid) {
+            guard.unlock();
+            state.delay.wait(100);
+        }
+        valid = valid && (1 == state.datagram_count.load());
+#if defined _WIN32 || defined _WIN64
+        valid = valid && (3 == state.receive_submit_attempts.load());
+#endif
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::timeout, __FUNCTION__,
+                        "UDP datagram dispatch completes and failed IOCP Receive rearm leaves no pending Receive state");
+    }
+#if defined _WIN32 || defined _WIN64
+    if (valid) {
+        ret = server.event_loop_run(handle, 0);
+        valid = (errorcode_t::success == ret) && (4 == state.receive_submit_attempts.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                        "IOCP UDP Event Loop startup retries a Receive after completion rearm failure without rebinding");
+    }
+#endif
+    if (valid) {
+        static const char retry_payload[] = "udp-rearm-retry";
+        int sent = (int)::sendto(client, retry_payload, sizeof(retry_payload) - 1, 0, (sockaddr*)&destination, sizeof(destination));
+        valid = ((int)(sizeof(retry_payload) - 1) == sent);
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "UDP loopback datagram sent after Receive rearm retry");
+    }
+    if (valid) {
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 == state.datagram_count.load(); });
+        if (valid) {
+            guard.unlock();
+            state.delay.wait(100);
+        }
+        valid = valid && (2 == state.datagram_count.load());
+#if defined _WIN32 || defined _WIN64
+        valid = valid && (5 == state.receive_submit_attempts.load());
+#endif
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::timeout, __FUNCTION__,
+                        "UDP Receive remains active after rearm retry and dispatches the next datagram exactly once");
+    }
+
+    if (valid) {
+        static const char empty_payload[] = "";
+        int sent = (int)::sendto(client, empty_payload, 0, 0, (sockaddr*)&destination, sizeof(destination));
+        valid = (0 == sent);
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "zero-length UDP loopback datagram sent");
+    }
+    if (valid) {
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 3 == state.datagram_count.load(); });
+        if (valid) {
+            guard.unlock();
+            state.delay.wait(100);
+        }
+        valid = valid && (3 == state.datagram_count.load()) && (2 == state.nonempty_datagram_count.load()) &&
+                (1 == state.zero_length_datagram_count.load());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::timeout, __FUNCTION__,
+                        "zero-length UDP loopback datagram is dispatched exactly once without being mistaken for TCP EOF");
+    }
+
+    if (INVALID_SOCKET != client) {
+#if defined _WIN32 || defined _WIN64
+        closesocket(client);
+#else
+        ::close(client);
+#endif
+    }
+    if (handle) {
+        return_t close_ret = server.close(handle);
+        valid = valid && (errorcode_t::success == close_ret);
+        _test_case.test(close_ret, __FUNCTION__, "UDP Network Server shutdown with Receive lifecycle intact");
+    }
+    server_socket->release();
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "repeated UDP start retains one listener registration and retries a failed completion Receive rearm");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+
+void testcase_network_multiplexer_lifecycle() {
+    _test_case.begin("network multiplexer lifecycle");
+    test_multiplexer_controller_pending_break();
+    test_multiplexer_operation_lease_lifecycle();
+    test_network_server_udp_repeated_start();
+}

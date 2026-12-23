@@ -137,6 +137,13 @@ return_t crypto_keychain::load_cert(crypto_key* cryptokey, const char* buffer, s
             __leave2;
         }
 
+        uint32 nid = 0;
+        ret = nidof_evp_pkey(pkey.get(), nid);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        cryptokey->remove_nid(desc.get_kid_cstr(), nid, static_cast<crypto_use_t>(desc.get_use()));
         crypto_key_object key(pkey.get(), cert.get(), std::forward<keydesc>(desc));
         ret = cryptokey->add(std::move(key));
         if (errorcode_t::success == ret) {

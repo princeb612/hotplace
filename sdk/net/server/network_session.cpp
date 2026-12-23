@@ -66,6 +66,8 @@ return_t make_datagram_peer_key(const sockaddr_storage_t* addr, binary_t& key) {
 network_session::network_session(server_socket* serversocket, const sockaddr_storage_t* addr)
     : _http2_session(nullptr),
       _retiring(false),
+      _operation_admission_closed(false),
+      _socket_context_retirement_requested(false),
 #if defined _WIN32 || defined _WIN64
       _server_context(nullptr),
       _send_kick_pending(false),
@@ -73,6 +75,7 @@ network_session::network_session(server_socket* serversocket, const sockaddr_sto
 #endif
 #if defined __linux__
       _mplexer_handle(nullptr),
+      _server_context(nullptr),
 #endif
       _io_pending_count(0) {
     _shared.make_share(this);
@@ -162,12 +165,12 @@ return_t network_session::dtls_session_open(handle_t listen_sock, const binary_t
 }
 
 return_t network_session::dtls_session_handshake() {
-    std::lock_guard<std::mutex> handshake_guard(_dgram_handshake_lock);
+    critical_section_guard handshake_guard(_dgram_handshake_lock);
 
     {
         critical_section_guard guard(_lock);
         socket_context_t* socket_handle = _session.netsock.event_handle;
-        if (_retiring || (nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
+        if (_operation_admission_closed || _retiring || (nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
             return errorcode_t::invalid_context;
         }
         if (_dgram_handshake_failed) {
@@ -202,13 +205,21 @@ void network_session::retire_socket_context(bool close_native_socket) {
     socket_context_t* retired_context = nullptr;
     {
         critical_section_guard guard(_lock);
+        _socket_context_retirement_requested = true;
         socket_context_t* socket_handle = _session.netsock.event_handle;
         if (socket_handle) {
             socket_handle->owner_session.store(nullptr);
             if (close_native_socket) {
 #if defined _WIN32 || defined _WIN64
-                /* Cancel pending receives on an accepted stream descriptor. */
-                socket_handle->close_fd(true);
+                /*
+                 * A Send reservation owns an operation pin before Adapter
+                 * preparation starts. Keep its descriptor usable until that
+                 * reservation either submits or rolls back; the pin prevents
+                 * socket-context retirement during this interval.
+                 */
+                if (false == _send_kick_pending || socket_handle->send_inflight) {
+                    socket_handle->close_fd(true);
+                }
 #endif
             } else {
                 /*
@@ -233,12 +244,18 @@ void network_session::retire_socket_context(bool close_native_socket) {
 
 void network_session::complete_io_operation() {
     socket_context_t* retired_context = nullptr;
+    bool notify_io_pending = false;
     {
         critical_section_guard guard(_lock);
         if (_io_pending_count > 0) {
             --_io_pending_count;
         }
-        if (_retiring && (0 == _io_pending_count) && _session.netsock.event_handle) {
+        notify_io_pending = (0 == _io_pending_count);
+        if (_retiring && _socket_context_retirement_requested && (0 == _io_pending_count) && _session.netsock.event_handle) {
+#if defined _WIN32 || defined _WIN64
+            /* Every operation/reservation pin has settled; finish native retirement now. */
+            _session.netsock.event_handle->close_fd(true);
+#endif
             retired_context = _session.netsock.event_handle;
             _session.netsock.event_handle = nullptr;
         }
@@ -246,8 +263,18 @@ void network_session::complete_io_operation() {
     if (retired_context) {
         get_server_socket()->close(retired_context);
     }
+    if (notify_io_pending) {
+        _io_pending_wait.notify_all();
+    }
     release();
 }
+
+#if defined __linux__
+void network_session::wait_for_io_operations() {
+    critical_section_guard wait_lock(_lock);
+    _io_pending_wait.wait(wait_lock, [this]() -> bool { return 0 == _io_pending_count; });
+}
+#endif
 
 return_t network_session::queue_control_wire(const binary_t& wire) {
     if (wire.empty()) {
@@ -258,12 +285,13 @@ return_t network_session::queue_control_wire(const binary_t& wire) {
 #if defined _WIN32 || defined _WIN64
     void* send_context = nullptr;
     bool submit_send = false;
+    uint64 send_reservation_generation = 0;
 #endif
 
     {
         critical_section_guard guard(_lock);
         socket_context_t* socket_handle = _session.netsock.event_handle;
-        if (_retiring || (nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
+        if (_operation_admission_closed || _retiring || (nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
             return errorcode_t::invalid_context;
         }
 #if defined __linux__
@@ -293,6 +321,11 @@ return_t network_session::queue_control_wire(const binary_t& wire) {
                     ++_io_pending_count;
                     _send_kick_pending = true;
                     _send_kick_again = false;
+                    ++_send_reservation_generation;
+                    if (0 == _send_reservation_generation) {
+                        ++_send_reservation_generation;
+                    }
+                    send_reservation_generation = _send_reservation_generation;
                     send_context = _server_context;
                     submit_send = true;
                 }
@@ -308,7 +341,7 @@ return_t network_session::queue_control_wire(const binary_t& wire) {
 
 #if defined _WIN32 || defined _WIN64
     if (submit_send) {
-        ret = network_server::submit_session_send(send_context, this);
+        ret = network_server::submit_session_send(send_context, this, send_reservation_generation);
     }
 #elif defined __linux__
     bool wire_drained = false;
@@ -337,14 +370,18 @@ return_t network_session::wait_control_wire() {
         return errorcode_t::success;
     }
 
-    std::unique_lock<std::mutex> wait_guard(_wire_send_wait_lock);
-    while ((_wire_send_completed < generation) && (errorcode_t::success == _wire_send_error)) {
-        _wire_send_wait_condition.wait_for(wait_guard, std::chrono::milliseconds(1000));
+    critical_section_guard wait_lock(_wire_send_wait_lock);
+    for (;;) {
+        if (_wire_send_completed >= generation) {
+            return errorcode_t::success;
+        }
+        if (errorcode_t::success != _wire_send_error) {
+            return _wire_send_error;
+        }
+        _wire_send_wait.wait_for(wait_lock, std::chrono::milliseconds(1000), [this, generation]() -> bool {
+            return (_wire_send_completed >= generation) || (errorcode_t::success != _wire_send_error);
+        });
     }
-    if (_wire_send_completed >= generation) {
-        return errorcode_t::success;
-    }
-    return _wire_send_error;
 }
 
 bool network_session::is_server_managed() {
@@ -357,12 +394,12 @@ void network_session::notify_wire_send_drained(uint64 generation) {
         return;
     }
     {
-        std::lock_guard<std::mutex> guard(_wire_send_wait_lock);
+        critical_section_guard guard(_wire_send_wait_lock);
         if (generation > _wire_send_completed) {
             _wire_send_completed = generation;
         }
     }
-    _wire_send_wait_condition.notify_all();
+    _wire_send_wait.notify_all();
 }
 
 void network_session::notify_wire_send_failed(return_t error) {
@@ -370,12 +407,12 @@ void network_session::notify_wire_send_failed(return_t error) {
         error = errorcode_t::disconnect;
     }
     {
-        std::lock_guard<std::mutex> guard(_wire_send_wait_lock);
+        critical_section_guard guard(_wire_send_wait_lock);
         if (errorcode_t::success == _wire_send_error) {
             _wire_send_error = error;
         }
     }
-    _wire_send_wait_condition.notify_all();
+    _wire_send_wait.notify_all();
 }
 
 #if defined __linux__
@@ -390,24 +427,53 @@ return_t network_session::flush_wire_send_unlocked(bool* drained, uint64* comple
     bool pinned = false;
     socket_context_t* socket_handle = nullptr;
     io::multiplexer_context_t* write_mplexer = nullptr;
+    void* server_context = nullptr;
     handle_t write_socket = (handle_t)INVALID_SOCKET;
+    io::multiplexer_operation_lease operation_lease;
+
+    /*
+     * Pin before dropping the Session lock. Network Server close waits for
+     * these pins before releasing the non-owning Server Context reference.
+     */
+    {
+        critical_section_guard session_guard(_lock);
+        if (_operation_admission_closed || _retiring || (nullptr == _session.netsock.event_handle) ||
+            (INVALID_SOCKET == _session.netsock.event_handle->fd) || (nullptr == _mplexer_handle)) {
+            return errorcode_t::invalid_context;
+        }
+        socket_handle = _session.netsock.event_handle;
+        write_mplexer = _mplexer_handle;
+        server_context = _server_context;
+        if (server_context) {
+            network_server::pin_session_operation_context(server_context);
+        }
+        write_socket = (handle_t)socket_handle->fd;
+        addref();
+        ++_io_pending_count;
+        pinned = true;
+    }
+
+    if (server_context) {
+        ret = network_server::acquire_session_operation_lease(server_context, &operation_lease);
+        if (errorcode_t::success != ret) {
+            complete_io_operation();
+            network_server::release_session_operation_context(server_context);
+            return ret;
+        }
+    }
 
     {
         critical_section_guard send_guard(_send_transfer_lock);
         {
             critical_section_guard session_guard(_lock);
-            if (_retiring || (nullptr == _session.netsock.event_handle) || (INVALID_SOCKET == _session.netsock.event_handle->fd) || (nullptr == _mplexer_handle)) {
-                return errorcode_t::invalid_context;
-            }
-            socket_handle = _session.netsock.event_handle;
-            write_mplexer = _mplexer_handle;
-            write_socket = (handle_t)socket_handle->fd;
-            addref();
-            ++_io_pending_count;
-            pinned = true;
-            ret = network_server::flush_session_wire(this, drained);
-            if (errorcode_t::success == ret && *drained) {
-                *completed_generation = _wire_send_generation;
+            if (_operation_admission_closed || _retiring || (_session.netsock.event_handle != socket_handle) ||
+                (INVALID_SOCKET == socket_handle->fd)) {
+                ret = errorcode_t::invalid_context;
+            } else {
+                ret = network_server::flush_session_wire(this, drained);
+                if (errorcode_t::success == ret && *drained) {
+                    *completed_generation = _wire_send_generation;
+                }
             }
         }
 
@@ -415,7 +481,8 @@ return_t network_session::flush_wire_send_unlocked(bool* drained, uint64* comple
             bool still_active = false;
             {
                 critical_section_guard session_guard(_lock);
-                still_active = (false == _retiring) && (_session.netsock.event_handle == socket_handle) && (INVALID_SOCKET != socket_handle->fd);
+                still_active = (false == _operation_admission_closed) && (false == _retiring) &&
+                               (_session.netsock.event_handle == socket_handle) && (INVALID_SOCKET != socket_handle->fd);
             }
             if (still_active) {
                 io::multiplexer_epoll mplexer;
@@ -427,13 +494,18 @@ return_t network_session::flush_wire_send_unlocked(bool* drained, uint64* comple
         }
     }
 
-    if (pinned) {
-        complete_io_operation();
-    }
+    operation_lease.reset();
     if (errorcode_t::success == ret && *drained) {
         notify_wire_send_drained(*completed_generation);
     } else if (errorcode_t::success != ret) {
         notify_wire_send_failed(ret);
+    }
+    if (pinned) {
+        /* Keep the Server Context alive through deferred socket/Adapter close in completion. */
+        complete_io_operation();
+        if (server_context) {
+            network_server::release_session_operation_context(server_context);
+        }
     }
     return ret;
 }
@@ -461,7 +533,7 @@ return_t network_session::queue_send(const byte_t* data_ptr, size_t size_data) {
     }
 
     critical_section_guard guard(_lock);
-    if (_retiring) {
+    if (_operation_admission_closed || _retiring) {
         return errorcode_t::invalid_context;
     }
     return enqueue_transport_send_locked(data_ptr, size_data);
@@ -472,7 +544,7 @@ return_t network_session::queue_close_after_flush() {
         return errorcode_t::invalid_context;
     }
     critical_section_guard guard(_lock);
-    if (_retiring) {
+    if (_operation_admission_closed || _retiring) {
         return errorcode_t::invalid_context;
     }
     if (_send_abort_requested || _send_close_requested) {
@@ -534,7 +606,7 @@ return_t network_session::begin_async_send(socket_context_t* socket_handle, cons
     };
 
     auto control_send_pending_locked = [&]() -> bool {
-        std::lock_guard<std::mutex> wait_guard(_wire_send_wait_lock);
+        critical_section_guard wait_guard(_wire_send_wait_lock);
         return (_wire_send_completed < _wire_send_generation) && (errorcode_t::success == _wire_send_error);
     };
     auto settle_abort_if_no_control = [&](bool wire_lease) -> return_t {
@@ -717,7 +789,9 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
     bool pinned = false;
     socket_context_t* socket_handle = nullptr;
     io::multiplexer_context_t* write_mplexer = nullptr;
+    void* server_context = nullptr;
     handle_t write_socket = (handle_t)INVALID_SOCKET;
+    io::multiplexer_operation_lease operation_lease;
 
     uint64 pending_control_generation = 0;
     {
@@ -726,7 +800,7 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
     }
     bool control_send_pending = false;
     {
-        std::lock_guard<std::mutex> wait_guard(_wire_send_wait_lock);
+        critical_section_guard wait_guard(_wire_send_wait_lock);
         control_send_pending = (_wire_send_completed < pending_control_generation) && (errorcode_t::success == _wire_send_error);
     }
     if (control_send_pending) {
@@ -746,7 +820,8 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
 
     {
         critical_section_guard session_guard(_lock);
-        if (_retiring || (nullptr == _session.netsock.event_handle) || (INVALID_SOCKET == _session.netsock.event_handle->fd)) {
+        if (_operation_admission_closed || _retiring || (nullptr == _session.netsock.event_handle) ||
+            (INVALID_SOCKET == _session.netsock.event_handle->fd) || (_mplexer_handle && (nullptr == _server_context))) {
             return errorcode_t::invalid_context;
         }
         if (SOCK_STREAM != get_server_socket()->socket_type()) {
@@ -755,10 +830,23 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
 
         socket_handle = _session.netsock.event_handle;
         write_mplexer = _mplexer_handle;
+        server_context = _server_context;
+        if (server_context) {
+            network_server::pin_session_operation_context(server_context);
+        }
         write_socket = (handle_t)socket_handle->fd;
         addref();
         ++_io_pending_count;
         pinned = true;
+    }
+
+    if (server_context) {
+        ret = network_server::acquire_session_operation_lease(server_context, &operation_lease);
+        if (errorcode_t::success != ret) {
+            complete_io_operation();
+            network_server::release_session_operation_context(server_context);
+            return ret;
+        }
     }
 
     bool cleartext_send_drained = false;
@@ -782,7 +870,7 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
                 critical_section_guard send_guard(_send_transfer_lock);
                 {
                     critical_section_guard session_guard(_lock);
-                    if (_retiring || (_session.netsock.event_handle != socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
+                    if (_operation_admission_closed || _retiring || (_session.netsock.event_handle != socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
                         ret = errorcode_t::invalid_context;
                     } else {
                         /* Retirement cannot pass this nonblocking native Send. */
@@ -810,7 +898,7 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
                         bool still_active = false;
                         {
                             critical_section_guard session_guard(_lock);
-                            still_active = (false == _retiring) && (_session.netsock.event_handle == socket_handle) && (INVALID_SOCKET != socket_handle->fd);
+                            still_active = (false == _operation_admission_closed) && (false == _retiring) && (_session.netsock.event_handle == socket_handle) && (INVALID_SOCKET != socket_handle->fd);
                         }
                         if (still_active) {
                             io::multiplexer_epoll mplexer;
@@ -827,7 +915,7 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
             } else {
                 {
                     critical_section_guard session_guard(_lock);
-                    if (_retiring || (_session.netsock.event_handle != socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
+                    if (_operation_admission_closed || _retiring || (_session.netsock.event_handle != socket_handle) || (INVALID_SOCKET == socket_handle->fd)) {
                         ret = errorcode_t::invalid_context;
                     }
                 }
@@ -852,12 +940,16 @@ return_t network_session::flush_send_unlocked(bool* drained, bool settle_disposi
         }
     }
 
-    if (pinned) {
-        /* Release the operation pin after all socket/context accesses are done. */
-        complete_io_operation();
-    }
+    operation_lease.reset();
     if (nullptr != drained) {
         *drained = send_drained;
+    }
+    if (pinned) {
+        /* Keep Server Socket/Adapter ownership alive through Session completion settlement. */
+        complete_io_operation();
+        if (server_context) {
+            network_server::release_session_operation_context(server_context);
+        }
     }
     return ret;
 }
@@ -877,7 +969,7 @@ return_t network_session::queue_abort(const char* trailing_data, size_t trailing
     }
 
     critical_section_guard guard(_lock);
-    if (_retiring) {
+    if (_operation_admission_closed || _retiring) {
         return errorcode_t::invalid_context;
     }
 #if defined _WIN32 || defined _WIN64
@@ -934,11 +1026,12 @@ return_t network_session::send_internal(const char* data_ptr, size_t size_data, 
 #elif defined _WIN32 || defined _WIN64
     void* send_context = nullptr;
     bool submit_send = false;
+    uint64 send_reservation_generation = 0;
 #endif
 
     __try2 {
         critical_section_guard guard(_lock);
-        if (_retiring) {
+        if (_operation_admission_closed || _retiring) {
             ret = errorcode_t::invalid_context;
             __leave2;
         }
@@ -981,6 +1074,11 @@ return_t network_session::send_internal(const char* data_ptr, size_t size_data, 
                     ++_io_pending_count;
                     _send_kick_pending = true;
                     _send_kick_again = false;
+                    ++_send_reservation_generation;
+                    if (0 == _send_reservation_generation) {
+                        ++_send_reservation_generation;
+                    }
+                    send_reservation_generation = _send_reservation_generation;
                     send_context = _server_context;
                     submit_send = true;
                 } else if (send_kick_required && false == socket_handle->send_inflight && _send_kick_pending) {
@@ -1017,7 +1115,7 @@ return_t network_session::send_internal(const char* data_ptr, size_t size_data, 
 
 #if defined _WIN32 || defined _WIN64
     if (submit_send) {
-        ret = network_server::submit_session_send(send_context, this);
+        ret = network_server::submit_session_send(send_context, this, send_reservation_generation);
     }
 #endif
 #if defined __linux__
@@ -1040,7 +1138,7 @@ return_t network_session::flush_send(bool* drained) {
 
     __try2 {
         critical_section_guard guard(_lock);
-        if (_retiring || (nullptr == _session.netsock.event_handle) || (INVALID_SOCKET == _session.netsock.event_handle->fd)) {
+        if (_operation_admission_closed || _retiring || (nullptr == _session.netsock.event_handle) || (INVALID_SOCKET == _session.netsock.event_handle->fd)) {
             ret = errorcode_t::invalid_context;
             __leave2;
         }
@@ -1067,7 +1165,7 @@ return_t network_session::sendto(const char* data_ptr, size_t size_data, sockadd
 
     __try2 {
         critical_section_guard guard(_lock);
-        if (_retiring || (nullptr == _session.netsock.event_handle) || (INVALID_SOCKET == _session.netsock.event_handle->fd)) {
+        if (_operation_admission_closed || _retiring || (nullptr == _session.netsock.event_handle) || (INVALID_SOCKET == _session.netsock.event_handle->fd)) {
             ret = errorcode_t::invalid_context;
             __leave2;
         }
@@ -1108,25 +1206,44 @@ int network_session::get_priority() const { return _session.priority; }
 
 void network_session::set_priority(int priority) { _session.priority = priority; }
 
+void network_session::close_operation_admission() {
+#if defined __linux__
+    /*
+     * Serialize the admission gate with the final synchronous Wire Send and
+     * its epoll interest update. Adapter preparation runs outside this lock;
+     * after the gate it observes _operation_admission_closed and rolls back.
+     */
+    critical_section_guard send_guard(_send_transfer_lock);
+#endif
+    critical_section_guard guard(_lock);
+    _operation_admission_closed = true;
+}
+
 bool network_session::begin_retirement(bool close_native_socket) {
-    std::unique_lock<std::mutex> handshake_guard(_dgram_handshake_lock, std::defer_lock);
-    if (get_server_socket()->support_tls() && (SOCK_DGRAM == get_server_socket()->socket_type())) {
-        handshake_guard.lock();
-    }
+    critical_section_guard handshake_guard(_dgram_handshake_lock,
+                                             get_server_socket()->support_tls() && (SOCK_DGRAM == get_server_socket()->socket_type()));
 
     {
         critical_section_guard guard(_lock);
         if (_retiring) {
             return false;
         }
+        _operation_admission_closed = true;
         _retiring = true;
         if (_session.netsock.event_handle) {
             _session.netsock.event_handle->owner_session.store(nullptr);
         }
 #if defined _WIN32 || defined _WIN64
         _server_context = nullptr;
-        _send_kick_pending = false;
+        /*
+         * Keep _send_kick_pending until its pre-retirement reservation settles.
+         * It is also the signal that retire_socket_context() must defer closing
+         * the native descriptor while Adapter preparation is still running.
+         */
         _send_kick_again = false;
+#endif
+#if defined __linux__
+        _server_context = nullptr;
 #endif
         if (false == close_native_socket && _session.netsock.event_handle) {
             /*
@@ -1158,7 +1275,7 @@ return_t network_session::produce(t_mlfq<network_session>* q, byte_t* buf_read, 
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
-        if (_retiring) {
+        if (_operation_admission_closed || _retiring) {
             ret = errorcode_t::invalid_context;
             __leave2;
         }
@@ -1189,6 +1306,10 @@ return_t network_session::produce(t_mlfq<network_session>* q, byte_t* buf_read, 
 return_t network_session::receive_wire_stream(byte_t* buffer, size_t size) {
     if ((nullptr == buffer) && size) {
         return errorcode_t::invalid_parameter;
+    }
+    critical_section_guard guard(_lock);
+    if (_operation_admission_closed || _retiring) {
+        return errorcode_t::invalid_context;
     }
     return _wire_stream.get_read_queue().produce(buffer, size);
 }
@@ -1404,8 +1525,9 @@ return_t network_session::get_datagram_peer_state(const sockaddr_storage_t* addr
         for (auto iter = _dgram_peer_states.begin(); iter != _dgram_peer_states.end();) {
             std::shared_ptr<datagram_peer_state_t>& candidate = iter->second;
             if (candidate.use_count() == 1) {
-                std::unique_lock<std::mutex> processing_guard(candidate->processing_lock, std::try_to_lock);
-                if (processing_guard.owns_lock() && (idle_timeout.count() > 0) && (now - candidate->last_activity >= idle_timeout)) {
+                critical_section_guard processing_guard(candidate->processing_lock, false);
+                if (processing_guard.try_enter() && (idle_timeout.count() > 0) &&
+                    (now - candidate->last_activity >= idle_timeout)) {
                     try {
                         retired.push_back(candidate);
                     } catch (...) {
@@ -1458,10 +1580,10 @@ bool network_session::unregister_datagram_peer(const std::shared_ptr<datagram_pe
          * Retire under the same order so no Consumer can append to the old
          * state between pending-FIFO cleanup and exact-entry removal.
          */
-        std::lock_guard<std::mutex> routing_guard(_dgram_routing_lock);
+        critical_section_guard routing_guard(_dgram_routing_lock);
         critical_section_guard registry_guard(_dgram_peer_lock);
         {
-            std::lock_guard<std::mutex> peer_guard(peer->processing_lock);
+            critical_section_guard peer_guard(peer->processing_lock);
             abandoned.swap(peer->pending_datagrams);
             peer->processing = false;
         }
@@ -1514,7 +1636,7 @@ return_t network_session::enqueue_datagrams(network_protocol_group* protocol_gro
 
         bool pending_owns_datagram = false;
         try {
-            std::lock_guard<std::mutex> peer_guard(peer->processing_lock);
+            critical_section_guard peer_guard(peer->processing_lock);
             peer->pending_datagrams.push_back(datagram);
             pending_owns_datagram = true;
             peer->last_activity = std::chrono::steady_clock::now();
@@ -1583,7 +1705,7 @@ return_t network_session::drain_datagram_peers(network_protocol_group* protocol_
         for (;;) {
             netstream_data* current = nullptr;
             {
-                std::lock_guard<std::mutex> peer_guard(peer->processing_lock);
+                critical_section_guard peer_guard(peer->processing_lock);
                 if (peer->pending_datagrams.empty()) {
                     peer->processing = false;
                     break;
@@ -1593,11 +1715,11 @@ return_t network_session::drain_datagram_peers(network_protocol_group* protocol_
             }
 
             netstream_data* peer_completed = nullptr;
-            return_t ret = peer->network_input.get_read_queue().produce(current->content(), current->size(), current->get_sockaddr());
+            return_t ret = peer->stream.get_read_queue().produce(current->content(), current->size(), current->get_sockaddr());
             current->release();
             if (errorcode_t::success == ret) {
                 network_protocol_dispatcher dispatcher;
-                ret = dispatcher.read(protocol_group, &peer->network_input, &peer->protocol_send);
+                ret = dispatcher.read(protocol_group, &peer->stream, &peer->protocol_send);
                 return_t parse_ret = peer->protocol_send.consume(&peer_completed);
                 if (errorcode_t::success == parse_ret) {
                     append_completed(peer_completed);
@@ -1642,7 +1764,7 @@ return_t network_session::consume(network_protocol_group* protocol_group, netstr
         critical_section_guard transfer_guard(_wire_transfer_lock);
         {
             critical_section_guard guard(_lock);
-            if (_retiring) {
+            if (_operation_admission_closed || _retiring) {
                 return errorcode_t::invalid_context;
             }
             wire_ret = _wire_stream.consume(&wire_data);
@@ -1678,7 +1800,7 @@ return_t network_session::consume(network_protocol_group* protocol_group, netstr
              * The lock is released before any Protocol parser runs, so distinct
              * peers retain independent drainers and can progress concurrently.
              */
-            std::lock_guard<std::mutex> routing_guard(_dgram_routing_lock);
+            critical_section_guard routing_guard(_dgram_routing_lock);
             datagram_ret = _network_stream.get_read_queue().consume(&datagrams);
             if (errorcode_t::success == datagram_ret) {
                 datagram_ret = enqueue_datagrams(protocol_group, datagrams, &drain_peers);

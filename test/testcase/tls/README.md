@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1107
-Source base : Revision 1149
+Edition 2 · Revision 1155
+Source base : Revision 1155
 Documented with GPT-6
 — testcase inputs, procedures & verification
 ```
@@ -78,7 +78,11 @@ The `testcase_gpt()` dispatcher runs its groups in increasing integration comple
 5. **Ticket and PSK foundations:** `testcase_gpt_session_ticket.cpp`, `testcase_gpt_session_ticket_tls13.cpp`, `testcase_gpt_psk_ticket_age.cpp`, `testcase_gpt_psk.cpp`, `testcase_gpt_psk_binder.cpp`.
 6. **HRR and PSK-offer integration:** `testcase_gpt_helloretryrequest.cpp` (with its validation TU), `testcase_gpt_psk_hrr_suite.cpp`, `testcase_gpt_psk_hrr_binder.cpp`, `testcase_gpt_psk_offer.cpp`.
 7. **Early-data and renegotiation flows:** `testcase_gpt_early_data.cpp`, the four `testcase_gpt_early_data_buffer_*` feature sources, and `testcase_gpt_renegotiation.cpp`.
-8. **Transport integration:** `testcase_gpt_secure_prosumer.cpp`, then live `testcase_gpt_loopback_tcp.cpp` and `testcase_gpt_loopback_tcp_tls12.cpp`.
+8. **Transport integration:** `testcase_gpt_secure_prosumer.cpp`, then `testcase_gpt_network_session_adapter.cpp`, then live `testcase_gpt_loopback_tcp.cpp` and `testcase_gpt_loopback_tcp_tls12.cpp`.
+
+The focused Network Session TLS Adapter group separates the shared Session Send FIFO from TLS-specific Adapter behavior. Its five independent scenarios cover Adapter output FIFO/flush continuation, Windows IOCP and Linux preparation reentrancy outside the Session reservation lock, TLS cleartext input error propagation, and close-after-flush after retained ciphertext drains. These cases were moved out of the Net Send group because the TLS Adapter owns the ciphertext and handshake-specific contract.
+
+The TLS Network Server transport group is dispatched from `testcase_gpt_loopback_tcp_network_server()` under the live loopback group. It owns TLS loopback/raw-handoff integration, TLS-Accept queue and active-handshake shutdown, failed raw-socket close retry after Worker join, TLS-Accept stop-signal retry, Worker startup rollback, Context retention after rollback close failure, and Session retirement before TLS-Accept quiescence. The active-handshake retry fixture starts the Linux Producer event loop before connecting because Linux TCP Accept is Producer-driven; Windows uses its Accept Worker. These are source-level scenario descriptions, not a claim that the current source revision has been executed.
 
 The `negotiation` and `record` dispatchers explicitly order basic vector/record invariants before more integrated cases. Other groups keep related protocol subcases together. Parameterized malformed-vector helpers in `common`, `negotiation`, and `certificate` create fresh sessions for each variant; the CBC timing diagnostics are separate test functions. Test scenarios must initialize their own sessions and fixtures; a preceding case's negotiated state or result must not be a precondition for a later case. Tests that temporarily change process-wide TLS group policy, cipher-suite allow-lists, or shared certificate stores must use scope-bound snapshot/restore guards, including on early returns; each test must establish the policy it requires.
 
@@ -473,6 +477,8 @@ flowchart TD
 | `testcase_gpt_renegotiation_negotiation_helpers.hpp` | Shared static-inline TLS renegotiation session and ClientHello fixtures |
 | `testcase_gpt_renegotiation_composer.cpp` | TLS 1.2 composer refusal, client/server socket-send integration, server-initiated composer flow, and outbound reservation policy |
 | `testcase_gpt_secure_prosumer.cpp` | Ordered from application queue lifecycle and transport disconnect to fatal-alert termination and TLS 1.2 unoffered-extension alert handling |
+| `testcase_gpt_network_session_adapter.cpp` | TLS Adapter output FIFO/flush continuation, Windows IOCP and Linux preparation reentrancy outside the Session lock, TLS input error propagation, and close-after-flush ciphertext drain; five independent scenarios |
+| `testcase_gpt_loopback_tcp_network_server.cpp` | TLS Network Server loopback and raw handoff, TLS-Accept shutdown/close retry, active-handshake failure cleanup, stop-signal retry, Windows Worker startup rollback, and Context retention after rollback close failure |
 | `testcase_gpt_loopback_tcp.cpp` | Dispatcher-only TLS 1.3 loopback progression from lightweight application data through ticket/external-PSK/PHA success, protected-alert failures, and Finished retirement; no synthetic testcase boundary |
 | `testcase_gpt_openssl_external_psk.cpp` | Independent OpenSSL TLS 1.3 external-PSK interop for SHA-256 and SHA-384, unknown-identity certificate fallback, Finished completion, and bidirectional Application Data |
 | `testcase_gpt_openssl_type33.cpp` | Retained RFC 9973 type-33 OpenSSL diagnostic fixture; currently reports `not_supported` for stock OpenSSL 4.0.3 while preserving the original probe for a future capable peer |

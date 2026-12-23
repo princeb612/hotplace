@@ -420,7 +420,27 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
 
         const X509* x509 = nullptr;
         if (false == _empty_certificate) {
-            if ((from_server == dir) && (false == is_tls13)) {
+            if ((from_server == dir) && is_tls13) {
+                auto identity = session->get_tls13_server_signature_identity();
+                if (!identity) {
+                    ret = tlsadvisor->select_tls13_server_signature_identity(session, identity);
+                    if (errorcode_t::success != ret) {
+                        session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+                        session->reset_session_status();
+                        ret = errorcode_t::handshake_failure;
+                        __leave2;
+                    }
+                    session->set_tls13_server_signature_identity(identity);
+                    identity = session->get_tls13_server_signature_identity();
+                }
+                if (!identity || !identity->certificate) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+                    session->reset_session_status();
+                    ret = errorcode_t::handshake_failure;
+                    __leave2;
+                }
+                x509 = identity->certificate.get();
+            } else if ((from_server == dir) && (false == is_tls13)) {
                 tls_signature_identity_t identity;
                 ret = tlsadvisor->select_tls12_server_signature_identity(session, identity);
                 if (errorcode_t::success != ret) {

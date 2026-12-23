@@ -187,16 +187,25 @@ class HOTPLACE_NET_API network_server {
      * @remarks
      *          It'll be automatically created 1 tls_accept_thread, if server_socketis an instance of openssl_tls_server_socket class.
      *          see tls_accept_loop_run/tls_accept_loop_break
+     *          svr_socket is borrowed for this call. The caller must keep its owning
+     *          Adapter/socket reference alive until open() returns; on success, Network
+     *          Server retains its own socket reference for the context lifetime.
+     *          On startup failure, open() normally completes rollback and leaves
+     *          handle null. If rollback cannot complete, handle may contain the
+     *          retained Context; the caller must retry close(handle).
      */
     return_t open(network_multiplexer_context_t** handle, unsigned int family, uint16 port, server_socket* svr_socket, server_conf* conf,
                   TYPE_CALLBACK_HANDLEREXV callback_routine, void* callback_param);
 
     /**
-     * @brief   Install an accept-time policy callback before a connection is handed to TLS or protocol processing.
+     * @brief   Install or replace the accept-time policy callback before TLS or protocol processing.
      * @param[in] handle - (network_multiplexer_context_t*)
      * @param[in] accept_control_handler - (ACCEPT_CONTROL_CALLBACK_ROUTINE)
      * @return  error code (see error.hpp)
      * @remarks
+     *    The callback pointer is snapshotted under the server admission lock. An accept already
+     *    executing its callback keeps that snapshot; later accepts observe the replacement.
+     *    The user callback itself runs outside the admission lock.
      *    typedef return_t (*ACCEPT_CONTROL_CALLBACK_ROUTINE)
      *       (socket_t socket, sockaddr_storage_t* client_addr, CALLBACK_CONTROL* control, void* parameter);
      *
@@ -231,7 +240,7 @@ class HOTPLACE_NET_API network_server {
      * @param[in] protocol - (network_protocol*)
      * @return  error code (see error.hpp)
      * @remarks
-     *          increase protocol reference counter
+     *          increase protocol reference counter; registration is rejected after shutdown admission closes
      */
     return_t add_protocol(network_multiplexer_context_t* handle, network_protocol* protocol);
     /**
@@ -240,7 +249,7 @@ class HOTPLACE_NET_API network_server {
      * @param[in] protocol - (network_protocol*)
      * @return  error code (see error.hpp)
      * @remarks
-     *          decrease protocol reference counter
+     *          decrease protocol reference counter; removal is rejected after shutdown admission closes
      */
     return_t remove_protocol(network_multiplexer_context_t* handle, network_protocol* protocol);
     /**
@@ -248,7 +257,7 @@ class HOTPLACE_NET_API network_server {
      * @param[in] handle - (network_multiplexer_context_t*)
      * @return  error code (see error.hpp)
      * @remarks
-     *          implicitly close method call clear_protocols
+     *          implicitly close method call clear_protocols; explicit clearing is rejected after shutdown admission closes
      */
     return_t clear_protocols(network_multiplexer_context_t* handle);
     /**
@@ -258,7 +267,11 @@ class HOTPLACE_NET_API network_server {
      * @return  error code (see error.hpp)
      */
     return_t tls_accept_loop_run(network_multiplexer_context_t* handle, uint32 concurrent_loop);
-    /** @brief Signal and join the requested number of TLS accept workers. */
+    /**
+     * @brief Signal and join the requested number of TLS accept workers.
+     * @remarks This operation is not guarded by shutdown admission. Complete it before
+     *          close(); do not race this join against context teardown.
+     */
     return_t tls_accept_loop_break(network_multiplexer_context_t* handle, uint32 concurrent_loop);
     /**
      * @brief   create/stop event thread
@@ -268,7 +281,13 @@ class HOTPLACE_NET_API network_server {
      * @remarks
      */
     return_t event_loop_run(network_multiplexer_context_t* handle, uint32 concurrent_loop);
-    /** @brief Stop and join the requested number of multiplexer event workers. */
+    /**
+     * @brief Stop and join the requested number of Producer threads.
+     * @remarks This operation is not guarded by shutdown admission. Complete it before
+     *          close(); do not race this join against context teardown.
+     *          On IOCP, max_reached is returned if pending overlapped operations
+     *          require retaining the final active Producer as a completion dispatcher.
+     */
     return_t event_loop_break(network_multiplexer_context_t* handle, uint32 concurrent_loop);
     /**
      * @brief   create/stop consumer thread
@@ -277,7 +296,11 @@ class HOTPLACE_NET_API network_server {
      * @return  error code (see error.hpp)
      */
     return_t consumer_loop_run(network_multiplexer_context_t* handle, uint32 concurrent_loop);
-    /** @brief Stop and join the requested number of protocol-consumer workers. */
+    /**
+     * @brief Stop and join the requested number of protocol-consumer workers.
+     * @remarks This operation is not guarded by shutdown admission. Complete it before
+     *          close(); do not race this join against context teardown.
+     */
     return_t consumer_loop_break(network_multiplexer_context_t* handle, uint32 concurrent_loop);
 
     /**
@@ -292,7 +315,18 @@ class HOTPLACE_NET_API network_server {
      *  4) release all protocols (clear_protocols)
      *  5) close epoll multiplexer
      */
-    /** @brief Close new-work admission, stop server workers, clear protocols, close the multiplexer, and release the context. */
+    /**
+     * @brief Close new-work admission, stop server workers, clear protocols, close the multiplexer, and release the context.
+     * @remarks The caller transfers the context's sole close responsibility to this call. Invoke close exactly once
+     *          from an external thread, not from an accept, TLS-accept, event, producer, consumer, or application
+     *          callback executed by this server, because close waits for those worker groups to terminate.
+     *          The caller must ensure every other public operation has returned before the context is released,
+     *          and must never use the context after close completes. Concurrent or reentrant close calls are not
+     *          supported. The admission-guarded configuration, Protocol-registration, and *_loop_run methods
+     *          acquire admission_lock and reject calls after shutdown admission closes; they may overlap that
+     *          admission boundary only while the caller independently guarantees the context remains alive until
+     *          they return. The *_loop_break methods do not acquire admission_lock and must complete before close.
+     */
     return_t close(network_multiplexer_context_t* handle);
 
    protected:
@@ -389,22 +423,47 @@ class HOTPLACE_NET_API network_server {
    private:
     friend class network_session;
     friend class network_server_test_access;
+    /** Install a test-only failure boundary after the one-time Session retirement batch. */
+    static return_t set_close_retirement_test_hook(void* context, return_t (*hook)(void*), void* parameter);
+    /** Inject a Producer stop-signal failure before the Multiplexer event loop is broken. */
+    static return_t set_producer_signal_test_hook(void* context, return_t (*hook)(void*), void* parameter);
+    /** Inject a Consumer stop-signal failure before the native semaphore is signaled. */
+    static return_t set_consumer_signal_test_hook(void* context, return_t (*hook)(void*), void* parameter);
+    /** Inject a TLS-Accept stop-signal failure before the native semaphore is signaled. */
+    static return_t set_tls_accept_signal_test_hook(void* context, return_t (*hook)(void*), void* parameter);
+    /** Acquire a pre-shutdown backend lease for the final-close retry regression. */
+    static return_t acquire_close_test_operation_lease(void* context, io::multiplexer_operation_lease* lease);
+    /** Install test-only UDP Session acquisition and listener-bind failure hooks before startup. */
+    static return_t set_udp_session_acquire_test_hook(void* context, return_t (*hook)(void*), void* parameter);
+    static return_t set_udp_listener_bind_test_hook(void* context, return_t (*hook)(void*), void* parameter);
     /** Flush the Session-owned Wire FIFO through the native socket transport. */
     static return_t flush_session_wire(network_session* session_object, bool* drained);
 #if defined _WIN32 || defined _WIN64
     friend class network_server_iocp_test_access;
     /** Install a test-only IOCP Send completion gate before producer threads start. */
     static return_t set_iocp_send_completion_test_hook(void* context, void (*hook)(void*), void* parameter);
+    /** Install a test-only gate after Send Lease publication and before Adapter preparation. */
+    static return_t set_iocp_send_prepare_test_hook(void* context, void (*hook)(void*), void* parameter);
+    /** Install a test-only synchronous UDP Receive submission failure hook before Producer startup. */
+    static return_t set_iocp_udp_receive_submit_test_hook(void* context, return_t (*hook)(void*), void* parameter);
     /** Submit the next native Receive operation and retain its Session lifetime pin. */
     return_t submit_session_read(network_multiplexer_context_t* context, network_session* session_object);
     /** Pin an application-thread Send submission before Session lock is released. */
     static return_t pin_session_send(void* context);
+    /** Acquire a pre-gate IOCP operation lease for a synthetic completion fixture. */
+    static return_t acquire_session_send_lease(void* context, io::multiplexer_operation_lease* lease);
     /** Submit one leased plaintext/ciphertext FIFO head through IOCP. */
-    static return_t submit_session_send(void* context, network_session* session_object);
+    static return_t submit_session_send(void* context, network_session* session_object, uint64 reservation_generation);
     /** Settle a completed Send and schedule the next FIFO item when admission remains open. */
     static return_t complete_session_send(void* context, network_session* session_object, uint32 transferred, bool succeeded);
 #endif
 #if defined __linux__
+    /** Pin the Server Context while a Session operation holds its non-owning pointer. Caller holds the Session lock. */
+    static void pin_session_operation_context(void* context);
+    /** Release a Session operation's Server Context pin after its backend Lease and final Context access. */
+    static void release_session_operation_context(void* context);
+    /** Acquire a Send Lease while the Server admission gate still permits new work. */
+    static return_t acquire_session_operation_lease(void* context, io::multiplexer_operation_lease* lease);
     multiplexer_epoll mplexer;
 #elif defined __APPLE__
     multiplexer_kqueue mplexer;

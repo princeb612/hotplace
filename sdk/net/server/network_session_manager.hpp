@@ -14,6 +14,7 @@
 #include <hotplace/sdk/net/server/network_session.hpp>
 #include <hotplace/sdk/net/server/types.hpp>
 #include <map>
+#include <vector>
 
 namespace hotplace {
 namespace net {
@@ -118,8 +119,14 @@ class HOTPLACE_NET_API network_session_manager {
         std::map<binary_t, network_session*> datagram_sessions;
     };
 
-    /** Mark every registered Session as retiring and transfer all manager references. */
+    /** Close manager/Session operation admission without transferring manager ownership. */
+    void close_operation_admission();
+    /** Snapshot referenced stream Sessions for readiness unbind while manager ownership remains intact; the output vector must be empty. */
+    return_t snapshot_stream_sessions(std::vector<network_session*>& sessions);
+    /** Transfer manager references once; repeated calls preserve the caller-owned batch across close retries. */
     void take_all_for_retirement(retirement_batch_t& batch);
+    /** Begin Session retirement after the Network Server has quiesced listener/accept and Multiplexer admission. */
+    void begin_retirement(retirement_batch_t& batch);
 
    protected:
     void shutdown();
@@ -134,6 +141,7 @@ class HOTPLACE_NET_API network_session_manager {
     dgram_session_map_t _dgram_session_map;
     server_conf* _server_conf;
     bool _datagram_retiring_all;
+    bool _admission_closed;
 };
 
 }  // namespace net

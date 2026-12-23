@@ -6,7 +6,8 @@
  *       callback observations; TLS identity and handshake fixtures remain
  *       owned by the TLS testcase group.
  */
-#pragma once
+#ifndef __HOTPLACE_TEST_TESTCASE_NET_GPT_NETWORKSERVERLOOPBACK__
+#define __HOTPLACE_TEST_TESTCASE_NET_GPT_NETWORKSERVERLOOPBACK__
 
 #include <atomic>
 #include <chrono>
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <string>
 
+
 #if defined _WIN32 || defined _WIN64
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -22,10 +24,44 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace hotplace {
 namespace net {
+
+/* TLS-neutral loopback client helpers shared by Network and TLS test groups. */
+static inline socket_t network_server_shutdown_connect(uint16 port) {
+    socket_t client = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (INVALID_SOCKET == client) {
+        return INVALID_SOCKET;
+    }
+
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+
+    if (0 != ::connect(client, (sockaddr*)&address, sizeof(address))) {
+#if defined _WIN32 || defined _WIN64
+        closesocket(client);
+#else
+        ::close(client);
+#endif
+        return INVALID_SOCKET;
+    }
+    return client;
+}
+
+static inline void network_server_shutdown_close_client(socket_t client) {
+    if (INVALID_SOCKET != client) {
+#if defined _WIN32 || defined _WIN64
+        closesocket(client);
+#else
+        ::close(client);
+#endif
+    }
+}
 
 /*
  * Plain Network Server path exercised by this Network testcase:
@@ -272,6 +308,8 @@ static bool test_network_server_loopback_run_case(const char* name, server_socke
         _test_case.test((send_succeeded) ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "network_session::send accepted the callback response");
     }
 
+    /* This testcase verifies server-side disconnect delivery, not the reciprocal TLS close_notify exchange. Keep the client's graceful-shutdown wait bounded; the default 5-second wait is otherwise paid on every Trial TLS loopback run. */
+    client.set_wto(100);
     client.close();
     if (handle) {
         bool disconnected = true;
@@ -314,3 +352,5 @@ static inline void testcase_network_server_loopback_plain() {
 
 }  // namespace net
 }  // namespace hotplace
+
+#endif

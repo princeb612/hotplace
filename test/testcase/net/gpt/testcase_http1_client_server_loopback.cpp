@@ -68,11 +68,22 @@ struct test_http1_server_loopback_state {
     std::atomic<uint32> callback_count;
     std::atomic<uint32> route_count;
     std::atomic<int32_t> callback_result;
+    std::atomic<bool> ordered_first_entered;
+    std::atomic<bool> ordered_first_release;
+    std::atomic<bool> ordered_second_entered;
     std::string method;
     std::string path;
     http_server* server;
 
-    test_http1_server_loopback_state() : port(0), callback_count(0), route_count(0), callback_result((int32_t)errorcode_t::unexpected), server(nullptr) {}
+    test_http1_server_loopback_state()
+        : port(0),
+          callback_count(0),
+          route_count(0),
+          callback_result((int32_t)errorcode_t::unexpected),
+          ordered_first_entered(false),
+          ordered_first_release(false),
+          ordered_second_entered(false),
+          server(nullptr) {}
 
     template <typename Predicate>
     bool wait_for(Predicate predicate, uint32 timeout_ms = 5000) {
@@ -160,8 +171,20 @@ static return_t test_http1_server_loopback_callback(uint32 type, uint32 data_cou
         path = state->path;
     }
 
+    if ("/ordered-first" == path) {
+        state->ordered_first_entered.store(true);
+        state->changed.notify_all();
+        std::unique_lock<std::mutex> guard(state->lock);
+        state->changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state->ordered_first_release.load(); });
+    } else if ("/ordered-second" == path) {
+        state->ordered_second_entered.store(true);
+        state->changed.notify_all();
+    }
+
     return_t ret = errorcode_t::success;
-    if ("/upgrade" == path) {
+    if ("/ordered-first" == path || "/ordered-second" == path) {
+        /* The ordering regression observes callback entry and does not need a response. */
+    } else if ("/upgrade" == path) {
         const std::string response =
             "HTTP/1.1 101 Switching Protocols\r\n"
             "Connection: Upgrade\r\n"
@@ -315,7 +338,7 @@ void testcase_http1_client_server_loopback() {
     adapter->release();
     state.server = &server;
 
-    server.get_server_conf().set(netserver_config_t::serverconf_concurrent_network, 1).set(netserver_config_t::serverconf_concurrent_consume, 1);
+    server.get_server_conf().set(netserver_config_t::serverconf_concurrent_network, 1).set(netserver_config_t::serverconf_concurrent_consume, 2);
 
     server.get_http_router().add("/health", http_request_function_t([&](network_session*, http_request* request, http_response* response, http_router*) {
                                      bool valid = (nullptr != request) && (nullptr != response) && ("GET" == request->get_method()) &&
@@ -345,6 +368,38 @@ void testcase_http1_client_server_loopback() {
         started = (errorcode_t::success == ret);
     }
     _test_case.test(started ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "HTTP server starts Network event and Consumer loops");
+
+    /*
+     * Force two Consumer threads to receive work for the same TCP Session.
+     * The first callback remains blocked while the second request arrives.
+     * The second callback must not enter until the first callback is released.
+     */
+    {
+        const uint32 ordered_callback_baseline = state.callback_count.load();
+        naive_tcp_client_socket ordered_client;
+        ordered_client.set_wto(5000);
+        return_t connect_ret = errorcode_t::invalid_context;
+        if (started) {
+            connect_ret = ordered_client.connect("127.0.0.1", state.port.load(), 5000);
+        }
+        const std::string first_request = "GET /ordered-first HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        const std::string second_request = "GET /ordered-second HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        bool first_sent = (errorcode_t::success == connect_ret) && test_http1_socket_send_all(ordered_client, first_request);
+        const bool first_entered = first_sent && state.wait_for([&]() { return state.ordered_first_entered.load(); });
+        bool second_sent = first_entered && test_http1_socket_send_all(ordered_client, second_request);
+        const bool second_overtook = second_sent && state.wait_for([&]() { return state.ordered_second_entered.load(); }, 500);
+        state.ordered_first_release.store(true);
+        state.changed.notify_all();
+        const bool second_eventually_entered =
+            second_sent && state.wait_for([&]() { return state.ordered_second_entered.load(); }, 5000);
+        const bool ordered_callbacks_completed =
+            second_eventually_entered && state.wait_for([&]() { return state.callback_count.load() >= ordered_callback_baseline + 2; });
+        _test_case.test(first_entered && second_sent && (false == second_overtook) && second_eventually_entered && ordered_callbacks_completed
+                           ? errorcode_t::success
+                           : errorcode_t::invalid_parameter,
+                       __FUNCTION__, "same-Session pipelined callbacks remain ordered and complete before the next request");
+        ordered_client.close();
+    }
 
     /* Each client flow opens a fresh connection. Per-case baselines prevent an earlier failed flow from cascading into later callback-count assertions. */
     const uint32 health_callback_baseline = state.callback_count.load();

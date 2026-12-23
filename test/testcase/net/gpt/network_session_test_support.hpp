@@ -6,18 +6,148 @@
  * Keep these helpers limited to ownership probes and adapters intentionally
  * shared by more than one testcase translation unit.
  */
-#ifndef __HOTPLACE_TEST_NETWORK_SESSION_TEST_SUPPORT__
-#define __HOTPLACE_TEST_NETWORK_SESSION_TEST_SUPPORT__
+#ifndef __HOTPLACE_TEST_TESTCASE_NET_GPT_NETWORKSESSIONTESTSUPPORT__
+#define __HOTPLACE_TEST_TESTCASE_NET_GPT_NETWORKSESSIONTESTSUPPORT__
 
 #include <atomic>
-#include <hotplace/test/testcase/net/sample.hpp>
+#include <chrono>
 #include <string>
+
+#include <hotplace/test/test.hpp>
+
+namespace hotplace {
+class thread_test_access {
+   public:
+    static void set_start_test_hook(return_t (*hook)(void*), void* parameter) { thread::set_start_test_hook(hook, parameter); }
+};
+}  // namespace hotplace
+
+struct thread_start_test_state {
+    uint32 calls;
+    uint32 fail_on_call;
+    thread_start_test_state(uint32 fail_on) : calls(0), fail_on_call(fail_on) {}
+};
+
+inline return_t thread_start_test_hook(void* parameter) {
+    thread_start_test_state* state = static_cast<thread_start_test_state*>(parameter);
+    if (nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+    ++state->calls;
+    if (state->calls == state->fail_on_call) {
+        return errorcode_t::failed;
+    }
+    return errorcode_t::success;
+}
 
 namespace hotplace {
 namespace net {
 class network_server_test_access {
    public:
     static return_t flush_session_wire(network_session* session, bool* drained) { return network_server::flush_session_wire(session, drained); }
+    static return_t acquire_close_test_operation_lease(void* context, io::multiplexer_operation_lease* lease) {
+        return network_server::acquire_close_test_operation_lease(context, lease);
+    }
+    static return_t set_close_retirement_test_hook(void* context, return_t (*hook)(void*), void* parameter) {
+        return network_server::set_close_retirement_test_hook(context, hook, parameter);
+    }
+    static return_t set_producer_signal_test_hook(void* context, return_t (*hook)(void*), void* parameter) {
+        return network_server::set_producer_signal_test_hook(context, hook, parameter);
+    }
+    static return_t set_consumer_signal_test_hook(void* context, return_t (*hook)(void*), void* parameter) {
+        return network_server::set_consumer_signal_test_hook(context, hook, parameter);
+    }
+    static return_t set_tls_accept_signal_test_hook(void* context, return_t (*hook)(void*), void* parameter) {
+        return network_server::set_tls_accept_signal_test_hook(context, hook, parameter);
+    }
+    static return_t set_udp_session_acquire_test_hook(void* context, return_t (*hook)(void*), void* parameter) {
+        return network_server::set_udp_session_acquire_test_hook(context, hook, parameter);
+    }
+    static return_t set_udp_listener_bind_test_hook(void* context, return_t (*hook)(void*), void* parameter) {
+        return network_server::set_udp_listener_bind_test_hook(context, hook, parameter);
+    }
+#if defined _WIN32 || defined _WIN64
+    static return_t set_iocp_udp_receive_submit_test_hook(void* context, return_t (*hook)(void*), void* parameter) {
+        return network_server::set_iocp_udp_receive_submit_test_hook(context, hook, parameter);
+    }
+#endif
+#if defined __linux__
+    static void pin_session_operation_context(network_multiplexer_context_t* context) {
+        network_server::pin_session_operation_context(context);
+    }
+    static void release_session_operation_context(network_multiplexer_context_t* context) {
+        network_server::release_session_operation_context(context);
+    }
+#endif
+};
+class network_session_lifecycle_test_access {
+   public:
+    static bool operation_admission_closed(network_session* session) {
+        if (nullptr == session) {
+            return false;
+        }
+        critical_section_guard guard(session->_lock);
+        return session->_operation_admission_closed;
+    }
+    static bool retiring(network_session* session) {
+        if (nullptr == session) {
+            return false;
+        }
+        critical_section_guard guard(session->_lock);
+        return session->_retiring;
+    }
+#if defined __linux__
+    static void* server_context(network_session* session) {
+        if (nullptr == session) {
+            return nullptr;
+        }
+        critical_section_guard guard(session->_lock);
+        return session->_server_context;
+    }
+#endif
+    class callback_dispatch_guard {
+       public:
+        explicit callback_dispatch_guard(critical_section& lock) : _lock(&lock) { _lock->enter(); }
+        callback_dispatch_guard(const callback_dispatch_guard&) = delete;
+        callback_dispatch_guard& operator=(const callback_dispatch_guard&) = delete;
+        callback_dispatch_guard(callback_dispatch_guard&& other) noexcept : _lock(other._lock) { other._lock = nullptr; }
+        callback_dispatch_guard& operator=(callback_dispatch_guard&&) = delete;
+        ~callback_dispatch_guard() { unlock(); }
+
+        void unlock() {
+            if (_lock) {
+                _lock->leave();
+                _lock = nullptr;
+            }
+        }
+
+       private:
+        critical_section* _lock;
+    };
+
+    static void pin_io_operation(network_session* session) {
+        critical_section_guard guard(session->_lock);
+        session->addref();
+        ++session->_io_pending_count;
+    }
+    static void complete_io_operation(network_session* session) { session->complete_io_operation(); }
+    static bool begin_retirement(network_session* session) { return session->begin_retirement(); }
+    static void retire_socket_context(network_session* session) { session->retire_socket_context(); }
+    /* Advance peer idle timestamps without sleeping in lifecycle tests. Call only when no producer updates last_activity; an in-flight parser may remain pinned while the map lock protects peer lookup. */
+    static void age_datagram_peers(network_session* session) {
+        if (nullptr == session) {
+            return;
+        }
+        critical_section_guard guard(session->_dgram_peer_lock);
+        const auto now = std::chrono::steady_clock::now();
+        const auto idle_age = std::chrono::seconds(session->_datagram_peer_options.peer_idle_timeout_seconds) + std::chrono::milliseconds(1);
+        for (auto& item : session->_dgram_peer_states) {
+            item.second->last_activity = now - idle_age;
+        }
+    }
+    static callback_dispatch_guard lock_callback_dispatch(network_session* session) {
+        return callback_dispatch_guard(session->_callback_dispatch_lock);
+    }
 };
 #if defined _WIN32 || defined _WIN64
 class network_session_iocp_test_access {
@@ -66,72 +196,6 @@ class network_session_lifetime_test_socket : public server_socket {
     uint32* _close_count;
 };
 
-class network_session_tls_output_test_socket : public server_socket {
-   public:
-    network_session_tls_output_test_socket(bool& closed, bool& destroyed)
-        : _closed(closed), _destroyed(destroyed), _flush_count(0), _session(nullptr), _session_lock_reentry_completed(false) {}
-
-    void set_session(network_session* session) { _session = session; }
-    bool session_lock_reentry_completed() const { return _session_lock_reentry_completed; }
-
-    ~network_session_tls_output_test_socket() override { _destroyed = true; }
-
-    return_t close(socket_context_t* handle) override {
-        _closed = true;
-        if (handle) {
-            delete handle;
-        }
-        return errorcode_t::success;
-    }
-
-    return_t send(socket_context_t* handle, const char* data, size_t size, size_t* sent) override {
-        if ((nullptr == handle) || (nullptr == data) || (nullptr == sent)) {
-            return errorcode_t::invalid_parameter;
-        }
-        _plaintext.append(data, size);
-        *sent = size;
-        return errorcode_t::success;
-    }
-
-    return_t prepare_send(socket_context_t* handle, const char* data, size_t size, size_t* prepared) override {
-        if ((nullptr == handle) || (nullptr == data) || (nullptr == prepared)) {
-            return errorcode_t::invalid_parameter;
-        }
-        _plaintext.append(data, size);
-        /*
-         * get_http2_session() takes the Session lock. This callback must be able
-         * to complete while outbound Adapter preparation is in progress.
-         */
-        if (_session) {
-            (void)_session->get_http2_session();
-            _session_lock_reentry_completed = true;
-        }
-        *prepared = size;
-        return errorcode_t::success;
-    }
-
-    return_t flush_send(socket_context_t* handle, bool* drained) override {
-        if ((nullptr == handle) || (nullptr == drained)) {
-            return errorcode_t::invalid_parameter;
-        }
-        ++_flush_count;
-        *drained = (2 <= _flush_count);
-        return errorcode_t::success;
-    }
-
-    bool support_tls() const override { return true; }
-    int socket_type() const override { return SOCK_STREAM; }
-    const std::string& plaintext() const { return _plaintext; }
-    int flush_count() const { return _flush_count; }
-
-   private:
-    bool& _closed;
-    bool& _destroyed;
-    std::string _plaintext;
-    int _flush_count;
-    network_session* _session;
-    bool _session_lock_reentry_completed;
-};
 
 class network_server_shutdown_protocol : public network_protocol {
    public:

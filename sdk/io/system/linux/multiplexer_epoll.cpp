@@ -23,7 +23,6 @@
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/io/system/multiplexer.hpp>
-#include <hotplace/sdk/io/system/socket.hpp>
 #include <map>
 
 namespace hotplace {
@@ -46,12 +45,20 @@ typedef struct _multiplexer_epoll_context_t : public multiplexer_context_t {
     int concurrent;
     struct epoll_event* events;
     multiplexer_controller_context_t* handle_controller;
+    critical_section lifecycle_lock;
+    bool operation_admission_open;
+    multiplexer_lifecycle_state_t lifecycle_state;
+    size_t outstanding_operations;
+    size_t active_event_loops;
     critical_section registration_lock;
+
     uint64_t next_registration_id;
     std::map<uint64_t, multiplexer_epoll_registration_t> registrations;
     std::map<handle_t, uint64_t> registration_by_fd;
 
-    _multiplexer_epoll_context_t() : signature(0), epoll_fd(-1), concurrent(0), events(nullptr), handle_controller(nullptr), next_registration_id(1) {}
+    _multiplexer_epoll_context_t()
+        : signature(0), epoll_fd(-1), concurrent(0), events(nullptr), handle_controller(nullptr), operation_admission_open(true), lifecycle_state(multiplexer_lifecycle_created), outstanding_operations(0),
+          active_event_loops(0), next_registration_id(1) {}
 } multiplexer_epoll_context_t;
 
 multiplexer_epoll::multiplexer_epoll() {}
@@ -115,6 +122,44 @@ return_t multiplexer_epoll::open(multiplexer_context_t** handle, size_t concurre
     return ret;
 }
 
+void multiplexer_epoll::release_operation_lease(multiplexer_context_t* handle) {
+    multiplexer_epoll_context_t* context = static_cast<multiplexer_epoll_context_t*>(handle);
+    if (nullptr == context) return;
+    critical_section_guard guard(context->lifecycle_lock);
+    if (context->outstanding_operations) --context->outstanding_operations;
+    if ((0 == context->outstanding_operations) && (0 == context->active_event_loops)) {
+        context->lifecycle_state = multiplexer_lifecycle_stopped;
+    } else if ((0 == context->outstanding_operations) && (context->active_event_loops > 0) &&
+               (multiplexer_lifecycle_draining == context->lifecycle_state)) {
+        context->lifecycle_state = multiplexer_lifecycle_stopping;
+    }
+}
+
+return_t multiplexer_epoll::acquire_operation(multiplexer_context_t* handle, multiplexer_operation_lease* lease) {
+    if ((nullptr == handle) || (nullptr == lease) || lease->valid()) return errorcode_t::invalid_parameter;
+    multiplexer_epoll_context_t* context = static_cast<multiplexer_epoll_context_t*>(handle);
+    if (MULTIPLEXER_EPOLL_CONTEXT_SIGNATURE != context->signature) return errorcode_t::invalid_context;
+    critical_section_guard guard(context->lifecycle_lock);
+    if (false == context->operation_admission_open) return errorcode_t::invalid_context;
+    ++context->outstanding_operations;
+    context->lifecycle_state = multiplexer_lifecycle_running;
+    lease->acquire(handle, &multiplexer_epoll::release_operation_lease);
+    return errorcode_t::success;
+}
+
+return_t multiplexer_epoll::request_shutdown(multiplexer_context_t* handle) {
+    if (nullptr == handle) return errorcode_t::invalid_parameter;
+    multiplexer_epoll_context_t* context = static_cast<multiplexer_epoll_context_t*>(handle);
+    if (MULTIPLEXER_EPOLL_CONTEXT_SIGNATURE != context->signature) return errorcode_t::invalid_context;
+    critical_section_guard lifecycle_guard(context->lifecycle_lock);
+    context->operation_admission_open = false;
+    if ((multiplexer_lifecycle_draining != context->lifecycle_state) && (multiplexer_lifecycle_stopping != context->lifecycle_state) &&
+        (multiplexer_lifecycle_stopped != context->lifecycle_state) && (multiplexer_lifecycle_closed != context->lifecycle_state)) {
+        context->lifecycle_state = multiplexer_lifecycle_quiescing;
+    }
+    return errorcode_t::success;
+}
+
 return_t multiplexer_epoll::close(multiplexer_context_t* handle) {
     return_t ret = errorcode_t::success;
     multiplexer_epoll_context_t* context = (multiplexer_epoll_context_t*)handle;
@@ -130,14 +175,32 @@ return_t multiplexer_epoll::close(multiplexer_context_t* handle) {
             __leave2;
         }
 
+        bool busy = false;
+        {
+            critical_section_guard guard(context->lifecycle_lock);
+            context->operation_admission_open = false;
+            busy = (0 != context->outstanding_operations) || (0 != context->active_event_loops);
+            context->lifecycle_state = busy ? (context->active_event_loops ? multiplexer_lifecycle_stopping : multiplexer_lifecycle_draining)
+                                            : multiplexer_lifecycle_stopped;
+        }
+        if (busy) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
         event_loop_break(handle);
+        ret = controller.close(context->handle_controller);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
         ::close(context->epoll_fd);
         free(context->events);
 
-        controller.close(context->handle_controller);
-
         context->signature = 0;
+        {
+            critical_section_guard lifecycle_guard(context->lifecycle_lock);
+            context->lifecycle_state = multiplexer_lifecycle_closed;
+        }
         delete context;
     }
     __finally2 {}
@@ -159,6 +222,11 @@ return_t multiplexer_epoll::bind(multiplexer_context_t* handle, handle_t eventso
             __leave2;
         }
 
+        critical_section_guard lifecycle_guard(context->lifecycle_lock);
+        if (false == context->operation_admission_open) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
         critical_section_guard guard(context->registration_lock);
         uint64_t registration_id = context->next_registration_id++;
         while ((0 == registration_id) || (context->registrations.end() != context->registrations.find(registration_id))) {
@@ -294,12 +362,13 @@ return_t multiplexer_epoll::set_write_interest(multiplexer_context_t* handle, ha
     return ret;
 }
 
-return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV event_callback_routine, void* parameter) {
+return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, TYPE_CALLBACK_HANDLEREXV event_callback_routine, void* parameter) {
     return_t ret = errorcode_t::success;
     multiplexer_epoll_context_t* context = (multiplexer_epoll_context_t*)handle;
     arch_t token_handle = 0;
     multiplexer_controller controller;
-
+    bool event_loop_counted = false;
+    bool controller_registered = false;
     __try2 {
         if (nullptr == handle) {
             ret = errorcode_t::invalid_parameter;
@@ -309,21 +378,21 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
             ret = errorcode_t::invalid_context;
             __leave2;
         }
-
+        {
+            critical_section_guard guard(context->lifecycle_lock);
+            if (false == context->operation_admission_open) {
+                ret = errorcode_t::invalid_context;
+                __leave2;
+            }
+            ++context->active_event_loops;
+            context->lifecycle_state = multiplexer_lifecycle_running;
+            event_loop_counted = true;
+        }
         ret = controller.event_loop_new(context->handle_controller, &token_handle);
         if (errorcode_t::success != ret) {
             __leave2;
         }
-
-        int socktype = 0;
-        typeof_socket((socket_t)listenfd, socktype);
-        bool is_dgram = (SOCK_DGRAM == socktype);
-
-        int is_listen_socket = 0;
-        if (SOCK_STREAM == socktype) {
-            socklen_t optlen = sizeof(is_listen_socket);
-            getsockopt(listenfd, SOL_SOCKET, SO_ACCEPTCONN, (char*)&is_listen_socket, &optlen);
-        }
+        controller_registered = true;
 
         while (true) {
             bool ret_event_loop_test_broken = controller.event_loop_test_broken(context->handle_controller, token_handle);
@@ -339,6 +408,7 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
                 if (EINTR == errno) {
                     continue;
                 } else {
+                    ret = errno;
                     break;
                 }
             }
@@ -362,15 +432,8 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
                  * recursive critical section permits a callback to unbind itself.
                  */
                 if (context->events[i].events & EPOLLIN) {
-                    multiplexer_event_type_t type = multiplexer_event_type_t::mux_read;
-                    if (eventsource == listenfd) {
-                        if (is_listen_socket) {
-                            type = multiplexer_event_type_t::mux_connect;
-                        } else if (is_dgram) {
-                            type = multiplexer_event_type_t::mux_dgram;
-                        }
-                    }
-                    event_callback_routine(type, 2, data_vector, &callback_control, parameter);
+                    // Report readiness only; Network Server owns socket-role interpretation.
+                    event_callback_routine(multiplexer_event_type_t::mux_read, 2, data_vector, &callback_control, parameter);
                 }
                 if (context->events[i].events & EPOLLOUT) {
                     event_callback_routine(multiplexer_event_type_t::mux_write, 2, data_vector, &callback_control, parameter);
@@ -381,11 +444,33 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, handle
             }
         }
 
-        controller.event_loop_close(context->handle_controller, token_handle);
     }
-    __finally2 {}
-
+    __finally2 {
+        if (controller_registered) {
+            controller.event_loop_close(context->handle_controller, token_handle);
+        }
+        if (event_loop_counted) {
+            critical_section_guard guard(context->lifecycle_lock);
+            if (context->active_event_loops) --context->active_event_loops;
+            if (0 == context->active_event_loops) {
+                if (context->outstanding_operations > 0) {
+                    context->lifecycle_state = context->operation_admission_open ? multiplexer_lifecycle_running : multiplexer_lifecycle_draining;
+                } else {
+                    context->lifecycle_state = multiplexer_lifecycle_stopped;
+                }
+            }
+        }
+    }
     return ret;
+}
+
+return_t multiplexer_epoll::get_lifecycle_state(multiplexer_context_t* handle, multiplexer_lifecycle_state_t* state) {
+    if ((nullptr == handle) || (nullptr == state)) return errorcode_t::invalid_parameter;
+    multiplexer_epoll_context_t* context = static_cast<multiplexer_epoll_context_t*>(handle);
+    if (MULTIPLEXER_EPOLL_CONTEXT_SIGNATURE != context->signature) return errorcode_t::invalid_context;
+    critical_section_guard lifecycle_guard(context->lifecycle_lock);
+    *state = context->lifecycle_state;
+    return errorcode_t::success;
 }
 
 return_t multiplexer_epoll::event_loop_break(multiplexer_context_t* handle, arch_t* token_handle) {

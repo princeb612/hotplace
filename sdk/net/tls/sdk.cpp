@@ -10,6 +10,7 @@
 
 #include <hotplace/sdk/crypto/basic/crypto_key.hpp>
 #include <hotplace/sdk/crypto/basic/crypto_keychain.hpp>
+#include <hotplace/sdk/crypto/basic/evp_pkey.hpp>
 #include <hotplace/sdk/net/tls/quic/frame/quic_frame.hpp>
 #include <hotplace/sdk/net/tls/sdk.hpp>
 #include <hotplace/sdk/net/tls/sslkeylog_exporter.hpp>
@@ -43,7 +44,19 @@ return_t load_certificate(const char* certfile, const char* keyfile, const char*
         // copy pointers and increase reference counter
         tls_advisor* tlsadvisor = tls_advisor::get_instance();
         auto& keys = tlsadvisor->get_certs();
-        auto lambda = [&keys](const crypto_key_object* k, void*) -> void { keys.add(*k, true); };
+        auto lambda = [&keys, &ret](const crypto_key_object* k, void*) -> void {
+            if ((nullptr == k) || (errorcode_t::success != ret)) {
+                return;
+            }
+
+            uint32 nid = 0;
+            ret = crypto::nidof_evp_pkey(k->get_pkey(), nid);
+            if (errorcode_t::success != ret) {
+                return;
+            }
+            keys.remove_nid(k->get_desc().get_kid_cstr(), nid, static_cast<crypto::crypto_use_t>(k->get_desc().get_use()));
+            ret = keys.add(*k, true);
+        };
         temp.for_each(lambda, nullptr);
     }
     __finally2 {}

@@ -104,6 +104,7 @@ tls_session* tls_session::duplicate(tls_session_copy_t type) const {
 }
 
 tls_session::~tls_session() {
+    clear_tls13_server_signature_identity();
     secure_clear_tls13_ticket_psks(_pending_tls13_resumption_tickets);
     secure_clear_tls13_ticket_psks(_offered_resumption_tickets);
     secure_clear_external_psks(_offered_external_psks);
@@ -124,6 +125,23 @@ tls_session::~tls_session() {
 }
 
 tls_protection& tls_session::get_tls_protection() { return _tls_protection; }
+
+std::shared_ptr<const tls13_server_signature_identity_t> tls_session::get_tls13_server_signature_identity() const {
+    critical_section_guard guard(_tls13_server_identity_lock);
+    return _tls13_server_identity;
+}
+
+void tls_session::set_tls13_server_signature_identity(std::shared_ptr<const tls13_server_signature_identity_t> identity) {
+    critical_section_guard guard(_tls13_server_identity_lock);
+    if (false == static_cast<bool>(_tls13_server_identity)) {
+        _tls13_server_identity = std::move(identity);
+    }
+}
+
+void tls_session::clear_tls13_server_signature_identity() {
+    critical_section_guard guard(_tls13_server_identity_lock);
+    _tls13_server_identity.reset();
+}
 
 tls_composer* tls_session::get_tls_composer() {
     if (nullptr == _composer) {
@@ -611,6 +629,7 @@ void tls_session::discard_pending_handshake_state() {
 }
 
 void tls_session::reset_session_status() {
+    clear_tls13_server_signature_identity();
     _status.store(0, std::memory_order_release);
     _sem.signal();
     discard_pending_handshake_state();

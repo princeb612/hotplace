@@ -43,11 +43,31 @@ class HOTPLACE_NET_API http_server {
     friend class http_server_builder;
 
    public:
+    /**
+     * @brief Destroy the HTTP server and release its runtime resources.
+     * @remarks Destruction performs the same terminal shutdown as stop(). It must run
+     *          on an external application thread, never from an accept, event, consumer,
+     *          or application callback executed by this server. Serialize destruction
+     *          against every other operation on this instance.
+     */
     ~http_server();
 
-    /** @brief Start the configured HTTP services and their network event loops. */
+    /**
+     * @brief Start the configured HTTP services and their network event loops.
+     * @remarks Serialize this operation against stop(), destruction, and other public
+     *          operations on this instance.
+     */
     return_t start();
-    /** @brief Stop the active HTTP services and release their runtime handles. */
+    /**
+     * @brief Stop the active HTTP services and release their runtime handles.
+     * @details This is terminal shutdown for the configured handles; it delegates to
+     *          network_server::close(), which joins the server worker groups.
+     * @remarks Call only from an external application thread, never from an accept,
+     *          event, consumer, or application callback executed by this server.
+     *          Serialize stop() against start(), destruction, and every other public
+     *          operation on this instance. Do not use the instance once destruction
+     *          begins.
+     */
     return_t stop();
 
     /** @brief Access the underlying network event server. */

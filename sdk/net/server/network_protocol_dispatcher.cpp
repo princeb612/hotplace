@@ -33,7 +33,7 @@ return_t network_protocol_dispatcher::write(protocol_stream* from, network_strea
         return errorcode_t::empty;
     }
     /* Output is already serialized by the owning Network Session. */
-    return target->enqueue_output_queue(&from->get_send_queue());
+    return target->enqueue_send_queue(&from->get_send_queue());
 }
 
 return_t network_protocol_dispatcher::select_protocol(network_stream* source, network_protocol_group* protocol_group, network_protocol** protocol) {

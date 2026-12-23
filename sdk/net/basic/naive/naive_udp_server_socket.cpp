@@ -9,6 +9,9 @@
  */
 
 #include <hotplace/sdk/net/basic/naive/naive_udp_server_socket.hpp>
+#if defined __linux__
+#include <errno.h>
+#endif
 
 namespace hotplace {
 namespace net {
@@ -33,8 +36,8 @@ return_t naive_udp_server_socket::open(socket_context_t** handle, unsigned int f
             __leave2;
         }
 
-        // UDP contains listen socket
-        context = new socket_context_t(sock, 0);
+        // The listener owns the native socket; Datagram Session wrappers only borrow its descriptor.
+        context = new socket_context_t(sock, closesocket_ondestroy);
         *handle = context;
     }
     __finally2 {}
@@ -57,16 +60,34 @@ return_t naive_udp_server_socket::recvfrom(socket_context_t* handle, int mode, c
             flags |= MSG_PEEK;
         }
 #if defined __linux__
+        /*
+         * epoll may deliver the same level-triggered UDP readiness to more
+         * than one Producer. A later callback can therefore observe a stale
+         * readiness after another Producer has consumed the datagram.
+         * Never let that callback block while holding the Session/admission
+         * locks: an empty nonblocking receive is simply no work to dispatch.
+         */
+        flags |= MSG_DONTWAIT;
         int ret_recv = ::recvfrom(sock, ptr_data, size_data, flags, addr, addrlen);
 #elif defined _WIN32 || defined _WIN64
         int ret_recv = ::recvfrom(sock, ptr_data, (int)size_data, flags, addr, addrlen);
 #endif
         if (-1 == ret_recv) {
+#if defined __linux__
+            int error = errno;
+            if ((EAGAIN == error) || (EWOULDBLOCK == error)) {
+                ret = errorcode_t::empty;
+            } else {
+                ret = get_lasterror(error);
+            }
+#else
             ret = get_lasterror(ret_recv);
-        } else if (0 == ret_recv) {
-            ret = errorcode_t::closed;
+#endif
         }
-
+        /*
+         * recvfrom() returning zero is a valid zero-length UDP Datagram.
+         * Unlike a stream recv(), it does not mean the peer has closed.
+         */
         if (nullptr != cbread) {
             *cbread = (errorcode_t::success == ret) ? ret_recv : 0;
         }

@@ -32,6 +32,10 @@ class network_server_iocp_test_access {
         return network_server::set_iocp_send_completion_test_hook(context, hook, parameter);
     }
 
+    static return_t set_send_prepare_gate(network_multiplexer_context_t* context, void (*hook)(void*), void* parameter) {
+        return network_server::set_iocp_send_prepare_test_hook(context, hook, parameter);
+    }
+
     static bool send_pending(network_session* session) {
         if (nullptr == session) {
             return false;
@@ -72,6 +76,11 @@ class network_server_iocp_test_access {
         /* Force deferred clear to settle with the synthetic completion. */
         session->_wire_stream.clear_send();
 
+        io::multiplexer_operation_lease operation_lease;
+        ret = network_server::acquire_session_send_lease(context, &operation_lease);
+        if (errorcode_t::success != ret) {
+            return ret;
+        }
         ret = network_server::pin_session_send(context);
         if (errorcode_t::success != ret) {
             return ret;
@@ -80,6 +89,7 @@ class network_server_iocp_test_access {
             critical_section_guard guard(session->_lock);
             session->addref();
             ++session->_io_pending_count;
+            session->_send_operation_lease = std::move(operation_lease);
             ++session->_wire_send_generation;
             socket_handle->send_overlapped = OVERLAPPED{};
             socket_handle->send_wsabuf.buf = const_cast<char*>(data);
@@ -462,14 +472,20 @@ struct network_session_iocp_send_test_state {
     bool completion_gate_release;
     bool completion_gate_entered;
     bool completion_gate_timeout;
+    bool prepare_gate_release;
+    bool prepare_gate_entered;
+    bool prepare_gate_timeout;
+    bool external_send_mode;
+    bool session_captured;
+    network_session* retained_session;
     bool send_pending;
     return_t abort_send;
     std::string payload;
-    network_protocol_output_kind_t disposition;
+    network_protocol_send_kind_t disposition;
     return_t first_send;
     return_t second_send;
 
-    explicit network_session_iocp_send_test_state(network_protocol_output_kind_t output_disposition = protocol_output_data)
+    explicit network_session_iocp_send_test_state(network_protocol_send_kind_t output_disposition = protocol_send_data)
         : port(0),
           listen_socket(INVALID_SOCKET),
           accepted_close_count(0),
@@ -485,6 +501,12 @@ struct network_session_iocp_send_test_state {
           completion_gate_release(false),
           completion_gate_entered(false),
           completion_gate_timeout(false),
+          prepare_gate_release(false),
+          prepare_gate_entered(false),
+          prepare_gate_timeout(false),
+          external_send_mode(false),
+          session_captured(false),
+          retained_session(nullptr),
           send_pending(false),
           abort_send(errorcode_t::unexpected),
           disposition(output_disposition),
@@ -565,6 +587,16 @@ static return_t network_session_iocp_send_test_callback(uint32 type, uint32 data
         state->changed.notify_all();
     } else if (multiplexer_event_type_t::mux_read == type) {
         network_session* session_object = data_array ? static_cast<network_session*>(data_array[3]) : nullptr;
+        if (session_object && state->external_send_mode) {
+            std::lock_guard<std::mutex> guard(state->lock);
+            if (nullptr == state->retained_session) {
+                session_object->addref();
+                state->retained_session = session_object;
+                state->session_captured = true;
+                state->changed.notify_all();
+            }
+            return errorcode_t::success;
+        }
         if (session_object) {
             return_t first = errorcode_t::success;
             return_t second = errorcode_t::success;
@@ -606,7 +638,7 @@ static return_t network_session_iocp_send_test_callback(uint32 type, uint32 data
                         send_pending = network_server_iocp_test_access::send_pending(session_object);
                     }
                 }
-            } else if (protocol_output_data == state->disposition) {
+            } else if (protocol_send_data == state->disposition) {
                 first = session_object->send("R", 1);
                 second = session_object->send("S", 1);
             } else {
@@ -617,7 +649,7 @@ static return_t network_session_iocp_send_test_callback(uint32 type, uint32 data
                     first = session_object->queue_send(&second_byte, 1);
                 }
                 if (errorcode_t::success == first) {
-                    first = (protocol_output_close_after_flush == state->disposition) ? session_object->queue_close_after_flush() : session_object->queue_abort();
+                    first = (protocol_send_close_after_flush == state->disposition) ? session_object->queue_close_after_flush() : session_object->queue_abort();
                 }
                 if (errorcode_t::success == first) {
                     second = session_object->send("", 0);
@@ -638,6 +670,20 @@ static return_t network_session_iocp_send_test_callback(uint32 type, uint32 data
     return errorcode_t::success;
 }
 
+static void network_session_iocp_send_prepare_gate(void* parameter) {
+    network_session_iocp_send_test_state* state = static_cast<network_session_iocp_send_test_state*>(parameter);
+    if (nullptr == state) {
+        return;
+    }
+
+    std::unique_lock<std::mutex> guard(state->lock);
+    state->prepare_gate_entered = true;
+    state->changed.notify_all();
+    bool released = state->changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state->prepare_gate_release; });
+    state->prepare_gate_timeout = (false == released);
+    state->changed.notify_all();
+}
+
 static void network_session_iocp_send_completion_gate(void* parameter) {
     network_session_iocp_send_test_state* state = static_cast<network_session_iocp_send_test_state*>(parameter);
     if (nullptr == state) {
@@ -652,7 +698,7 @@ static void network_session_iocp_send_completion_gate(void* parameter) {
     state->changed.notify_all();
 }
 
-static return_t test_network_session_iocp_async_send_fifo(network_protocol_output_kind_t disposition = protocol_output_data, const char* expected = "RS",
+static return_t test_network_session_iocp_async_send_fifo(network_protocol_send_kind_t disposition = protocol_send_data, const char* expected = "RS",
                                                           bool expect_close = false) {
     network_session_iocp_send_test_state state(disposition);
     network_server server;
@@ -759,7 +805,7 @@ static return_t test_network_session_iocp_async_send_fifo(network_protocol_outpu
     protocol->release();
     server_socket->release();
 
-    std::string description = (expect_close ? ((protocol_output_abort == disposition) ? "IOCP abort retires the Session without sending staged plaintext"
+    std::string description = (expect_close ? ((protocol_send_abort == disposition) ? "IOCP abort retires the Session without sending staged plaintext"
                                                                                       : "IOCP close-after-flush drains ordered output before Session retirement")
                                             : "IOCP Send submits one stable FIFO head and advances to the next queued application write in order");
     if (false == valid) {
@@ -977,6 +1023,168 @@ static return_t test_network_session_iocp_immediate_send_submission_failure() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+static return_t test_network_session_iocp_send_shutdown_during_preparation() {
+    network_session_iocp_send_test_state state;
+    state.external_send_mode = true;
+    network_server server;
+    network_session_iocp_send_test_socket* server_socket = new network_session_iocp_send_test_socket(&state);
+    network_session_iocp_send_test_protocol* protocol = new network_session_iocp_send_test_protocol();
+    network_multiplexer_context_t* handle = nullptr;
+    SOCKET client = INVALID_SOCKET;
+    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
+    std::atomic<bool> close_started(false);
+    std::atomic<bool> close_completed(false);
+    std::thread sender;
+    std::thread closer;
+    bool valid = true;
+    const char* failure_stage = "server.open";
+
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_session_iocp_send_test_callback, &state);
+    valid = (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port);
+    if (valid) {
+        failure_stage = "server.add_protocol";
+        ret = server.add_protocol(handle, protocol);
+        valid = (errorcode_t::success == ret);
+    }
+    if (valid) {
+        failure_stage = "server.consumer_loop_run";
+        ret = server.consumer_loop_run(handle, 1);
+        valid = (errorcode_t::success == ret);
+    }
+    if (valid) {
+        failure_stage = "server.install-send-prepare-gate";
+        ret = network_server_iocp_test_access::set_send_prepare_gate(handle, network_session_iocp_send_prepare_gate, &state);
+        valid = (errorcode_t::success == ret);
+    }
+    if (valid) {
+        failure_stage = "server.event_loop_run";
+        ret = server.event_loop_run(handle, 1);
+        valid = (errorcode_t::success == ret);
+    }
+    if (valid) {
+        failure_stage = "client.socket";
+        client = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED);
+        valid = (INVALID_SOCKET != client);
+    }
+    if (valid) {
+        failure_stage = "client.connect";
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(state.port);
+        valid = (SOCKET_ERROR != connect(client, (sockaddr*)&address, sizeof(address)));
+    }
+    if (valid) {
+        failure_stage = "server.accept";
+        std::unique_lock<std::mutex> guard(state.lock);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.connected; });
+    }
+    if (valid) {
+        failure_stage = "client.send-trigger";
+        valid = (1 == send(client, "x", 1, 0));
+    }
+
+    network_session* session = nullptr;
+    if (valid) {
+        failure_stage = "session.capture";
+        std::unique_lock<std::mutex> guard(state.lock);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.session_captured; });
+        session = state.retained_session;
+    }
+    if (valid && session) {
+        sender = std::thread([&]() {
+            return_t send_ret = session->send("R", 1);
+            std::lock_guard<std::mutex> guard(state.lock);
+            state.first_send = send_ret;
+            state.send_called = true;
+            state.changed.notify_all();
+        });
+    } else {
+        valid = false;
+        failure_stage = "session.capture";
+    }
+
+    bool preparation_entered = false;
+    if (valid) {
+        failure_stage = "send.prepare-gate";
+        std::unique_lock<std::mutex> guard(state.lock);
+        preparation_entered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.prepare_gate_entered; });
+        valid = preparation_entered;
+    }
+
+    if (nullptr != handle) {
+        closer = std::thread([&]() {
+            close_started.store(true);
+            return_t close_ret = server.close(handle);
+            close_result.store((int32_t)close_ret);
+            close_completed.store(true);
+            state.changed.notify_all();
+        });
+
+        for (uint32 i = 0; (i < 500) && (false == close_started.load()); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        valid = valid && close_started.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        bool close_waited_for_preparation = preparation_entered && (false == close_completed.load());
+        if (false == close_waited_for_preparation) {
+            failure_stage = "shutdown-did-not-wait-for-preparation-lease";
+        }
+
+        {
+            std::lock_guard<std::mutex> guard(state.lock);
+            state.prepare_gate_release = true;
+        }
+        state.changed.notify_all();
+        if (sender.joinable()) {
+            sender.join();
+        }
+        if (closer.joinable()) {
+            closer.join();
+        }
+        handle = nullptr;
+        valid = valid && close_waited_for_preparation && close_completed.load() && (0 == close_result.load());
+    }
+
+    size_t accepted_close_count = 0;
+    size_t disconnect_count = 0;
+    {
+        std::lock_guard<std::mutex> guard(state.lock);
+        accepted_close_count = state.accepted_close_count;
+        disconnect_count = state.disconnect_count;
+    }
+    valid = valid && preparation_entered && (false == state.prepare_gate_timeout);
+    valid = valid && state.send_called && (errorcode_t::success == state.first_send);
+    valid = valid && (1 == accepted_close_count) && (1 == disconnect_count);
+
+    if (session) {
+        session->release();
+    }
+    if (INVALID_SOCKET != client) {
+        closesocket(client);
+    }
+    protocol->release();
+    server_socket->release();
+
+    std::string description = "IOCP shutdown preserves a pre-gate Send Lease through Adapter preparation and native submission";
+    if (false == valid) {
+        description += " [failed at ";
+        description += failure_stage;
+        description += ", send=";
+        description += std::to_string((int)state.first_send);
+        description += ", preparation-entered=";
+        description += preparation_entered ? "true" : "false";
+        description += ", close-completed=";
+        description += close_completed.load() ? "true" : "false";
+        description += ", accepted closes=";
+        description += std::to_string(accepted_close_count);
+        description += ", disconnects=";
+        description += std::to_string(disconnect_count);
+        description += "]";
+    }
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, description.c_str());
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
 static return_t test_network_session_iocp_send_shutdown_cancellation() {
     network_session_iocp_send_test_state state;
     state.large_output = true;
@@ -1293,19 +1501,58 @@ static return_t test_network_session_iocp_abort_while_send_pending() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+static return_t test_network_iocp_operation_lease_drain() {
+    io::multiplexer_iocp multiplexer;
+    multiplexer_context_t* handle = nullptr;
+    io::multiplexer_operation_lease operation_lease;
+    io::multiplexer_operation_lease rejected_lease;
+    bool valid = (errorcode_t::success == multiplexer.open(&handle, 1));
+
+    if (valid) {
+        valid = (nullptr != handle) && (errorcode_t::success == multiplexer.acquire_operation(handle, &operation_lease));
+    }
+    if (valid) {
+        valid = (errorcode_t::success == multiplexer.request_shutdown(handle));
+    }
+    if (valid) {
+        return_t rejected = multiplexer.acquire_operation(handle, &rejected_lease);
+        valid = (errorcode_t::invalid_context == rejected) && (false == rejected_lease.valid());
+    }
+    if (valid) {
+        /* The outstanding lease must keep the IOCP Context alive for retry. */
+        valid = (errorcode_t::invalid_context == multiplexer.close(handle)) && (nullptr != handle);
+    }
+
+    operation_lease.reset();
+    rejected_lease.reset();
+    if (nullptr != handle) {
+        return_t close_result = multiplexer.close(handle);
+        valid = valid && (errorcode_t::success == close_result);
+        if (errorcode_t::success == close_result) {
+            handle = nullptr;
+        }
+    }
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "IOCP rejects new operation leases after shutdown and retains Context until existing leases drain");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
 void testcase_network_session_iocp_lifetime() {
     _test_case.begin("network session IOCP operation lifetime");
+    test_network_iocp_operation_lease_drain();
     test_network_session_iocp_operation_completion(false, false);
     test_network_session_iocp_operation_completion(false, true);
     test_network_session_iocp_operation_completion(true, false);
     test_network_session_iocp_operation_completion(true, true);
     test_network_session_iocp_retirement_blocks_rearm();
     test_network_session_iocp_async_send_fifo();
-    test_network_session_iocp_async_send_fifo(protocol_output_close_after_flush, "RS", true);
-    test_network_session_iocp_async_send_fifo(protocol_output_abort, "", true);
+    test_network_session_iocp_async_send_fifo(protocol_send_close_after_flush, "RS", true);
+    test_network_session_iocp_async_send_fifo(protocol_send_abort, "", true);
     test_network_session_iocp_control_completion_fails_barrier(true);
     test_network_session_iocp_control_completion_fails_barrier(false);
     test_network_session_iocp_immediate_send_submission_failure();
+    test_network_session_iocp_send_shutdown_during_preparation();
     test_network_session_iocp_send_shutdown_cancellation();
     test_network_session_iocp_abort_while_send_pending();
 }

@@ -444,12 +444,21 @@ return_t trial_tls_server_socket::send_application_data(socket_context_t* handle
             ret = send_impl();
         }
 
-        network_session* owner = handle->owner_session.load();
-        if (owner && owner->is_server_managed()) {
-            return_t control_ret = owner->wait_control_wire();
-            if (errorcode_t::success != control_ret) {
-                ret = control_ret;
-                retire_transport(handle);
+        /*
+         * A failed TLS 1.2 send may call retire_transport(), waking the
+         * Network Server event loop and allowing it to destroy `handle`.
+         * Do not inspect the socket context after send_impl() reports failure.
+         */
+        if (errorcode_t::success == ret) {
+            network_session* owner = handle->owner_session.load();
+            if (owner && owner->is_server_managed()) {
+                return_t control_ret = owner->wait_control_wire();
+                if (errorcode_t::success != control_ret) {
+                    // The Network Server completion/retirement path reports
+                    // this failure and owns socket-context teardown. The
+                    // context may already be gone when the wait is released.
+                    ret = control_ret;
+                }
             }
         }
     }
@@ -460,7 +469,6 @@ return_t trial_tls_server_socket::send_application_data(socket_context_t* handle
 return_t trial_tls_server_socket::issue_new_session_ticket(socket_context_t* handle) {
     return_t ret = errorcode_t::success;
     tls_record* record = nullptr;
-    tls_session* tls_handle = (handle ? handle->handle.session : nullptr);
     __try2 {
         if (nullptr == handle) {
             ret = errorcode_t::invalid_parameter;
@@ -529,12 +537,12 @@ return_t trial_tls_server_socket::issue_new_session_ticket(socket_context_t* han
             record->release();
         }
     }
-    network_session* owner = handle ? handle->owner_session.load() : nullptr;
-    if (errorcode_t::success == ret && owner && owner->is_server_managed()) {
-        ret = owner->wait_control_wire();
-        if (errorcode_t::success != ret && tls_handle) {
-            tls_handle->mark_terminal();
-            retire_transport(handle);
+    if (errorcode_t::success == ret) {
+        network_session* owner = handle->owner_session.load();
+        if (owner && owner->is_server_managed()) {
+            // A failed async Wire completion already drives Network Server
+            // Session retirement; do not touch the adapter context afterward.
+            ret = owner->wait_control_wire();
         }
     }
     return ret;
@@ -560,6 +568,7 @@ return_t trial_tls_server_socket::request_post_handshake_auth(socket_context_t* 
         }
 
         bool control_send_requested = false;
+        bool control_send_wait_failed = false;
         ret = session->get_tls_composer()->request_post_handshake_auth(request_context, configure,
                                                                        [this, handle, &control_send_requested](tls_session*, binary_t& wire) -> return_t {
                                                                            control_send_requested = true;
@@ -569,9 +578,12 @@ return_t trial_tls_server_socket::request_post_handshake_auth(socket_context_t* 
             network_session* owner = handle->owner_session.load();
             if (owner && owner->is_server_managed()) {
                 ret = owner->wait_control_wire();
+                control_send_wait_failed = (errorcode_t::success != ret);
             }
         }
-        if ((errorcode_t::success != ret) && (session->is_terminal() || control_send_requested)) {
+        // A failed asynchronous control-Wire completion is already handled
+        // by Network Server retirement; the adapter context may be destroyed.
+        if ((false == control_send_wait_failed) && (errorcode_t::success != ret) && (session->is_terminal() || control_send_requested)) {
             session->mark_terminal();
             retire_transport(handle);
         }

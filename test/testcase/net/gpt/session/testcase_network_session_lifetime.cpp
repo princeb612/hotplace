@@ -328,6 +328,41 @@ static return_t test_network_session_manager_lookup_lease() {
     return ret;
 }
 
+static return_t test_network_session_manager_connected_failure_rollback() {
+    bool closed = false;
+    bool destroyed = false;
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(closed, destroyed);
+    network_wire_stream existing_wire;
+    socket_context_t* socket_handle = new socket_context_t(INVALID_SOCKET);
+    return_t attach = existing_wire.attach_send(socket_handle);
+    bool valid = (errorcode_t::success == attach);
+
+    {
+        network_session_manager manager;
+        sockaddr_storage_t address = {};
+        network_session* registered = nullptr;
+        return_t connected = manager.connected((handle_t)0x31, &address, socket, socket_handle, &registered);
+        valid = valid && (errorcode_t::invalid_context == connected) && (nullptr == registered);
+
+        network_session* lookup = nullptr;
+        return_t find = manager.find((handle_t)0x31, &lookup);
+        valid = valid && (errorcode_t::not_found == find) && (nullptr == lookup);
+
+        network_session* manager_reference = nullptr;
+        return_t remove = manager.ready_to_close((handle_t)0x31, &manager_reference);
+        valid = valid && (errorcode_t::not_found == remove) && (nullptr == manager_reference);
+        valid = valid && (false == closed);
+    }
+
+    /* Failed Session initialization leaves the accepted context with its caller. */
+    socket->close(socket_handle);
+    socket->release();
+    valid = valid && closed && destroyed;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "failed Wire attachment is propagated and the unadopted socket context remains caller-owned");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
 static return_t test_network_session_callback_lease() {
     return_t ret = errorcode_t::success;
     bool closed = false;
@@ -649,18 +684,19 @@ static return_t test_network_session_manager_shutdown_retirement() {
     bool stream_destroyed = false;
     uint32 stream_close_count = 0;
     network_session_lifetime_test_socket* stream_socket = new network_session_lifetime_test_socket(stream_closed, stream_destroyed, SOCK_STREAM, &stream_close_count);
-    bool valid = true;
+    bool stream_valid = true;
 
     {
         network_session_manager manager;
         sockaddr_storage_t address = {};
         network_session* registered = nullptr;
         return_t connected = manager.connected((handle_t)4, &address, stream_socket, new socket_context_t(INVALID_SOCKET), &registered);
-        valid = valid && (errorcode_t::success == connected) && (nullptr != registered);
+        stream_valid = stream_valid && (errorcode_t::success == connected) && (nullptr != registered);
 
         network_session_manager::retirement_batch_t batch;
         manager.take_all_for_retirement(batch);
-        valid = valid && (1 == batch.sessions.size()) && batch.datagram_sessions.empty();
+        manager.begin_retirement(batch);
+        stream_valid = stream_valid && (1 == batch.sessions.size()) && batch.datagram_sessions.empty();
 
         network_session* retiring = batch.sessions.empty() ? nullptr : batch.sessions.begin()->second;
         if (retiring) {
@@ -669,51 +705,55 @@ static return_t test_network_session_manager_shutdown_retirement() {
             return_t late_send = retiring->send("x", 1);
             network_session* late_lookup = nullptr;
             return_t find_after_retirement = manager.find((handle_t)4, &late_lookup);
-            valid = valid && (errorcode_t::invalid_context == late_produce) && (errorcode_t::invalid_context == late_send) &&
-                    (errorcode_t::not_found == find_after_retirement) && (nullptr == late_lookup);
+            stream_valid = stream_valid && (errorcode_t::invalid_context == late_produce) && (errorcode_t::invalid_context == late_send) &&
+                    (errorcode_t::invalid_context == find_after_retirement) && (nullptr == late_lookup);
 
             /* The batch owns the former manager reference. */
             retiring->release();
         }
         batch.sessions.clear();
-        valid = valid && stream_closed && (1 == stream_close_count);
+        stream_valid = stream_valid && stream_closed && (1 == stream_close_count);
     }
 
     stream_socket->release();
-    valid = valid && stream_destroyed;
+    stream_valid = stream_valid && stream_destroyed;
 
     socket_t datagram_fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    bool datagram_valid = (INVALID_SOCKET != datagram_fd);
+    bool dtls_valid = true;
+    bool listener_fd_valid = true;
     bool datagram_closed = false;
     bool datagram_destroyed = false;
     uint32 datagram_close_count = 0;
     network_session_lifetime_test_socket* datagram_socket =
         new network_session_lifetime_test_socket(datagram_closed, datagram_destroyed, SOCK_DGRAM, &datagram_close_count);
-    valid = valid && (INVALID_SOCKET != datagram_fd);
+    datagram_valid = datagram_valid && (INVALID_SOCKET != datagram_fd);
 
     if (INVALID_SOCKET != datagram_fd) {
         {
             network_session_manager manager;
             network_session* shared_datagram = nullptr;
             return_t lookup = manager.get_dgram_session(&shared_datagram, (handle_t)datagram_fd, datagram_socket, nullptr);
-            valid = valid && (errorcode_t::success == lookup) && (nullptr != shared_datagram);
+            datagram_valid = datagram_valid && (errorcode_t::success == lookup) && (nullptr != shared_datagram);
             if (shared_datagram) {
                 shared_datagram->release();  // release the lookup reference; manager retains the map reference
             }
 
             network_session_manager::retirement_batch_t batch;
             manager.take_all_for_retirement(batch);
-            valid = valid && (1 == batch.sessions.size()) && batch.datagram_sessions.empty();
+            manager.begin_retirement(batch);
+            datagram_valid = datagram_valid && (1 == batch.sessions.size()) && batch.datagram_sessions.empty();
 
             network_session* retiring = batch.sessions.empty() ? nullptr : batch.sessions.begin()->second;
             if (retiring) {
                 t_mlfq<network_session> queue;
                 return_t late_produce = retiring->produce(&queue, nullptr, 0);
                 bool borrowed_fd_invalid = (nullptr != retiring->socket_info()->event_handle) && (INVALID_SOCKET == retiring->socket_info()->event_handle->fd);
-                valid = valid && (errorcode_t::invalid_context == late_produce) && borrowed_fd_invalid;
+                datagram_valid = datagram_valid && (errorcode_t::invalid_context == late_produce) && borrowed_fd_invalid;
                 retiring->release();
             }
             batch.sessions.clear();
-            valid = valid && datagram_closed && (1 == datagram_close_count);
+            datagram_valid = datagram_valid && datagram_closed && (1 == datagram_close_count);
 
             int actual_type = 0;
 #if defined _WIN32 || defined _WIN64
@@ -722,11 +762,11 @@ static return_t test_network_session_manager_shutdown_retirement() {
             socklen_t actual_type_length = sizeof(actual_type);
 #endif
             int socket_status = ::getsockopt(datagram_fd, SOL_SOCKET, SO_TYPE, (char*)&actual_type, &actual_type_length);
-            valid = valid && (0 == socket_status) && (SOCK_DGRAM == actual_type);
+            datagram_valid = datagram_valid && (0 == socket_status) && (SOCK_DGRAM == actual_type);
         }
 
         datagram_socket->release();
-        valid = valid && datagram_destroyed;
+        datagram_valid = datagram_valid && datagram_destroyed;
 
         bool dtls_closed = false;
         bool dtls_destroyed = false;
@@ -737,28 +777,29 @@ static return_t test_network_session_manager_shutdown_retirement() {
             sockaddr_storage_t peer = {};
             network_session* peer_session = nullptr;
             return_t lookup = manager.get_dgram_cookie_session(&peer_session, (handle_t)datagram_fd, &peer, dtls_socket, nullptr);
-            valid = valid && (errorcode_t::success == lookup) && (nullptr != peer_session);
+            dtls_valid = dtls_valid && (errorcode_t::success == lookup) && (nullptr != peer_session);
             if (peer_session) {
                 peer_session->release();
             }
 
             network_session_manager::retirement_batch_t batch;
             manager.take_all_for_retirement(batch);
-            valid = valid && batch.sessions.empty() && (1 == batch.datagram_sessions.size());
+            manager.begin_retirement(batch);
+            dtls_valid = dtls_valid && batch.sessions.empty() && (1 == batch.datagram_sessions.size());
 
             network_session* retiring = batch.datagram_sessions.empty() ? nullptr : batch.datagram_sessions.begin()->second;
             if (retiring) {
                 t_mlfq<network_session> queue;
                 return_t late_produce = retiring->produce(&queue, nullptr, 0);
                 bool borrowed_fd_invalid = (nullptr != retiring->socket_info()->event_handle) && (INVALID_SOCKET == retiring->socket_info()->event_handle->fd);
-                valid = valid && (errorcode_t::invalid_context == late_produce) && borrowed_fd_invalid;
+                dtls_valid = dtls_valid && (errorcode_t::invalid_context == late_produce) && borrowed_fd_invalid;
                 retiring->release();
             }
             batch.datagram_sessions.clear();
-            valid = valid && dtls_closed && (1 == dtls_close_count);
+            dtls_valid = dtls_valid && dtls_closed && (1 == dtls_close_count);
         }
         dtls_socket->release();
-        valid = valid && dtls_destroyed;
+        dtls_valid = dtls_valid && dtls_destroyed;
 
         int actual_type = 0;
 #if defined _WIN32 || defined _WIN64
@@ -767,7 +808,7 @@ static return_t test_network_session_manager_shutdown_retirement() {
         socklen_t actual_type_length = sizeof(actual_type);
 #endif
         int socket_status = ::getsockopt(datagram_fd, SOL_SOCKET, SO_TYPE, (char*)&actual_type, &actual_type_length);
-        valid = valid && (0 == socket_status) && (SOCK_DGRAM == actual_type);
+        listener_fd_valid = listener_fd_valid && (0 == socket_status) && (SOCK_DGRAM == actual_type);
 #if defined _WIN32 || defined _WIN64
         closesocket(datagram_fd);
 #else
@@ -777,8 +818,13 @@ static return_t test_network_session_manager_shutdown_retirement() {
         datagram_socket->release();
     }
 
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown transfers and retires stream, shared UDP, and peer DTLS manager references exactly once");
+    bool valid = stream_valid && datagram_valid && dtls_valid && listener_fd_valid;
+    std::string description = "shutdown transfers and retires stream, shared UDP, and peer DTLS manager references exactly once";
+    if (false == stream_valid) description += " [stream-retirement]";
+    if (false == datagram_valid) description += " [shared-udp-retirement]";
+    if (false == dtls_valid) description += " [dtls-peer-retirement]";
+    if (false == listener_fd_valid) description += " [listener-fd-preservation]";
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, description.c_str());
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
@@ -867,7 +913,7 @@ static return_t test_network_session_plain_udp_peer_isolation_and_capacity() {
             output = nullptr;
         }
         /* After the idle deadline, safe expiry frees capacity for a new peer. */
-        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        network_session_lifecycle_test_access::age_datagram_peers(session);
         ret = receive(peer_c, 'C', &output);
         valid = valid && (errorcode_t::empty == ret) && (nullptr == output);
         ret = receive(peer_c, '3', &output);
@@ -930,8 +976,8 @@ static return_t test_network_session_plain_udp_expiry_preserves_inflight_peer() 
         valid = valid && parser_entered;
 
         if (parser_entered) {
-            /* The configured idle deadline passes while the first peer is pinned by its active drainer. */
-            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+            /* Mark the peer idle while the first parser is blocked; its active generation must remain pinned. */
+            network_session_lifecycle_test_access::age_datagram_peers(session);
             ret = session->getnetwork_stream()->get_read_queue().produce(second, RTL_NUMBER_OF(second), &peer);
             valid = valid && (errorcode_t::success == ret);
             std::thread second_consumer([&]() { second_ret = session->consume(&group, &second_output); });
@@ -957,7 +1003,7 @@ static return_t test_network_session_plain_udp_expiry_preserves_inflight_peer() 
         }
 
         /* After the active generation becomes idle, concurrent admissions must publish only one replacement. */
-        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        network_session_lifecycle_test_access::age_datagram_peers(session);
         byte_t concurrent_a[] = {'A', '2'};
         byte_t concurrent_b[] = {'A', '3'};
         netstream_data* concurrent_output_a = nullptr;
@@ -1405,7 +1451,7 @@ static return_t test_network_session_datagram_peer_options_propagation() {
             valid = valid && (1 == completed_count);
 
             /* The configured one-second idle timeout retires peer A before peer B is admitted. */
-            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+            network_session_lifecycle_test_access::age_datagram_peers(session);
             ret = session->getnetwork_stream()->produce(second, RTL_NUMBER_OF(second), &peer_b);
             valid = valid && (errorcode_t::success == ret);
             completed = nullptr;
@@ -1432,10 +1478,53 @@ static return_t test_network_session_datagram_peer_options_propagation() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+static return_t test_network_session_completion_defers_context_retirement() {
+    bool socket_closed = false;
+    bool socket_destroyed = false;
+    uint32 close_count = 0;
+    network_session_lifetime_test_socket* server_socket =
+        new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_STREAM, &close_count);
+    network_session* session = new network_session(server_socket);
+    sockaddr_storage_t address = {};
+    return_t connected = session->connected((handle_t)0x44, &address, new socket_context_t(INVALID_SOCKET));
+    bool valid = (errorcode_t::success == connected);
+
+    if (valid) {
+        /*
+         * Model an outstanding operation completion racing an active callback.
+         * The callback gate remains held until the completion has released its
+         * operation pin; Adapter context cleanup must wait for the explicit
+         * callback-ordered retirement request.
+         */
+        network_session_lifecycle_test_access::pin_io_operation(session);
+        auto callback_guard = network_session_lifecycle_test_access::lock_callback_dispatch(session);
+        valid = network_session_lifecycle_test_access::begin_retirement(session);
+
+        std::thread completion([session]() { network_session_lifecycle_test_access::complete_io_operation(session); });
+        completion.join();
+
+        valid = valid && (false == socket_closed) && (0 == close_count);
+        callback_guard.unlock();
+
+        network_session_lifecycle_test_access::retire_socket_context(session);
+        valid = valid && socket_closed && (1 == close_count);
+    }
+
+    int session_release = session->release();
+    int socket_release = server_socket->release();
+    valid = valid && (0 == session_release) && (0 == socket_release) && socket_destroyed && (1 == close_count);
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "an I/O completion cannot release the Adapter context before callback-ordered retirement requests cleanup");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
 void testcase_network_session_lifetime() {
     _test_case.begin("network session lifetime");
     test_network_session_manager_lookup_lease();
+    test_network_session_manager_connected_failure_rollback();
     test_network_session_callback_lease();
+    test_network_session_completion_defers_context_retirement();
     test_network_session_manager_shutdown_retirement();
     test_network_session_manager_dtls_peer_unregister();
     test_network_session_manager_dtls_handshake_failure_rollback();

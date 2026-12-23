@@ -8,6 +8,7 @@
 #include "testcase_gpt_common.hpp"
 
 void test_tls13_certificate_verify_signature_policy();
+void test_tls13_server_identity_selects_registered_credential_variants();
 void test_tls13_certificate_verify_signature_failure();
 void test_tls13_certificate_verify_rejects_before_server_hello();
 void test_tls12_certificate_verify_requires_client_key_exchange();
@@ -26,6 +27,7 @@ void test_tls12_certificate_request_rejects_before_server_hello();
 void testcase_gpt_certificate() {
     // CertificateVerify and main-handshake CertificateRequest signature-policy checks.
     test_tls13_certificate_verify_signature_policy();
+    test_tls13_server_identity_selects_registered_credential_variants();
     test_tls13_certificate_verify_signature_failure();
     test_tls13_certificate_verify_rejects_before_server_hello();
     test_tls12_certificate_verify_requires_client_key_exchange();

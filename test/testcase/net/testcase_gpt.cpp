@@ -1,0 +1,50 @@
+
+/* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
+/**
+ * @file   testcase_gpt.cpp
+ * @author GPT
+ * @desc   Test group dispatcher.
+ */
+
+#include "sample.hpp"
+
+void testcase_server_socket_adapter();
+
+// network session lifetime
+void testcase_network_session_lifetime();
+void testcase_network_session_protocol();
+void testcase_network_session_send();
+void testcase_network_server_lifecycle();
+void testcase_network_multiplexer_lifecycle();
+void testcase_network_server_worker_lifecycle();
+void testcase_network_server_close_retry();
+void testcase_network_session_iocp_lifetime();
+void testcase_network_epoll_fd_reuse();
+
+// HTTP
+void testcase_http1_message_framing();
+void testcase_http1_message_semantics();
+void testcase_http1_client_server_loopback();
+void testcase_http2_frame();
+
+void testcase_gpt() {
+    testcase_server_socket_adapter();
+    testcase_network_session_lifetime();
+    testcase_network_session_protocol();
+    testcase_network_session_send();
+    testcase_network_server_lifecycle();
+    testcase_network_multiplexer_lifecycle();
+    testcase_network_server_worker_lifecycle();
+    testcase_network_server_close_retry();
+#if defined _WIN32 || defined _WIN64
+    testcase_network_session_iocp_lifetime();
+#endif
+#if defined __linux__
+    testcase_network_epoll_fd_reuse();
+#endif
+
+    testcase_http1_message_framing();
+    testcase_http1_message_semantics();
+    testcase_http1_client_server_loopback();
+    testcase_http2_frame();
+}

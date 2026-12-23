@@ -5,12 +5,21 @@
  * @desc   TLS-owned Network Server loopback coverage for Trial and OpenSSL adapters.
  */
 
+#include <algorithm>
 #include <memory>
+#include <new>
+#include <thread>
 #include <utility>
+#include <vector>
+#if defined __linux__
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "testcase_gpt_common.hpp"
-
 #include "../../../net/gpt/network_server_loopback.hpp"
+#include "../../../net/gpt/network_session_test_support.hpp"
 
 namespace hotplace {
 namespace net {
@@ -175,8 +184,30 @@ inline return_t test_network_server_loopback_trial_socket::tls_accept(socket_con
     return ret;
 }
 
+static void testcase_network_server_tls_accept_worker_start_failure() {
+    _test_case.begin("network_server rejects TLS startup without a TLS Accept worker");
+
+    test_network_server_loopback_state state;
+    test_network_server_loopback_trial_socket* socket = new test_network_server_loopback_trial_socket(&state, nullptr);
+    network_server server;
+    network_multiplexer_context_t* handle = nullptr;
+    server_conf conf;
+    conf.set(netserver_config_t::serverconf_concurrent_tls_accept, 0);
+
+    return_t ret = server.open(&handle, AF_INET, 0, socket, &conf, test_network_server_loopback_callback, &state);
+    bool valid = (errorcode_t::max_reached == ret) && (nullptr == handle) && (0 != state.port.load());
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "TLS Network Server open propagates the absence of configured TLS Accept worker capacity");
+
+    if (nullptr != handle) {
+        server.close(handle);
+    }
+    socket->release();
+}
+
 static void testcase_network_server_loopback_tls() {
     _test_case.begin("network_server TLS adapter loopback backends");
+    testcase_network_server_tls_accept_worker_start_failure();
     test_network_server_loopback_identity identity;
     bool identity_ready = identity.create();
 
@@ -618,6 +649,1075 @@ static void testcase_network_server_https_connect_raw_handoff_trial_server() {
     _test_case.test(close_result, __FUNCTION__, "close the Trial TLS HTTPS CONNECT Network Server");
 }
 
+
+struct network_server_tls_shutdown_test_state {
+    std::mutex lock;
+    std::condition_variable changed;
+    std::atomic<socket_t> listener_fd;
+    std::atomic<uint16> port;
+    std::atomic<uint32> accepted_count;
+    std::atomic<uint32> tryconnect_count;
+    std::atomic<uint32> tls_accept_count;
+    std::atomic<uint32> tls_accept_fail_count;
+    std::atomic<uint32> tls_stop_count;
+    std::atomic<uint32> adapter_context_close_count;
+    std::atomic<uint32> connect_callback_count;
+    std::atomic<uint32> disconnect_callback_count;
+    std::atomic<int> handshake_recv_result;
+    bool tls_accept_entered;
+    bool block_tls_stop_accept;
+    bool tls_stop_accept_entered;
+    bool release_tls_stop_accept;
+    socket_t session_event_socket;
+    network_session* session;
+    std::vector<char> cleartext_bytes;
+
+    network_server_tls_shutdown_test_state()
+        : listener_fd(INVALID_SOCKET),
+          port(0),
+          accepted_count(0),
+          tryconnect_count(0),
+          tls_accept_count(0),
+          tls_accept_fail_count(0),
+          tls_stop_count(0),
+          adapter_context_close_count(0),
+          connect_callback_count(0),
+          disconnect_callback_count(0),
+          handshake_recv_result(-2),
+          tls_accept_entered(false),
+          block_tls_stop_accept(false),
+          tls_stop_accept_entered(false),
+          release_tls_stop_accept(false),
+          session_event_socket(INVALID_SOCKET),
+          session(nullptr) {}
+};
+
+class network_server_tls_shutdown_test_protocol : public network_protocol {
+   public:
+    using network_protocol::read_stream;
+
+    return_t is_kind_of(void* stream, size_t stream_size) const override {
+        return (nullptr != stream && 0 != stream_size) ? errorcode_t::success : errorcode_t::more_data;
+    }
+
+    return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr) override {
+        if ((nullptr == stream) || (nullptr == consumed_size) || (nullptr == state)) {
+            return errorcode_t::invalid_parameter;
+        }
+        if (priority) {
+            *priority = 0;
+        }
+        if (0 == stream->size()) {
+            *consumed_size = 0;
+            *state = protocol_state_t::data;
+            return errorcode_t::more_data;
+        }
+        *consumed_size = stream->size();
+        *state = protocol_state_t::complete;
+        return errorcode_t::success;
+    }
+
+    const char* protocol_id() const override { return "network-server-tls-shutdown-probe"; }
+};
+
+class network_server_tls_shutdown_test_socket : public naive_tcp_server_socket {
+   public:
+    explicit network_server_tls_shutdown_test_socket(network_server_tls_shutdown_test_state* state) : _state(state) {}
+
+    return_t open(socket_context_t** handle, unsigned int family, uint16 port) override {
+        return_t ret = naive_tcp_server_socket::open(handle, family, port);
+        if (errorcode_t::success == ret && handle && *handle) {
+            sockaddr_in address = {};
+#if defined _WIN32 || defined _WIN64
+            int address_length = sizeof(address);
+#else
+            socklen_t address_length = sizeof(address);
+#endif
+            if (0 == getsockname((*handle)->fd, (sockaddr*)&address, &address_length)) {
+                _state->listener_fd.store((*handle)->fd);
+                _state->port.store(ntohs(address.sin_port));
+            } else {
+                ret = get_lasterror(-1);
+            }
+        }
+        return ret;
+    }
+
+    return_t close(socket_context_t* handle) override {
+        if (handle && _state) {
+            if (handle->fd != _state->listener_fd.load()) {
+                _state->adapter_context_close_count.fetch_add(1);
+            }
+        }
+        return server_socket::close(handle);
+    }
+
+    return_t accept(socket_t* client_socket, socket_t listen_socket, struct sockaddr* addr, socklen_t* addrlen) override {
+        return_t ret = naive_tcp_server_socket::accept(client_socket, listen_socket, addr, addrlen);
+        if (errorcode_t::success == ret) {
+            _state->accepted_count.fetch_add(1);
+            _state->changed.notify_all();
+        }
+        return ret;
+    }
+
+    return_t tls_accept(socket_context_t** handle, socket_t cli_socket) override {
+        _state->tls_accept_count.fetch_add(1);
+        {
+            std::lock_guard<std::mutex> guard(_state->lock);
+            _state->tls_accept_entered = true;
+        }
+        _state->changed.notify_all();
+
+        /*
+         * Mirror the production TLS adapter's nonblocking handshake loop.
+         * A blocking recv() is not reliably interrupted by shutdown(SD_BOTH)
+         * on Windows, which would make this test double unlike SSL_accept().
+         * Retry nonblocking reads around a bounded readiness wait so the
+         * shutdown-induced socket state is observed without a client write.
+         */
+#if defined _WIN32 || defined _WIN64
+        u_long nonblocking = 1;
+        if (0 != ioctlsocket(cli_socket, FIONBIO, &nonblocking)) {
+            _state->handshake_recv_result.store(-1);
+            return errorcode_t::disconnect;
+        }
+#else
+        int original_flags = fcntl(cli_socket, F_GETFL, 0);
+        if ((-1 == original_flags) || (0 != fcntl(cli_socket, F_SETFL, original_flags | O_NONBLOCK))) {
+            _state->handshake_recv_result.store(-1);
+            return errorcode_t::disconnect;
+        }
+#endif
+
+        char probe = 0;
+        int received = -1;
+        for (;;) {
+            received = (int)::recv(cli_socket, &probe, sizeof(probe), 0);
+            if (0 <= received) {
+                break;
+            }
+
+#if defined _WIN32 || defined _WIN64
+            int socket_error = WSAGetLastError();
+            bool would_block = (WSAEWOULDBLOCK == socket_error);
+            bool interrupted = (WSAEINTR == socket_error);
+#else
+            int socket_error = errno;
+            bool would_block = (EAGAIN == socket_error) || (EWOULDBLOCK == socket_error);
+            bool interrupted = (EINTR == socket_error);
+#endif
+            if (interrupted) {
+                continue;
+            }
+            if (false == would_block) {
+                break;
+            }
+
+            /*
+             * Use the shared socket readiness abstraction also used by the
+             * production OpenSSL handshake path. Timeout is only a polling
+             * interval here; retry recv() to observe shutdown state.
+             */
+            return_t wait_ret = hotplace::io::wait_socket(cli_socket, 100, hotplace::io::SOCK_WAIT_READABLE);
+            if (errorcode_t::timeout == wait_ret) {
+                continue;
+            }
+            if (errorcode_t::success != wait_ret) {
+                received = -1;
+                break;
+            }
+        }
+
+#if defined _WIN32 || defined _WIN64
+        nonblocking = 0;
+        ioctlsocket(cli_socket, FIONBIO, &nonblocking);
+#else
+        fcntl(cli_socket, F_SETFL, original_flags);
+#endif
+        _state->handshake_recv_result.store(received);
+        if (0 >= received) {
+            return errorcode_t::disconnect;
+        }
+
+        *handle = new socket_context_t(cli_socket, closesocket_ondestroy);
+        return errorcode_t::success;
+    }
+
+    return_t read(socket_context_t* handle, int mode, char* ptr_data, size_t size_data, size_t* cbread) override {
+        if ((nullptr == handle) || (nullptr == ptr_data) || (nullptr == cbread)) {
+            return errorcode_t::invalid_parameter;
+        }
+        *cbread = 0;
+
+        size_t wire_size = size_data;
+        if (0 != (mode & tls_io_flag_t::read_socket_recv)) {
+            return_t ret = naive_tcp_server_socket::read(handle, mode, ptr_data, size_data, &wire_size);
+            if (errorcode_t::success != ret) {
+                *cbread = wire_size;
+                return ret;
+            }
+        }
+
+        if (0 != (mode & tls_io_flag_t::read_bio_write)) {
+            try {
+                std::lock_guard<std::mutex> guard(_state->lock);
+                if (0 != wire_size) {
+                    _state->cleartext_bytes.insert(_state->cleartext_bytes.end(), ptr_data, ptr_data + wire_size);
+                }
+            } catch (const std::bad_alloc&) {
+                return errorcode_t::out_of_memory;
+            } catch (...) {
+                return errorcode_t::unexpected;
+            }
+            *cbread = wire_size;
+        }
+
+        if (0 != (mode & tls_io_flag_t::read_ssl_read)) {
+            std::lock_guard<std::mutex> guard(_state->lock);
+            if (_state->cleartext_bytes.empty()) {
+                return errorcode_t::empty;
+            }
+            size_t count = std::min(size_data, _state->cleartext_bytes.size());
+            std::copy_n(_state->cleartext_bytes.begin(), count, ptr_data);
+            _state->cleartext_bytes.erase(_state->cleartext_bytes.begin(), _state->cleartext_bytes.begin() + count);
+            *cbread = count;
+            return errorcode_t::success;
+        }
+
+        return (0 != (mode & (tls_io_flag_t::read_socket_recv | tls_io_flag_t::read_bio_write))) ? static_cast<return_t>(errorcode_t::success)
+                                                                                                  : static_cast<return_t>(errorcode_t::not_supported);
+    }
+
+    return_t tls_accept_fails(socket_t socket) override {
+        _state->tls_accept_fail_count.fetch_add(1);
+        return close_socket(socket, true, 0);
+    }
+
+    return_t tls_stop_accept() override {
+        _state->tls_stop_count.fetch_add(1);
+        if (_state->block_tls_stop_accept) {
+            std::unique_lock<std::mutex> guard(_state->lock);
+            _state->tls_stop_accept_entered = true;
+            _state->changed.notify_all();
+            _state->changed.wait(guard, [&]() { return _state->release_tls_stop_accept; });
+        }
+        return errorcode_t::success;
+    }
+
+    bool support_tls() const override { return true; }
+
+   private:
+    network_server_tls_shutdown_test_state* _state;
+};
+
+static return_t network_server_tls_shutdown_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* parameter) {
+    (void)data_count;
+    (void)callback_control;
+    network_server_tls_shutdown_test_state* state = static_cast<network_server_tls_shutdown_test_state*>(parameter);
+    if (nullptr != state) {
+        if (multiplexer_event_type_t::mux_tryconnect == type) {
+            state->tryconnect_count.fetch_add(1);
+            state->changed.notify_all();
+        } else if (multiplexer_event_type_t::mux_connect == type) {
+            netsocket_t* socket_info = (nullptr != data_array) ? static_cast<netsocket_t*>(data_array[0]) : nullptr;
+            {
+                std::lock_guard<std::mutex> guard(state->lock);
+                state->session_event_socket = (nullptr != socket_info) ? socket_info->get_event_socket() : INVALID_SOCKET;
+            }
+            state->connect_callback_count.fetch_add(1);
+            state->changed.notify_all();
+        } else if (multiplexer_event_type_t::mux_read == type) {
+            network_session* session = ((nullptr != data_array) && (data_count >= 4)) ? static_cast<network_session*>(data_array[3]) : nullptr;
+            if (nullptr != session) {
+                std::lock_guard<std::mutex> guard(state->lock);
+                if (nullptr == state->session) {
+                    session->addref();
+                    state->session = session;
+                }
+                state->changed.notify_all();
+            }
+        } else if (multiplexer_event_type_t::mux_disconnect == type) {
+            state->disconnect_callback_count.fetch_add(1);
+            state->changed.notify_all();
+        }
+    }
+    return errorcode_t::success;
+}
+
+
+static return_t test_network_server_tls_accept_shutdown_quiescence() {
+    return_t ret = errorcode_t::success;
+    network_server_tls_shutdown_test_state state;
+    network_server server;
+    network_server_tls_shutdown_test_socket* server_socket = new network_server_tls_shutdown_test_socket(&state);
+    network_multiplexer_context_t* handle = nullptr;
+    socket_t first_client = INVALID_SOCKET;
+    socket_t queued_client = INVALID_SOCKET;
+    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
+    std::atomic<bool> close_completed(false);
+    bool valid = true;
+
+    ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_shutdown_callback, &state);
+    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
+
+    if (valid) {
+        ret = server.event_loop_run(handle, 1);
+        valid = valid && (errorcode_t::success == ret);
+    }
+
+    if (valid) {
+        first_client = network_server_shutdown_connect(state.port.load());
+        valid = valid && (INVALID_SOCKET != first_client);
+    }
+
+    if (valid) {
+        std::unique_lock<std::mutex> guard(state.lock);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.tls_accept_entered; });
+    }
+
+    if (valid) {
+        queued_client = network_server_shutdown_connect(state.port.load());
+        valid = valid && (INVALID_SOCKET != queued_client);
+    }
+
+    if (valid) {
+        for (uint32 i = 0; (i < 500) && (2 != state.tryconnect_count.load()); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        valid = (2 == state.tryconnect_count.load()) && (2 == state.accepted_count.load());
+    }
+
+    std::thread closer;
+    if (nullptr != handle) {
+        closer = std::thread([&]() {
+            return_t close_ret = server.close(handle);
+            close_result.store((int32_t)close_ret);
+            close_completed.store(true);
+            state.changed.notify_all();
+        });
+
+        for (uint32 i = 0; (i < 500) && (false == close_completed.load()); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        if (false == close_completed.load()) {
+            /* Bound the regression even if shutdown fails to interrupt the adapter. */
+            if (INVALID_SOCKET != first_client) {
+#if defined _WIN32 || defined _WIN64
+                ::shutdown(first_client, SD_SEND);
+#else
+                ::shutdown(first_client, SHUT_WR);
+#endif
+            }
+            valid = false;
+        }
+    }
+
+    if (closer.joinable()) {
+        closer.join();
+    }
+
+    char received = 0;
+    auto first_peer_result = (INVALID_SOCKET != first_client) ? ::recv(first_client, &received, sizeof(received), 0) : -1;
+    auto queued_peer_result = (INVALID_SOCKET != queued_client) ? ::recv(queued_client, &received, sizeof(received), 0) : -1;
+    bool peers_closed = (0 >= first_peer_result) && (0 >= queued_peer_result);
+
+    network_server_shutdown_close_client(first_client);
+    network_server_shutdown_close_client(queued_client);
+    server_socket->release();
+
+    valid = valid && close_completed.load() && (0 == close_result.load());
+    valid = valid && (2 == state.accepted_count.load()) && (2 == state.tryconnect_count.load());
+    valid = valid && (1 == state.tls_accept_count.load()) && (2 == state.tls_accept_fail_count.load());
+    valid = valid && (1 == state.tls_stop_count.load()) && (0 == state.adapter_context_close_count.load());
+    valid = valid && (0 >= state.handshake_recv_result.load()) && peers_closed;
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "shutdown interrupts one in-flight TLS accept, closes the queued socket, and joins the TLS worker before context teardown");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+/*
+ * Keep one accepted Session alive while a second TLS accept is being quiesced.
+ * close() must mark the established Session RETIRING before tls_stop_accept()
+ * can block, so no new Send is admitted during that worker-shutdown interval.
+ */
+static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_quiescence() {
+    network_server_tls_shutdown_test_state state;
+    state.block_tls_stop_accept = true;
+    network_server server;
+    network_server_tls_shutdown_test_socket* server_socket = new network_server_tls_shutdown_test_socket(&state);
+    network_server_tls_shutdown_test_protocol protocol;
+    network_multiplexer_context_t* handle = nullptr;
+    socket_t first_client = INVALID_SOCKET;
+    socket_t second_client = INVALID_SOCKET;
+    network_session* session = nullptr;
+    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
+    std::atomic<bool> close_completed(false);
+    bool valid = true;
+
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_shutdown_callback, &state);
+    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
+    if (valid) {
+        ret = server.add_protocol(handle, &protocol);
+        valid = valid && (errorcode_t::success == ret);
+    }
+    if (valid) {
+        ret = server.consumer_loop_run(handle, 1);
+        valid = valid && (errorcode_t::success == ret);
+    }
+    if (valid) {
+        ret = server.event_loop_run(handle, 1);
+        valid = valid && (errorcode_t::success == ret);
+    }
+
+    if (valid) {
+        first_client = network_server_shutdown_connect(state.port.load());
+        valid = valid && (INVALID_SOCKET != first_client);
+    }
+    if (valid) {
+        const char handshake_byte = 'H';
+        valid = (1 == ::send(first_client, &handshake_byte, sizeof(handshake_byte), 0));
+    }
+    if (valid) {
+        std::unique_lock<std::mutex> guard(state.lock);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 1 == state.connect_callback_count.load(); });
+    }
+    if (valid) {
+        const char application_byte = 'R';
+        valid = (1 == ::send(first_client, &application_byte, sizeof(application_byte), 0));
+    }
+    if (valid) {
+        std::unique_lock<std::mutex> guard(state.lock);
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return nullptr != state.session; });
+        session = state.session;
+    }
+    if (valid) {
+        /* Receiving application data proves the Session admission callback boundary has completed. */
+        ret = session->send("before", 6);
+        valid = valid && (errorcode_t::success == ret);
+    }
+
+    if (valid) {
+        second_client = network_server_shutdown_connect(state.port.load());
+        valid = valid && (INVALID_SOCKET != second_client);
+    }
+    if (valid) {
+        for (uint32 i = 0; (i < 500) && (2 != state.tls_accept_count.load()); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        valid = valid && (2 == state.tls_accept_count.load());
+    }
+
+    std::thread closer;
+    if (nullptr != handle) {
+        closer = std::thread([&]() {
+            return_t close_ret = server.close(handle);
+            close_result.store((int32_t)close_ret);
+            close_completed.store(true);
+            state.changed.notify_all();
+        });
+
+        bool stop_accept_entered = false;
+        {
+            std::unique_lock<std::mutex> guard(state.lock);
+            stop_accept_entered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
+                return state.tls_stop_accept_entered || close_completed.load();
+            }) && state.tls_stop_accept_entered;
+        }
+        valid = valid && stop_accept_entered;
+
+        if (stop_accept_entered) {
+            /* Trigger a peer disconnect after manager retirement but before batch callbacks. */
+            network_server_shutdown_close_client(first_client);
+            first_client = INVALID_SOCKET;
+        }
+
+        if (stop_accept_entered && (nullptr != session)) {
+            ret = session->send("after", 5);
+            valid = valid && (errorcode_t::invalid_context == ret);
+        }
+
+        {
+            std::lock_guard<std::mutex> guard(state.lock);
+            state.release_tls_stop_accept = true;
+        }
+        state.changed.notify_all();
+    } else {
+        std::lock_guard<std::mutex> guard(state.lock);
+        state.release_tls_stop_accept = true;
+        state.changed.notify_all();
+    }
+
+    if (closer.joinable()) {
+        closer.join();
+    } else if (nullptr != handle) {
+        return_t close_ret = server.close(handle);
+        handle = nullptr;
+        valid = valid && (errorcode_t::success == close_ret);
+    }
+
+    if (nullptr != session) {
+        {
+            std::lock_guard<std::mutex> guard(state.lock);
+            state.session = nullptr;
+        }
+        session->release();
+        session = nullptr;
+    }
+    network_server_shutdown_close_client(first_client);
+    network_server_shutdown_close_client(second_client);
+    server_socket->release();
+
+    valid = valid && close_completed.load() && (0 == close_result.load());
+    valid = valid && (1 == state.connect_callback_count.load()) && (1 == state.disconnect_callback_count.load()) && (2 == state.tryconnect_count.load());
+    valid = valid && (2 == state.tls_accept_count.load()) && (1 == state.tls_accept_fail_count.load());
+    valid = valid && (1 == state.tls_stop_count.load()) && (1 == state.adapter_context_close_count.load());
+    valid = valid && (0 >= state.handshake_recv_result.load());
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "shutdown retires established Sessions before waiting for an in-flight TLS accept worker");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+
+
+#if defined _WIN32 || defined _WIN64
+struct network_server_startup_rollback_test_state {
+    std::atomic<uint32> listener_close_count;
+    std::atomic<uint32> tls_stop_count;
+    std::atomic<uint32> destroyed;
+    std::atomic<bool> fail_listener_close_once;
+
+    network_server_startup_rollback_test_state()
+        : listener_close_count(0), tls_stop_count(0), destroyed(0), fail_listener_close_once(false) {}
+};
+
+class network_server_startup_rollback_test_socket : public naive_tcp_server_socket {
+   public:
+    explicit network_server_startup_rollback_test_socket(network_server_startup_rollback_test_state* state) : _state(state) {}
+    ~network_server_startup_rollback_test_socket() override { _state->destroyed.fetch_add(1); }
+
+    return_t close(socket_context_t* handle) override {
+        if (handle) {
+            _state->listener_close_count.fetch_add(1);
+            if (_state->fail_listener_close_once.exchange(false)) {
+                return errorcode_t::unexpected;
+            }
+        }
+        return server_socket::close(handle);
+    }
+
+    bool support_tls() const override { return true; }
+
+    return_t tls_stop_accept() override {
+        _state->tls_stop_count.fetch_add(1);
+        return errorcode_t::success;
+    }
+
+   private:
+    network_server_startup_rollback_test_state* _state;
+};
+#endif
+static return_t network_server_tls_cleanup_callback(uint32 type, uint32 data_count, void* data_array[],
+                                                        CALLBACK_CONTROL* callback_control, void* parameter) {
+    (void)type;
+    (void)data_count;
+    (void)data_array;
+    (void)callback_control;
+    (void)parameter;
+    return errorcode_t::success;
+}
+
+#if defined _WIN32 || defined _WIN64
+struct network_server_tls_queue_close_test_state {
+    std::atomic<uint16> port;
+    std::atomic<uint32> tryconnect_count;
+    std::atomic<uint32> tls_accept_fail_calls;
+    std::atomic<uint32> raw_close_count;
+    std::atomic<uint32> listener_close_count;
+    std::atomic<uint32> tls_stop_count;
+    std::atomic<uint32> destroyed;
+    std::atomic<socket_t> retained_socket;
+
+    network_server_tls_queue_close_test_state()
+        : port(0), tryconnect_count(0), tls_accept_fail_calls(0), raw_close_count(0), listener_close_count(0), tls_stop_count(0), destroyed(0),
+          retained_socket(INVALID_SOCKET) {}
+};
+
+class network_server_tls_queue_close_test_socket : public naive_tcp_server_socket {
+   public:
+    explicit network_server_tls_queue_close_test_socket(network_server_tls_queue_close_test_state* state) : _state(state) {}
+    ~network_server_tls_queue_close_test_socket() override {
+        if (_state) {
+            _state->destroyed.fetch_add(1);
+        }
+    }
+
+    bool support_tls() const override { return true; }
+
+    return_t open(socket_context_t** handle, unsigned int family, uint16 port) override {
+        return_t ret = naive_tcp_server_socket::open(handle, family, port);
+        if (errorcode_t::success == ret && handle && *handle) {
+            sockaddr_in address = {};
+            int address_length = sizeof(address);
+            if (0 != getsockname((*handle)->fd, (sockaddr*)&address, &address_length)) {
+                return get_lasterror(-1);
+            }
+            _state->port.store(ntohs(address.sin_port));
+        }
+        return ret;
+    }
+
+    return_t close(socket_context_t* handle) override {
+        if (handle && _state) {
+            _state->listener_close_count.fetch_add(1);
+        }
+        return server_socket::close(handle);
+    }
+
+    return_t tls_accept_fails(socket_t socket) override {
+        if (_state && (0 == _state->tls_accept_fail_calls.fetch_add(1))) {
+            _state->retained_socket.store(socket);
+            return errorcode_t::unexpected;
+        }
+        if (_state) {
+            _state->raw_close_count.fetch_add(1);
+        }
+        return server_socket::tls_accept_fails(socket);
+    }
+
+    return_t tls_stop_accept() override {
+        if (_state) {
+            _state->tls_stop_count.fetch_add(1);
+        }
+        return errorcode_t::success;
+    }
+
+    void detach_state() { _state = nullptr; }
+
+   private:
+    network_server_tls_queue_close_test_state* _state;
+};
+
+static return_t network_server_tls_queue_close_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control,
+                                                         void* parameter) {
+    (void)data_count;
+    (void)data_array;
+    (void)callback_control;
+    network_server_tls_queue_close_test_state* state = static_cast<network_server_tls_queue_close_test_state*>(parameter);
+    if (state && (multiplexer_event_type_t::mux_tryconnect == type)) {
+        state->tryconnect_count.fetch_add(1);
+    }
+    return errorcode_t::success;
+}
+
+static return_t test_network_server_close_retries_after_queued_tls_socket_close_failure() {
+    network_server_tls_queue_close_test_state state;
+    network_server server;
+    network_server_tls_queue_close_test_socket* server_socket = new network_server_tls_queue_close_test_socket(&state);
+    network_multiplexer_context_t* handle = nullptr;
+    socket_t client = INVALID_SOCKET;
+    bool caller_reference = true;
+    bool valid = true;
+
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_queue_close_callback, &state);
+    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
+
+    /* Stop the TLS worker so the accepted socket remains in the pending queue. */
+    if (valid) {
+        ret = server.tls_accept_loop_break(handle, 1);
+        valid = valid && (errorcode_t::success == ret) && (1 == state.tls_stop_count.load());
+    }
+    if (valid) {
+        client = network_server_shutdown_connect(state.port.load());
+        valid = valid && (INVALID_SOCKET != client);
+    }
+    for (uint32 i = 0; valid && (i < 500) && (0 == state.tryconnect_count.load()); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    valid = valid && (1 == state.tryconnect_count.load());
+
+    if (valid) {
+        ret = server.close(handle);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
+        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == state.tls_accept_fail_calls.load()) &&
+                (0 == state.raw_close_count.load()) && (1 == state.listener_close_count.load()) && (0 == state.destroyed.load());
+    }
+
+    network_server_shutdown_close_client(client);
+    client = INVALID_SOCKET;
+
+    if (nullptr != handle) {
+        ret = server.close(handle);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
+        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && (2 == state.tls_accept_fail_calls.load()) &&
+                (1 == state.raw_close_count.load()) && (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
+    }
+
+    if (caller_reference) {
+        int remaining = server_socket->release();
+        caller_reference = false;
+        valid = valid && (0 == remaining) && (1 == state.destroyed.load());
+    }
+
+    /* Keep the fixture leak-free even when the assertion exposes the old behavior. */
+    if (INVALID_SOCKET != state.retained_socket.load() && (0 == state.raw_close_count.load())) {
+        network_server_shutdown_close_client(state.retained_socket.exchange(INVALID_SOCKET));
+    }
+    if (nullptr != handle) {
+        server_socket->detach_state();
+        server.close(handle);
+    }
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "failed close of a queued TLS socket preserves queue ownership and makes Server close retryable");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+#endif
+
+
+struct network_server_tls_handshake_close_test_state {
+    std::atomic<uint16> port;
+    std::atomic<bool> handshake_entered;
+    std::atomic<bool> receive_timeout_configured;
+    std::atomic<uint32> tls_accept_fail_calls;
+    std::atomic<uint32> raw_close_count;
+    std::atomic<uint32> listener_close_count;
+    std::atomic<uint32> tls_stop_count;
+    std::atomic<uint32> destroyed;
+
+    network_server_tls_handshake_close_test_state()
+        : port(0), handshake_entered(false), receive_timeout_configured(false), tls_accept_fail_calls(0), raw_close_count(0), listener_close_count(0),
+          tls_stop_count(0), destroyed(0) {}
+};
+
+class network_server_tls_handshake_close_test_socket : public naive_tcp_server_socket {
+   public:
+    explicit network_server_tls_handshake_close_test_socket(network_server_tls_handshake_close_test_state* state) : _state(state) {}
+    ~network_server_tls_handshake_close_test_socket() override {
+        if (_state) {
+            _state->destroyed.fetch_add(1);
+        }
+    }
+
+    bool support_tls() const override { return true; }
+
+    return_t open(socket_context_t** handle, unsigned int family, uint16 port) override {
+        return_t ret = naive_tcp_server_socket::open(handle, family, port);
+        if (errorcode_t::success == ret && handle && *handle) {
+            sockaddr_in address = {};
+#if defined _WIN32 || defined _WIN64
+            int address_length = sizeof(address);
+#else
+            socklen_t address_length = sizeof(address);
+#endif
+            if (0 != getsockname((*handle)->fd, (sockaddr*)&address, &address_length)) {
+                return get_lasterror(-1);
+            }
+            _state->port.store(ntohs(address.sin_port));
+        }
+        return ret;
+    }
+
+    return_t close(socket_context_t* handle) override {
+        if (handle && _state) {
+            _state->listener_close_count.fetch_add(1);
+        }
+        return server_socket::close(handle);
+    }
+
+    return_t tls_accept(socket_context_t** handle, socket_t socket) override {
+        (void)handle;
+        /*
+         * Model a TLS handshake waiting for peer input. The bounded receive
+         * keeps the fixture from hanging forever on Windows if shutdown()
+         * does not interrupt an outstanding blocking recv on this provider.
+         * close() still attempts to cancel the active socket before joining
+         * this Worker; the timeout is only a deterministic test fallback.
+         */
+#if defined _WIN32 || defined _WIN64
+        DWORD receive_timeout = 250;
+        int timeout_result = setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char*)&receive_timeout, sizeof(receive_timeout));
+#elif defined __linux__
+        timeval receive_timeout = {};
+        receive_timeout.tv_usec = 250000;
+        int timeout_result = setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char*)&receive_timeout, sizeof(receive_timeout));
+#endif
+        if (0 != timeout_result) {
+            return errorcode_t::unexpected;
+        }
+        if (_state) {
+            _state->receive_timeout_configured.store(true);
+            /*
+             * The test may begin close() as soon as handshake_entered is
+             * observed. Publish readiness only after SO_RCVTIMEO is configured
+             * so shutdown cannot race the fixture's setsockopt() call.
+             */
+            _state->handshake_entered.store(true);
+        }
+        char byte = 0;
+        recv(socket, &byte, 1, 0);
+        return errorcode_t::unexpected;
+    }
+
+    return_t tls_accept_fails(socket_t socket) override {
+        if (_state && (0 == _state->tls_accept_fail_calls.fetch_add(1))) {
+            return errorcode_t::unexpected;
+        }
+        if (_state) {
+            _state->raw_close_count.fetch_add(1);
+        }
+        return server_socket::tls_accept_fails(socket);
+    }
+
+    return_t tls_stop_accept() override {
+        if (_state) {
+            _state->tls_stop_count.fetch_add(1);
+        }
+        return errorcode_t::success;
+    }
+
+    void detach_state() { _state = nullptr; }
+
+   private:
+    network_server_tls_handshake_close_test_state* _state;
+};
+
+static return_t test_network_server_close_retries_after_active_tls_handshake_failure() {
+    network_server_tls_handshake_close_test_state state;
+    network_server server;
+    network_server_tls_handshake_close_test_socket* server_socket = new network_server_tls_handshake_close_test_socket(&state);
+    network_multiplexer_context_t* handle = nullptr;
+    socket_t client = INVALID_SOCKET;
+    bool valid = true;
+
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_cleanup_callback, nullptr);
+    valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
+
+#if defined __linux__
+    /*
+     * Linux accepts TCP connections from the Multiplexer Producer. Unlike the
+     * Windows Accept Worker, it is started explicitly through event_loop_run().
+     */
+    if (valid) {
+        ret = server.event_loop_run(handle, 1);
+        valid = valid && (errorcode_t::success == ret);
+    }
+#endif
+
+    if (valid) {
+        client = network_server_shutdown_connect(state.port.load());
+        valid = (INVALID_SOCKET != client);
+    }
+    for (uint32 i = 0; valid && (i < 500) && (false == state.handshake_entered.load()); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    valid = valid && state.handshake_entered.load();
+
+    /*
+     * The first cleanup pass interrupts the active handshake. Its Worker then
+     * fails tls_accept_fails(), publishes the raw socket to the Context retry
+     * queue, and exits. close() must join that Worker before its second pass.
+     */
+    if (valid) {
+        ret = server.close(handle);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
+        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && state.receive_timeout_configured.load() &&
+                (2 == state.tls_accept_fail_calls.load()) && (1 == state.raw_close_count.load()) &&
+                (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
+    }
+
+    network_server_shutdown_close_client(client);
+    if (nullptr != handle) {
+        server_socket->detach_state();
+        server.close(handle);
+    }
+    int release_result = server_socket->release();
+    valid = valid && (0 == release_result) && (1 == state.destroyed.load());
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "an active TLS handshake interrupted by shutdown transfers a failed raw-socket close to Context cleanup, which retries after Worker join");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+struct network_server_tls_accept_signal_test_state {
+    std::atomic<int> calls;
+    std::atomic<uint32> listener_close_count;
+    std::atomic<uint32> tls_stop_count;
+    std::atomic<uint32> destroyed;
+    network_server_tls_accept_signal_test_state() : calls(0), listener_close_count(0), tls_stop_count(0), destroyed(0) {}
+};
+
+class network_server_tls_accept_signal_test_socket : public naive_tcp_server_socket {
+   public:
+    explicit network_server_tls_accept_signal_test_socket(network_server_tls_accept_signal_test_state* state) : _state(state) {}
+    ~network_server_tls_accept_signal_test_socket() override {
+        if (_state) {
+            _state->destroyed.fetch_add(1);
+        }
+    }
+
+    bool support_tls() const override { return true; }
+
+    return_t close(socket_context_t* handle) override {
+        if (handle && _state) {
+            _state->listener_close_count.fetch_add(1);
+        }
+        return server_socket::close(handle);
+    }
+
+    return_t tls_stop_accept() override {
+        if (_state) {
+            _state->tls_stop_count.fetch_add(1);
+        }
+        return errorcode_t::success;
+    }
+
+    void detach_state() { _state = nullptr; }
+
+   private:
+    network_server_tls_accept_signal_test_state* _state;
+};
+
+static return_t network_server_tls_accept_signal_fail_once(void* parameter) {
+    network_server_tls_accept_signal_test_state* state = static_cast<network_server_tls_accept_signal_test_state*>(parameter);
+    return (0 == state->calls.fetch_add(1)) ? errorcode_t::unexpected : errorcode_t::success;
+}
+
+static return_t test_network_server_close_retries_after_tls_accept_signal_failure() {
+    network_server_tls_accept_signal_test_state state;
+    network_server server;
+    network_server_tls_accept_signal_test_socket* server_socket = new network_server_tls_accept_signal_test_socket(&state);
+    network_multiplexer_context_t* handle = nullptr;
+    bool caller_reference = true;
+    bool valid = true;
+
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_cleanup_callback, nullptr);
+    valid = valid && (errorcode_t::success == ret) && (nullptr != handle);
+
+    if (valid) {
+        ret = network_server_test_access::set_tls_accept_signal_test_hook(handle, network_server_tls_accept_signal_fail_once, &state);
+        valid = valid && (errorcode_t::success == ret);
+    }
+
+    if (valid) {
+        ret = server.close(handle);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
+        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == state.calls.load()) &&
+                (1 == state.listener_close_count.load()) && (0 == state.tls_stop_count.load()) && (0 == state.destroyed.load());
+    }
+
+    if (caller_reference) {
+        int remaining = server_socket->release();
+        caller_reference = false;
+        valid = valid && (1 == remaining) && (0 == state.destroyed.load());
+        if (0 == remaining) {
+            handle = nullptr;
+        }
+    }
+
+    if (nullptr != handle) {
+        ret = server.close(handle);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
+        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && (2 == state.calls.load()) &&
+                (1 == state.tls_stop_count.load()) && (1 == state.destroyed.load());
+    }
+
+    if (nullptr != handle) {
+        ret = server.close(handle);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
+    }
+
+    valid = valid && (nullptr == handle) && (false == caller_reference) && (1 == state.listener_close_count.load()) &&
+            (1 == state.tls_stop_count.load()) && (1 == state.destroyed.load());
+    if (nullptr != handle) {
+        server_socket->detach_state();
+    }
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "a failed TLS-Accept stop signal retains the Context and Server Socket until retry signals, joins, stops TLS acceptance, and releases ownership");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+#if defined _WIN32 || defined _WIN64
+static return_t test_network_server_open_rolls_back_partial_worker_start() {
+    network_server_startup_rollback_test_state state;
+    network_server_startup_rollback_test_socket* server_socket = new network_server_startup_rollback_test_socket(&state);
+    network_server server;
+    network_multiplexer_context_t* handle = nullptr;
+    thread_start_test_state start_state(2);
+
+    hotplace::thread_test_access::set_start_test_hook(thread_start_test_hook, &start_state);
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_cleanup_callback, nullptr);
+    hotplace::thread_test_access::set_start_test_hook(nullptr, nullptr);
+
+    const bool open_failed_without_retained_context = (errorcode_t::failed == ret) && (nullptr == handle);
+    if (nullptr != handle) {
+        if (errorcode_t::success == server.close(handle)) {
+            handle = nullptr;
+        }
+    }
+    bool valid = open_failed_without_retained_context && (nullptr == handle) && (2 == start_state.calls) &&
+                 (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
+
+    int release_result = (nullptr == handle) ? server_socket->release() : -1;
+    valid = valid && (0 == release_result) && (1 == state.destroyed.load());
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "TLS-Accept starts before the injected Accept start failure; open rollback stops and joins TLS-Accept, closes the listener, and releases the context reference");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+static return_t test_network_server_open_rollback_retains_context_when_close_fails() {
+    network_server_startup_rollback_test_state state;
+    state.fail_listener_close_once.store(true);
+    network_server_startup_rollback_test_socket* server_socket = new network_server_startup_rollback_test_socket(&state);
+    network_server server;
+    network_multiplexer_context_t* handle = nullptr;
+    thread_start_test_state start_state(2);
+
+    hotplace::thread_test_access::set_start_test_hook(thread_start_test_hook, &start_state);
+    return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_cleanup_callback, nullptr);
+    hotplace::thread_test_access::set_start_test_hook(nullptr, nullptr);
+
+    bool valid = (errorcode_t::unexpected == ret) && (nullptr != handle) && (2 == start_state.calls) &&
+                 (1 == state.listener_close_count.load()) && (0 == state.tls_stop_count.load()) && (0 == state.destroyed.load());
+
+    int caller_release = server_socket->release();
+    valid = valid && (1 == caller_release) && (0 == state.destroyed.load());
+
+    /*
+     * If the reference-count assertion failed, do not dereference the Server
+     * Socket through a possibly invalid retained Context during cleanup.
+     */
+    if ((nullptr != handle) && (0 < caller_release)) {
+        ret = server.close(handle);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
+    }
+    valid = valid && (errorcode_t::success == ret) && (nullptr == handle) &&
+            (2 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load()) && (1 == state.destroyed.load());
+
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "open rollback retains its Context and Server Socket reference when listener close fails, then retry joins TLS-Accept and completes cleanup");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+#endif
 }  // namespace net
 }  // namespace hotplace
 
@@ -626,4 +1726,13 @@ void testcase_gpt_loopback_tcp_network_server() {
     hotplace::net::testcase_network_server_https_raw_handoff();
     hotplace::net::testcase_network_server_https_connect_raw_handoff();
     hotplace::net::testcase_network_server_https_connect_raw_handoff_trial_server();
+#if defined _WIN32 || defined _WIN64
+    hotplace::net::test_network_server_close_retries_after_queued_tls_socket_close_failure();
+    hotplace::net::test_network_server_open_rolls_back_partial_worker_start();
+    hotplace::net::test_network_server_open_rollback_retains_context_when_close_fails();
+#endif
+    hotplace::net::test_network_server_close_retries_after_active_tls_handshake_failure();
+    hotplace::net::test_network_server_close_retries_after_tls_accept_signal_failure();
+    hotplace::net::test_network_server_tls_accept_shutdown_quiescence();
+    hotplace::net::test_network_server_shutdown_retires_sessions_before_tls_accept_quiescence();
 }

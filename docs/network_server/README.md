@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1153            │
-│ Source base : Revision 1153          │
+│ Edition 1 · Revision 1155            │
+│ Source base : Revision 1155          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
@@ -192,6 +192,8 @@ The current server context combines:
 - session event queue
 - accept control
 
+Concurrent server work is coordinated with mutexes and carried out by threads.
+
 Conceptually:
 
 ```text
@@ -328,6 +330,27 @@ The two queues have different responsibilities:
 ```
 
 The current source also gives the queue an explicit lifecycle. During shutdown, TLS accept workers are stopped and pending entries are drained/closed rather than being left outside the server lifecycle.
+
+The shutdown path preserves ownership across each asynchronous boundary. On Linux, stream Sessions are first snapshotted and unbound from epoll after operation admission closes, preventing repeated level-triggered HUP delivery against the manager map while callbacks are winding down. The listener is then closed, Accept/TLS-Accept work is stopped, and queued TLS sockets are cleaned up. A failed raw-socket close remains in a Context-owned retry queue; active handshake sockets are interrupted, but the handshake Worker remains their sole raw-socket owner. After TLS-Accept Workers join, a second cleanup pass retries sockets published by those Workers.
+
+Only after Listener and Accept/TLS-Accept quiescence does shutdown close Multiplexer operation admission and transfer Manager references into the persistent Retirement Container. Sessions enter retirement, disconnect callbacks are serialized against active Consumer callbacks, and Adapter contexts are retired. IOCP completions and Producer/Consumer Workers are drained before queue-owned references and Protocol registrations are released. The Multiplexer is the final backend lifetime gate; if its close fails, the Context and Server Socket/Adapter reference remain available for a later close retry.
+
+```mermaid
+flowchart TD
+    START["Close admission and Session operations"] --> EPOLL["Linux: unbind stream epoll registrations"]
+    EPOLL --> LISTENER["Close listener; stop Accept / TLS-Accept"]
+    LISTENER --> CLEAN1["Cleanup queued TLS sockets"]
+    CLEAN1 --> JOIN["Join TLS-Accept Workers"]
+    JOIN --> CLEAN2["Retry sockets published by Workers"]
+    CLEAN2 --> MUX["Close Multiplexer operation admission"]
+    MUX --> RETIRE["Transfer Manager refs; begin Session retirement"]
+    RETIRE --> CALLBACK["Disconnect callbacks / Adapter retirement"]
+    CALLBACK --> DRAIN["Drain IOCP completions and Producer / Consumer Workers"]
+    DRAIN --> RELEASE["Release queues and Protocol registrations"]
+    RELEASE --> CLOSE["Final Multiplexer close"]
+    CLOSE -->|failure| KEEP["Retain Context for close retry"]
+```
+
 
 Conceptually, the TCP/TLS path is therefore:
 

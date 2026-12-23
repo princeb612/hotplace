@@ -115,6 +115,13 @@ void test_tls13_certificate_verify_signature_failure() {
     tls_session unsupported_signer;
     unsupported_signer.get_tls_protection().set_tls_version(tls1_3);
     unsupported_signer.get_tls_protection().get_key().add(pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
+    auto unsupported_identity = std::make_shared<tls13_server_signature_identity_t>();
+    if (1 == EVP_PKEY_up_ref(pkey.get())) {
+        unsupported_identity->private_key = std::shared_ptr<const EVP_PKEY>(pkey.get(), [](const EVP_PKEY* value) -> void {
+            EVP_PKEY_free(const_cast<EVP_PKEY*>(value));
+        });
+        unsupported_signer.set_tls13_server_signature_identity(unsupported_identity);
+    }
     testable_tls_handshake_certificate_verify unsupported_handshake(&unsupported_signer);
     binary_t unsupported_body;
     return_t unsupported_ret = unsupported_handshake.write_for_test(from_server, unsupported_body);
@@ -299,3 +306,252 @@ void test_tls12_certificate_verify_requires_client_key_exchange() {
     _test_case.assert(0 == write_alert_count && write_alerts.empty(), __FUNCTION__, "do not queue an alert for local serialization failure");
     _test_case.assert(prior_status == write_session.get_session_status(), __FUNCTION__, "preserve local handshake state after serialization failure");
 }
+
+
+class testable_tls_handshake_certificate_writer : public tls_handshake_certificate {
+   public:
+    explicit testable_tls_handshake_certificate_writer(tls_session* session) : tls_handshake_certificate(session) {}
+    return_t write_for_test(tls_direction_t dir, binary_t& body) { return do_write_body(dir, body); }
+};
+
+static bool test_parse_tls13_server_certificate(const binary_t& body, X509_ptr& certificate) {
+    if (body.size() < 7) {
+        return false;
+    }
+
+    size_t pos = 0;
+    const size_t request_context_len = body[pos++];
+    if (request_context_len > body.size() - pos || body.size() - pos - request_context_len < 6) {
+        return false;
+    }
+    pos += request_context_len;
+
+    const uint32 certificates_len = (static_cast<uint32>(body[pos]) << 16) | (static_cast<uint32>(body[pos + 1]) << 8) | body[pos + 2];
+    pos += 3;
+    if ((certificates_len < 5) || (certificates_len > body.size() - pos)) {
+        return false;
+    }
+
+    const uint32 certificate_len = (static_cast<uint32>(body[pos]) << 16) | (static_cast<uint32>(body[pos + 1]) << 8) | body[pos + 2];
+    pos += 3;
+    if ((0 == certificate_len) || (certificate_len > certificates_len - 5) || (certificate_len > body.size() - pos)) {
+        return false;
+    }
+
+    const unsigned char* cursor = body.data() + pos;
+    certificate.reset(d2i_X509(nullptr, &cursor, certificate_len));
+    return certificate && (cursor == body.data() + pos + certificate_len);
+}
+
+static return_t test_tls13_registered_identity(tls_sigscheme_t expected_scheme, crypto_kty_t expected_type, const std::vector<tls_sigscheme_t>& offered,
+                                               bool verify_signature, const char* label) {
+    return_t ret = errorcode_t::success;
+    tls_session session;
+    session.get_tls_protection().set_tls_version(tls1_3);
+    auto& context = session.get_tls_protection().get_protection_context();
+    for (const auto scheme : offered) {
+        context.add_signature_algorithm(scheme);
+    }
+
+    testable_tls_handshake_certificate_writer certificate_writer(&session);
+    binary_t certificate_body;
+    ret = certificate_writer.write_for_test(from_server, certificate_body);
+    _test_case.test(ret, __FUNCTION__, "%s: serialize the selected TLS 1.3 Certificate", label);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    auto identity = session.get_tls13_server_signature_identity();
+    _test_case.assert(static_cast<bool>(identity), __FUNCTION__, "%s: cache one selected server identity", label);
+    if (!identity) {
+        return errorcode_t::handshake_failure;
+    }
+    if (!identity->certificate || !identity->private_key) {
+        return errorcode_t::missing_certificate;
+    }
+    _test_case.assert(identity->scheme == expected_scheme, __FUNCTION__, "%s: select the offered SignatureScheme", label);
+    if (kty_unknown != expected_type) {
+        _test_case.assert(identity->key_type == expected_type, __FUNCTION__, "%s: select the credential's exact key type", label);
+    }
+
+    X509_ptr emitted_certificate;
+    const bool certificate_parsed = test_parse_tls13_server_certificate(certificate_body, emitted_certificate);
+    _test_case.assert(certificate_parsed, __FUNCTION__, "%s: parse the leaf certificate from the emitted Certificate message", label);
+    if (false == certificate_parsed) {
+        return errorcode_t::bad_format;
+    }
+    _test_case.assert(0 == X509_cmp(emitted_certificate.get(), identity->certificate.get()), __FUNCTION__,
+                      "%s: Certificate uses the leaf certificate from the cached identity", label);
+
+    if (false == verify_signature) {
+        return ret;
+    }
+
+    testable_tls_handshake_certificate_verify verify_writer(&session);
+    binary_t verify_body;
+    ret = verify_writer.write_for_test(from_server, verify_body);
+    _test_case.test(ret, __FUNCTION__, "%s: serialize CertificateVerify with the cached identity", label);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+    if (verify_body.size() < 4) {
+        return errorcode_t::bad_format;
+    }
+
+    const tls_sigscheme_t emitted_scheme = static_cast<tls_sigscheme_t>((static_cast<uint16>(verify_body[0]) << 8) | verify_body[1]);
+    const uint16 signature_len = (static_cast<uint16>(verify_body[2]) << 8) | verify_body[3];
+    if ((verify_body.size() != (static_cast<size_t>(4) + signature_len)) || (emitted_scheme != expected_scheme)) {
+        _test_case.assert(false, __FUNCTION__, "%s: CertificateVerify emits the same selected SignatureScheme", label);
+        return errorcode_t::bad_format;
+    }
+
+    binary_t signature(verify_body.begin() + 4, verify_body.end());
+    EVP_PKEY_ptr public_key(X509_get_pubkey(emitted_certificate.get()));
+    if (!public_key) {
+        return errorcode_t::bad_format;
+    }
+
+    ret = verify_writer.verify_for_test(public_key.get(), from_server, emitted_scheme, signature);
+    _test_case.test(ret, __FUNCTION__, "%s: emitted CertificateVerify verifies with the emitted Certificate public key", label);
+    return ret;
+}
+
+void test_tls13_server_identity_selects_registered_credential_variants() {
+    // Scenario: Trial registers multiple server credentials under the same KIDs.
+    // Action: offer schemes in an order that differs from registration order and serialize Certificate/CertificateVerify.
+    // Expected: select the credential matching the first usable offered scheme and reuse the exact identity for both messages.
+    _test_case.begin("TLS 1.3 server identity selection preserves multi-algorithm Trial registrations");
+
+    auto tlsadvisor = tls_advisor::get_instance();
+    auto& registered = tlsadvisor->get_certs();
+    const size_t initial_registered_count = registered.size();
+
+    // Re-loading the same Trial certificate replaces its same-KID/same-NID public and private entries.
+    return_t reload_ret = load_certificate("server-ecdsa.crt", "server-ecdsa.key", nullptr);
+    _test_case.test(reload_ret, __FUNCTION__, "reload the same ECDSA Trial identity");
+    _test_case.assert(initial_registered_count == registered.size(), __FUNCTION__, "same-type Trial registration replaces rather than appends duplicates");
+
+    crypto_key loaded_certificates;
+    crypto_keychain certificate_loader;
+    return_t cert_ret = certificate_loader.load_file(&loaded_certificates, key_certfile, "server-ecdsa.crt", keydesc("single-cert"));
+    _test_case.test(cert_ret, __FUNCTION__, "load one certificate into a local crypto_key");
+    const size_t loaded_certificate_count = loaded_certificates.size();
+    cert_ret = certificate_loader.load_file(&loaded_certificates, key_certfile, "server-ecdsa.crt", keydesc("single-cert"));
+    _test_case.test(cert_ret, __FUNCTION__, "reload the same certificate into a local crypto_key");
+    _test_case.assert((1 == loaded_certificate_count) && (loaded_certificate_count == loaded_certificates.size()), __FUNCTION__,
+                      "crypto_keychain::load_cert replaces the same KID and NID");
+
+    // Other algorithm types registered under the same server KIDs must remain available.
+    _test_case.assert(nullptr != registered.find(KID_TLS_SERVER_CERTIFICATE_PRIVATE, kty_rsa, crypto_use_t::use_sig), __FUNCTION__,
+                      "preserve RSA registration while replacing ECDSA");
+    _test_case.assert(nullptr != registered.find(KID_TLS_SERVER_CERTIFICATE_PRIVATE, kty_rsapss, crypto_use_t::use_sig), __FUNCTION__,
+                      "preserve RSA-PSS registration while replacing ECDSA");
+    _test_case.assert(nullptr != registered.find(KID_TLS_SERVER_CERTIFICATE_PRIVATE, kty_ec, crypto_use_t::use_sig), __FUNCTION__,
+                      "retain ECDSA registration after replacement");
+    _test_case.assert(nullptr != registered.find(KID_TLS_SERVER_CERTIFICATE_PRIVATE, kty_mldsa, crypto_use_t::use_sig), __FUNCTION__,
+                      "preserve ML-DSA registration while replacing ECDSA");
+    _test_case.assert(nullptr != registered.find(KID_TLS_SERVER_CERTIFICATE_PRIVATE, kty_slhdsa, crypto_use_t::use_sig), __FUNCTION__,
+                      "preserve SLH-DSA registration while replacing ECDSA");
+
+    const size_t registered_count = registered.size();
+
+    // The sample TLS runner registers RSA, RSA-PSS, ECDSA, ML-DSA, and SLH-DSA
+    // through separate load_certificate() calls before dispatching the GPT tests.
+    auto advisor = crypto_advisor::get_instance();
+    const auto select_registered_scheme = [&](crypto_kty_t key_type) -> tls_sigscheme_t {
+        tls_sigscheme_t selected_scheme = tls_sigscheme_t::unknown;
+        registered.for_each([&](const crypto_key_object* item, void*) -> void {
+            if ((tls_sigscheme_t::unknown != selected_scheme) || (nullptr == item)) {
+                return;
+            }
+            const auto& desc = item->get_desc();
+            if ((desc.get_kid_str() != KID_TLS_SERVER_CERTIFICATE_PRIVATE) || (0 == (desc.get_use() & crypto_use_t::use_sig))) {
+                return;
+            }
+            hint_advisor_t key_hint;
+            advisor->hintof_pkey(item->get_pkey(), key_hint);
+            if (key_hint.kty != key_type) {
+                return;
+            }
+            auto scheme_hint = advisor->hintof_sig_nid(key_hint.nid);
+            if (scheme_hint) {
+                selected_scheme = scheme_hint->scheme;
+            }
+        });
+        return selected_scheme;
+    };
+
+    const tls_sigscheme_t ecdsa_scheme = select_registered_scheme(kty_ec);
+    _test_case.assert(tls_sigscheme_t::unknown != ecdsa_scheme, __FUNCTION__, "load and retain an ECDSA server credential");
+    if (tls_sigscheme_t::unknown != ecdsa_scheme) {
+        test_tls13_registered_identity(ecdsa_scheme, kty_ec, {ecdsa_scheme, tls_sigscheme_t::rsa_pss_rsae_sha256}, true,
+                                       "ECDSA offer wins even though RSA was registered first");
+    }
+    test_tls13_registered_identity(tls_sigscheme_t::rsa_pss_pss_sha256, kty_rsapss,
+                                   {tls_sigscheme_t::rsa_pss_pss_sha256, ecdsa_scheme}, true,
+                                   "RSASSA-PSS key selects the PSS-PSS scheme");
+    test_tls13_registered_identity(tls_sigscheme_t::rsa_pss_rsae_sha256, kty_rsa,
+                                   {tls_sigscheme_t::rsa_pkcs1_sha256, tls_sigscheme_t::rsa_pss_rsae_sha256}, true,
+                                   "TLS 1.3 skips RSA-PKCS1.5 and selects RSAE-PSS");
+
+    if (tls_sigscheme_t::unknown != ecdsa_scheme) {
+        tls_session ecdsa_session;
+        tls_session pss_session;
+        ecdsa_session.get_tls_protection().set_tls_version(tls1_3);
+        pss_session.get_tls_protection().set_tls_version(tls1_3);
+        ecdsa_session.get_tls_protection().get_protection_context().add_signature_algorithm(ecdsa_scheme);
+        pss_session.get_tls_protection().get_protection_context().add_signature_algorithm(tls_sigscheme_t::rsa_pss_pss_sha256);
+
+        testable_tls_handshake_certificate_writer ecdsa_writer(&ecdsa_session);
+        testable_tls_handshake_certificate_writer pss_writer(&pss_session);
+        binary_t ecdsa_body;
+        binary_t pss_body;
+        const return_t ecdsa_ret = ecdsa_writer.write_for_test(from_server, ecdsa_body);
+        const return_t pss_ret = pss_writer.write_for_test(from_server, pss_body);
+        _test_case.test(ecdsa_ret, __FUNCTION__, "select the ECDSA identity for the first TLS Session");
+        _test_case.test(pss_ret, __FUNCTION__, "select the RSA-PSS identity for the second TLS Session");
+        auto ecdsa_identity = ecdsa_session.get_tls13_server_signature_identity();
+        auto pss_identity = pss_session.get_tls13_server_signature_identity();
+        _test_case.assert(ecdsa_identity && (ecdsa_identity->scheme == ecdsa_scheme), __FUNCTION__, "retain the first Session's ECDSA identity");
+        _test_case.assert(pss_identity && (pss_identity->scheme == tls_sigscheme_t::rsa_pss_pss_sha256), __FUNCTION__,
+                          "retain the second Session's RSA-PSS identity");
+        _test_case.assert(ecdsa_session.get_tls13_server_signature_identity() == ecdsa_identity, __FUNCTION__,
+                          "selecting another Session's identity does not replace the first Session cache");
+    }
+
+    const auto select_registered_pqc_scheme = [&](crypto_kty_t key_type) -> tls_sigscheme_t {
+        return select_registered_scheme(key_type);
+    };
+
+    const tls_sigscheme_t mldsa_scheme = select_registered_pqc_scheme(kty_mldsa);
+    _test_case.assert(tls_sigscheme_t::unknown != mldsa_scheme, __FUNCTION__, "load and retain an ML-DSA server credential");
+    if (tls_sigscheme_t::unknown != mldsa_scheme) {
+        test_tls13_registered_identity(mldsa_scheme, kty_mldsa, {mldsa_scheme}, true, "select and use the registered ML-DSA parameter set");
+    }
+
+    const tls_sigscheme_t slhdsa_scheme = select_registered_pqc_scheme(kty_slhdsa);
+    _test_case.assert(tls_sigscheme_t::unknown != slhdsa_scheme, __FUNCTION__, "load and retain an SLH-DSA server credential");
+    if (tls_sigscheme_t::unknown != slhdsa_scheme) {
+        test_tls13_registered_identity(slhdsa_scheme, kty_slhdsa, {slhdsa_scheme}, true, "select and use the registered SLH-DSA parameter set");
+    }
+
+    if (tls_sigscheme_t::unknown != ecdsa_scheme) {
+        // Fatal reset drops only the selected per-session identity; global registrations remain available.
+        tls_session reset_session;
+        reset_session.get_tls_protection().set_tls_version(tls1_3);
+        reset_session.get_tls_protection().get_protection_context().add_signature_algorithm(ecdsa_scheme);
+        testable_tls_handshake_certificate_writer reset_writer(&reset_session);
+        binary_t reset_body;
+        return_t reset_ret = reset_writer.write_for_test(from_server, reset_body);
+        _test_case.test(reset_ret, __FUNCTION__, "select an identity before testing reset cleanup");
+        _test_case.assert(static_cast<bool>(reset_session.get_tls13_server_signature_identity()), __FUNCTION__, "publish the selected identity before reset");
+        reset_session.reset_session_status();
+        _test_case.assert(false == static_cast<bool>(reset_session.get_tls13_server_signature_identity()), __FUNCTION__, "fatal reset releases only the selected identity");
+        _test_case.assert(registered_count == registered.size(), __FUNCTION__, "fatal reset preserves the configured global credential registrations");
+        reset_session.get_tls_protection().get_protection_context().add_signature_algorithm(ecdsa_scheme);
+        binary_t reselected_body;
+        reset_ret = reset_writer.write_for_test(from_server, reselected_body);
+        _test_case.test(reset_ret, __FUNCTION__, "select a fresh identity after fatal reset");
+        _test_case.assert(static_cast<bool>(reset_session.get_tls13_server_signature_identity()), __FUNCTION__, "publish a new selected identity after reset");
+    }
+    }

@@ -168,80 +168,6 @@ class network_stream_prepare_lease_test_socket : public server_socket {
     std::string _prepared;
 };
 
-class network_session_tls_input_error_test_socket : public server_socket {
-   public:
-    network_session_tls_input_error_test_socket(bool& closed, bool& destroyed)
-        : _closed(closed), _destroyed(destroyed), _cleartext_reads(0), _cleartext_buffer(nullptr), _session(nullptr), _session_lock_reentry_completed(false) {}
-
-    void set_session(network_session* session) { _session = session; }
-    bool session_lock_reentry_completed() const { return _session_lock_reentry_completed; }
-
-    ~network_session_tls_input_error_test_socket() override { _destroyed = true; }
-
-    return_t close(socket_context_t* handle) override {
-        _closed = true;
-        delete handle;
-        return errorcode_t::success;
-    }
-
-    return_t read(socket_context_t* handle, int mode, char* data, size_t size, size_t* cbread) override {
-        if ((nullptr == handle) || (nullptr == data) || (nullptr == cbread)) {
-            return errorcode_t::invalid_parameter;
-        }
-        *cbread = 0;
-        (void)mode;
-        (void)size;
-#if defined __linux__
-        if (0 != (mode & tls_io_flag_t::read_socket_recv)) {
-            if (0 == size) {
-                return errorcode_t::invalid_parameter;
-            }
-            data[0] = 'W';
-            *cbread = 1;
-        }
-#endif
-        return errorcode_t::success;
-    }
-
-    return_t read_wire(socket_context_t* handle, char* wire_data, size_t wire_size) override {
-        if ((nullptr == handle) || (nullptr == wire_data && 0 != wire_size)) {
-            return errorcode_t::invalid_parameter;
-        }
-        return errorcode_t::success;
-    }
-
-    return_t read_cleartext(socket_context_t* handle, char* data, size_t size, size_t* cbread) override {
-        if ((nullptr == handle) || (nullptr == data) || (0 == size) || (nullptr == cbread)) {
-            return errorcode_t::invalid_parameter;
-        }
-        ++_cleartext_reads;
-        _cleartext_buffer = data;
-        /*
-         * This lookup takes the Session lock. Adapter processing must not hold
-         * that lock: a TLS callback can wait for Send completion while the
-         * completion path needs the same Session lock.
-         */
-        if (_session) {
-            _session_lock_reentry_completed = (nullptr != _session->get_http2_session());
-        }
-        *cbread = 0;
-        return errorcode_t::disconnect;
-    }
-
-    bool support_tls() const override { return true; }
-    int socket_type() const override { return SOCK_STREAM; }
-    int cleartext_reads() const { return _cleartext_reads; }
-    char* cleartext_buffer() const { return _cleartext_buffer; }
-
-   private:
-    bool& _closed;
-    bool& _destroyed;
-    int _cleartext_reads;
-    char* _cleartext_buffer;
-    network_session* _session;
-    bool _session_lock_reentry_completed;
-};
-
 static return_t test_network_session_plain_tcp_partial_write_continuation() {
     bool socket_closed = false;
     bool socket_destroyed = false;
@@ -338,65 +264,6 @@ static return_t test_network_server_native_wire_flush() {
                     "Network Server drains Session-owned Wire FIFO through native socket Send in FIFO order");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
-
-static return_t test_network_session_control_wire_managed_progression() {
-    int sockets[2] = {-1, -1};
-    int opened = ::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets);
-    bool socket_closed = false;
-    bool socket_destroyed = false;
-    bool valid = (0 == opened);
-
-    network_session_lifetime_test_socket* adapter = new network_session_lifetime_test_socket(socket_closed, socket_destroyed);
-    network_session* session = new network_session(adapter);
-    adapter->release();
-
-    io::multiplexer_epoll mplexer;
-    io::multiplexer_context_t* mplexer_handle = nullptr;
-    return_t ret = mplexer.open(&mplexer_handle, 1);
-    valid = valid && (errorcode_t::success == ret) && (nullptr != mplexer_handle);
-
-    sockaddr_storage_t address = {};
-    if (valid) {
-        ret = session->connected((handle_t)sockets[0], &address, new socket_context_t((socket_t)sockets[0], 0));
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        session->set_multiplexer(mplexer_handle);
-        ret = mplexer.bind(mplexer_handle, (handle_t)sockets[0], session);
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    const byte_t alert_wire[] = {'T', 'L', 'S', '-', 'A', 'L', 'E', 'R', 'T'};
-    binary_t wire(alert_wire, alert_wire + RTL_NUMBER_OF(alert_wire));
-    if (valid) {
-        ret = session->queue_control_wire(wire);
-        valid = valid && (errorcode_t::success == ret);
-    }
-    if (valid) {
-        ret = session->wait_control_wire();
-        valid = valid && (errorcode_t::success == ret);
-    }
-
-    char received[RTL_NUMBER_OF(alert_wire)] = {};
-    int received_size = (0 == opened) ? (int)::recv(sockets[1], received, sizeof(received), MSG_WAITALL) : -1;
-    valid = valid && (RTL_NUMBER_OF(alert_wire) == received_size) && (0 == std::memcmp(received, alert_wire, RTL_NUMBER_OF(alert_wire))) &&
-            session->getwire_stream()->get_send_queue().empty();
-
-    if (mplexer_handle) {
-        mplexer.unbind(mplexer_handle, (handle_t)sockets[0], session);
-        mplexer.close(mplexer_handle);
-    }
-    int session_release = session->release();
-    valid = valid && (0 == session_release) && socket_closed && socket_destroyed;
-    if (0 == opened) {
-        ::close(sockets[0]);
-        ::close(sockets[1]);
-    }
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "Trial control ciphertext is queued on the Session Wire FIFO, sent by Network Server, and acknowledged only after drain");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
 #endif
 
 static return_t test_network_session_send_disposition_settlement() {
@@ -430,15 +297,15 @@ static return_t test_network_session_send_disposition_settlement() {
 
     bool abort_socket_closed = false;
     bool abort_socket_destroyed = false;
-    network_session_tls_output_test_socket* abort_socket = new network_session_tls_output_test_socket(abort_socket_closed, abort_socket_destroyed);
+    network_session_lifetime_test_socket* abort_socket = new network_session_lifetime_test_socket(abort_socket_closed, abort_socket_destroyed);
     socket_context_t* abort_context = new socket_context_t((socket_t)1, 0);
     network_wire_stream* pending_wire = nullptr;
     ret = abort_context->ensure_wire_stream(&pending_wire);
     valid = valid && (errorcode_t::success == ret) && (nullptr != pending_wire);
-    binary_t pending_ciphertext;
-    pending_ciphertext.push_back('C');
+    binary_t pending_wire_data;
+    pending_wire_data.push_back('C');
     if (pending_wire) {
-        ret = pending_wire->enqueue_send(std::move(pending_ciphertext));
+        ret = pending_wire->enqueue_send(std::move(pending_wire_data));
         valid = valid && (errorcode_t::success == ret);
     }
     network_session* abort_session = new network_session(abort_socket);
@@ -461,10 +328,10 @@ static return_t test_network_session_send_disposition_settlement() {
     valid = valid && (errorcode_t::invalid_context == ret);
 
     ret = abort_session->send("", 0);
-    valid = valid && (errorcode_t::success == ret) && abort_socket->plaintext().empty() && (0 == abort_socket->flush_count());
+    valid = valid && (errorcode_t::success == ret) && (false == abort_session->getwire_stream()->ready());
     drained = false;
     ret = abort_session->flush_send(&drained);
-    valid = valid && (errorcode_t::disconnect == ret) && (false == drained) && abort_socket->plaintext().empty() && (0 == abort_socket->flush_count());
+    valid = valid && (errorcode_t::disconnect == ret) && (false == drained) && (false == abort_session->getwire_stream()->ready());
     const char* wire_data = nullptr;
     size_t wire_size = 0;
     if (pending_wire) {
@@ -785,24 +652,6 @@ static return_t test_network_stream_prepare_lease_reentrancy() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
-/*
- * The Network Session advances plaintext ownership independently from adapter
- * wire delivery. The selected TLS adapter retains ciphertext and reports the
- * pending state through flush_send(); a later continuation drains it.
- *
- *   Protocol FIFO [A] [B] + application send [!]
- *                    |
- *                    v
- *       network_stream
- *                    |
- *                    v
- *          TLS adapter accepts A, B, !
- *                    |
- *                    v
- *       adapter ciphertext remains pending
- *                    |
- *        flush_send() -> drained
- */
 #if defined _WIN32 || defined _WIN64
 static return_t test_network_session_iocp_send_operation_storage() {
     socket_context_t context((socket_t)INVALID_SOCKET, 0);
@@ -820,7 +669,7 @@ static return_t test_network_session_iocp_send_operation_storage() {
 static return_t test_network_session_prepare_output_default_contract() {
     bool socket_closed = false;
     bool socket_destroyed = false;
-    network_session_tls_output_test_socket* socket = new network_session_tls_output_test_socket(socket_closed, socket_destroyed);
+    network_session_lifetime_test_socket* socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed);
     socket_context_t* context = new socket_context_t((socket_t)1, 0);
     size_t prepared = 99;
 
@@ -856,196 +705,11 @@ static return_t test_network_session_prepare_output_default_contract() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
-static return_t test_network_session_tls_adapter_output_continuation() {
-    bool socket_closed = false;
-    bool socket_destroyed = false;
-    network_session_tls_output_test_socket* socket = new network_session_tls_output_test_socket(socket_closed, socket_destroyed);
-    network_session* session = new network_session(socket);
-    socket->release();
-
-    sockaddr_storage_t address = {};
-    return_t ret = session->connected((handle_t)1, &address, new socket_context_t((socket_t)1, 0));
-    bool valid = (errorcode_t::success == ret);
-
-    const byte_t first[] = {'A'};
-    const byte_t second[] = {'B'};
-    ret = session->queue_send(first, RTL_NUMBER_OF(first));
-    valid = valid && (errorcode_t::success == ret);
-    ret = session->queue_send(second, RTL_NUMBER_OF(second));
-    valid = valid && (errorcode_t::success == ret);
-
-    ret = session->send("!", 1);
-    valid = valid && (errorcode_t::success == ret) && ("AB!" == socket->plaintext()) && (1 == socket->flush_count());
-
-    bool drained = false;
-    ret = session->flush_send(&drained);
-    valid = valid && (errorcode_t::success == ret) && drained && (2 == socket->flush_count());
-
-    int session_release = session->release();
-    valid = valid && (0 == session_release) && socket_closed && socket_destroyed;
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "TLS adapter accepts plaintext in FIFO order and exposes retained ciphertext through explicit flush continuation");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-#if defined _WIN32 || defined _WIN64
-static return_t test_network_session_iocp_adapter_prepare_without_session_lock() {
-    bool closed = false;
-    bool destroyed = false;
-    network_session_tls_output_test_socket* socket = new network_session_tls_output_test_socket(closed, destroyed);
-    network_session* session = new network_session(socket);
-    socket->release();
-
-    sockaddr_storage_t address = {};
-    return_t ret = session->connected((handle_t)1, &address, new socket_context_t((socket_t)1, 0));
-    bool valid = (errorcode_t::success == ret);
-    socket->set_session(session);
-
-    const byte_t plaintext[] = {'i', 'o', 'c', 'p'};
-    if (valid) {
-        ret = session->getnetwork_stream()->enqueue_send(plaintext, RTL_NUMBER_OF(plaintext));
-        valid = (errorcode_t::success == ret);
-    }
-
-    const char* wire_data = nullptr;
-    size_t wire_size = 0;
-    bool close_session = false;
-    if (valid) {
-        ret = network_session_iocp_test_access::prepare(session, &wire_data, &wire_size, &close_session);
-        valid = (errorcode_t::empty == ret) && (nullptr == wire_data) && (0 == wire_size) && (false == close_session) && socket->session_lock_reentry_completed() &&
-                ("iocp" == socket->plaintext());
-    }
-
-    int session_release = session->release();
-    valid = valid && (0 == session_release) && closed && destroyed;
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "IOCP Adapter preparation runs after the Session reservation lock is released and permits reentrant Session lookup");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-#endif
-
-#if defined __linux__
-static return_t test_network_session_adapter_prepare_without_session_lock() {
-    bool closed = false;
-    bool destroyed = false;
-    network_session_tls_output_test_socket* socket = new network_session_tls_output_test_socket(closed, destroyed);
-    network_session_manager manager;
-    sockaddr_storage_t address = {};
-    network_session* session = nullptr;
-
-    return_t connected = manager.connected((handle_t)42, &address, socket, new socket_context_t((socket_t)42), &session);
-    bool valid = (errorcode_t::success == connected) && (nullptr != session);
-    if (valid) {
-        socket->set_session(session);
-        return_t sent = session->send("lock", 4);
-        valid = (errorcode_t::success == sent) && socket->session_lock_reentry_completed() && ("lock" == socket->plaintext());
-    }
-
-    network_session* manager_reference = nullptr;
-    if (session) {
-        return_t removed = manager.ready_to_close((handle_t)42, &manager_reference);
-        valid = valid && (errorcode_t::success == removed) && (session == manager_reference);
-    }
-    if (manager_reference) {
-        manager_reference->release();
-    }
-    valid = valid && closed;
-    socket->release();
-    valid = valid && destroyed;
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "outbound Adapter preparation can re-enter a Session-owned lookup without holding the Session lock");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-#endif
-
-static return_t test_network_session_tls_input_error_propagation() {
-    bool socket_closed = false;
-    bool socket_destroyed = false;
-    network_session_tls_input_error_test_socket* socket = new network_session_tls_input_error_test_socket(socket_closed, socket_destroyed);
-    network_session* session = new network_session(socket);
-    socket->release();
-
-    sockaddr_storage_t address = {};
-    return_t ret = session->connected((handle_t)1, &address, new socket_context_t((socket_t)1, 0));
-    bool valid = (errorcode_t::success == ret);
-    socket->set_session(session);
-
-    t_mlfq<network_session> queue;
-    byte_t wire[] = {'W'};
-    ret = session->produce(&queue, wire, RTL_NUMBER_OF(wire));
-    valid = valid && (errorcode_t::success == ret) && session->getwire_stream()->ready();
-
-    netstream_data* output = nullptr;
-    ret = session->consume(nullptr, &output);
-    while (output) {
-        netstream_data* temp = output;
-        output = output->next();
-        temp->release();
-    }
-    valid = valid && (errorcode_t::disconnect == ret) && (1 == socket->cleartext_reads()) && socket->session_lock_reentry_completed() &&
-            (nullptr != socket->cleartext_buffer()) && (socket->cleartext_buffer() != session->get_buffer()->bin.data()) &&
-            (false == session->getwire_stream()->ready()) && (false == session->getnetwork_stream()->ready());
-
-    /*
-     * produce() transfers a Session work reference to the queue. This test
-     * consumes the work synchronously, so retire the queued reference too.
-     */
-    int priority = 0;
-    network_session* queued_session = nullptr;
-    return_t queue_ret = queue.pop(&priority, &queued_session, 0);
-    valid = valid && (errorcode_t::success == queue_ret) && (session == queued_session);
-    if (queued_session) {
-        queued_session->release();
-    }
-
-    int session_release = session->release();
-    valid = valid && (0 == session_release) && socket_closed && socket_destroyed;
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "deferred TLS cleartext uses storage separate from the re-armed socket Receive buffer and propagates adapter errors");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
-static return_t test_network_session_tls_close_after_flush() {
-    bool socket_closed = false;
-    bool socket_destroyed = false;
-    network_session_tls_output_test_socket* socket = new network_session_tls_output_test_socket(socket_closed, socket_destroyed);
-    network_session* session = new network_session(socket);
-    socket->release();
-
-    sockaddr_storage_t address = {};
-    return_t ret = session->connected((handle_t)1, &address, new socket_context_t((socket_t)1, 0));
-    bool valid = (errorcode_t::success == ret);
-    const byte_t first[] = {'A'};
-    const byte_t second[] = {'B'};
-    ret = session->queue_send(first, RTL_NUMBER_OF(first));
-    valid = valid && (errorcode_t::success == ret);
-    ret = session->queue_send(second, RTL_NUMBER_OF(second));
-    valid = valid && (errorcode_t::success == ret);
-    ret = session->queue_close_after_flush();
-    valid = valid && (errorcode_t::success == ret);
-
-    ret = session->send("", 0);
-    valid = valid && (errorcode_t::success == ret) && ("AB" == socket->plaintext()) && (1 == socket->flush_count());
-    bool drained = true;
-    ret = session->flush_send(&drained);
-    valid = valid && (errorcode_t::disconnect == ret) && drained && (2 == socket->flush_count());
-    valid = valid && (0 == session->release()) && socket_closed && socket_destroyed;
-
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "TLS close-after-flush waits for the adapter-owned ciphertext queue to drain");
-    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
-}
-
 void testcase_network_session_send() {
     _test_case.begin("network session output");
     test_network_session_plain_tcp_partial_write_continuation();
 #if defined __linux__
     test_network_server_native_wire_flush();
-    test_network_session_control_wire_managed_progression();
 #endif
     test_network_session_send_disposition_settlement();
     test_network_wire_stream_send_fifo_partial_flush();
@@ -1056,13 +720,4 @@ void testcase_network_session_send() {
     test_network_session_iocp_send_operation_storage();
 #endif
     test_network_session_prepare_output_default_contract();
-    test_network_session_tls_adapter_output_continuation();
-#if defined _WIN32 || defined _WIN64
-    test_network_session_iocp_adapter_prepare_without_session_lock();
-#endif
-#if defined __linux__
-    test_network_session_adapter_prepare_without_session_lock();
-#endif
-    test_network_session_tls_input_error_propagation();
-    test_network_session_tls_close_after_flush();
 }

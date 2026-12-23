@@ -22,6 +22,16 @@ enum multiplexer_type_t {
     mux_type_kqueue = 3,         /* Mac, FreeBSD */
 };
 
+enum multiplexer_lifecycle_state_t {
+    multiplexer_lifecycle_created = 0,
+    multiplexer_lifecycle_running = 1,
+    multiplexer_lifecycle_quiescing = 2,
+    multiplexer_lifecycle_draining = 3,
+    multiplexer_lifecycle_stopping = 4,
+    multiplexer_lifecycle_stopped = 5,
+    multiplexer_lifecycle_closed = 6,
+};
+
 enum multiplexer_event_type_t {
     mux_tryconnect = 0,      /* try to sslaccept */
     mux_connect = 1,         /* stream connected */
@@ -37,6 +47,45 @@ typedef struct {
 typedef struct {
 } multiplexer_controller_context_t;
 
+class multiplexer_operation_lease {
+   public:
+    multiplexer_operation_lease() : _context(nullptr), _release(nullptr) {}
+    ~multiplexer_operation_lease() { reset(); }
+    multiplexer_operation_lease(const multiplexer_operation_lease&) = delete;
+    multiplexer_operation_lease& operator=(const multiplexer_operation_lease&) = delete;
+    multiplexer_operation_lease(multiplexer_operation_lease&& other) noexcept : _context(other._context), _release(other._release) {
+        other._context = nullptr;
+        other._release = nullptr;
+    }
+    multiplexer_operation_lease& operator=(multiplexer_operation_lease&& other) noexcept {
+        if (this != &other) {
+            reset();
+            _context = other._context;
+            _release = other._release;
+            other._context = nullptr;
+            other._release = nullptr;
+        }
+        return *this;
+    }
+    bool valid() const { return (nullptr != _context) && (nullptr != _release); }
+    void reset() {
+        multiplexer_context_t* context = _context;
+        void (*release)(multiplexer_context_t*) = _release;
+        _context = nullptr;
+        _release = nullptr;
+        if (release) release(context);
+    }
+   private:
+    friend class multiplexer_iocp;
+    friend class multiplexer_epoll;
+    void acquire(multiplexer_context_t* context, void (*release)(multiplexer_context_t*)) {
+        _context = context;
+        _release = release;
+    }
+    multiplexer_context_t* _context;
+    void (*_release)(multiplexer_context_t*);
+};
+
 /**
  * @breif   windows iocp
  * @example
@@ -45,8 +94,8 @@ typedef struct {
  *          svr_socket = WSASocket (family, type, proto, nullptr, 0, WSA_FLAG_OVERLAPPED);
  *          mplexer.open (&handle, 0);
  *
- *          // step.2 create network thread and then
- *          mplexer.event_loop_run (handle, svr_socket, producer_routine, param);
+ *          // step.2 create a thread outside Multiplexer, then run the event loop on it
+ *          mplexer.event_loop_run (handle, producer_routine, param);
  *
  *          // step.3 accept and bind
  *          cli_socket = accept (svr_socket, ...)
@@ -91,6 +140,8 @@ class HOTPLACE_IO_API multiplexer_iocp {
      * @return  error code (see error.hpp)
      */
     return_t close(multiplexer_context_t* handle);
+    return_t acquire_operation(multiplexer_context_t* handle, multiplexer_operation_lease* lease);
+    return_t request_shutdown(multiplexer_context_t* handle);
     /**
      * @brief   bind
      * @param[in] handle - (multiplexer_context_t*) Multiplexer context.
@@ -110,7 +161,7 @@ class HOTPLACE_IO_API multiplexer_iocp {
     /**
      * @brief   loop
      * @param[in] handle - (multiplexer_context_t*)
-     * @param[in] listenfd - (handle_t) reserved, ignore
+     * @note    The legacy overload accepting listenfd remains for source compatibility.
      * @param[in] callback_routine - (TYPE_CALLBACK_HANDLEREXV)
      * @param[in] user_context - (void*)
      * @return  error code (see error.hpp)
@@ -119,11 +170,19 @@ class HOTPLACE_IO_API multiplexer_iocp {
      *   // see post method
      *   return_t producer_routine (uint32 type, uint32 count, void* data[], CALLBACK_CONTROL* control, void* user_context)
      */
-    return_t event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV callback_routine, void* user_context);
+    return_t event_loop_run(multiplexer_context_t* handle, TYPE_CALLBACK_HANDLEREXV callback_routine, void* user_context);
+    /** Retrieve the backend lifecycle state under its lifecycle gate. */
+    return_t get_lifecycle_state(multiplexer_context_t* handle, multiplexer_lifecycle_state_t* state);
+
+    /** Legacy source-compatible overload; listenfd is ignored and has no backend meaning. */
+    return_t event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV callback_routine, void* user_context) {
+        (void)listenfd;
+        return event_loop_run(handle, callback_routine, user_context);
+    }
     /**
      * @brief   break event_loop_run method
      * @param[in] handle - (multiplexer_context_t*)
-     * @param[in] token_handle - (arch_t* optional) thread-id, if nullptr all event_loop_run stop
+     * @param[in] token_handle - (arch_t* optional) event-loop token, if nullptr all event loops stop
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break(multiplexer_context_t* handle, arch_t* token_handle = nullptr);
@@ -131,8 +190,8 @@ class HOTPLACE_IO_API multiplexer_iocp {
      * @brief   break event_loop_run method
      * @param[in] handle - (multiplexer_context_t*)
      * @param[in] concurrent - (size_t) number of event loops to stop; requests
-     *                          also cover loops whose worker has started but
-     *                          has not registered its controller token yet.
+     *                          also cover loops that have started but
+     *                          have not registered their controller token yet.
      *                          Already-broken registrations satisfy repeated
      *                          requests and do not cause additional loops to stop
      * @return  error code (see error.hpp)
@@ -165,6 +224,9 @@ class HOTPLACE_IO_API multiplexer_iocp {
      */
     multiplexer_type_t type() const;
 
+   private:
+    static void release_operation_lease(multiplexer_context_t* handle);
+
    protected:
 };
 
@@ -177,8 +239,8 @@ class HOTPLACE_IO_API multiplexer_iocp {
  *    mplexer.open (&handle, 1024);
  *    mplexer.bind (handle, svr_socket, nullptr);
  *
- *    // step.2 create network thread and then
- *    mplexer.event_loop_run (handle, svr_socket, producer_routine, param);
+ *    // step.2 create a thread outside Multiplexer, then run the event loop on it
+ *    mplexer.event_loop_run (handle, producer_routine, param);
  *
  *    // step.3 accept and bind
  *    cli_socket = accept
@@ -218,6 +280,8 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @return  error code (see error.hpp)
      */
     return_t close(multiplexer_context_t* handle);
+    return_t acquire_operation(multiplexer_context_t* handle, multiplexer_operation_lease* lease);
+    return_t request_shutdown(multiplexer_context_t* handle);
     /**
      * @brief   bind
      * @param[in] handle - (multiplexer_context_t*) handle
@@ -240,7 +304,7 @@ class HOTPLACE_IO_API multiplexer_epoll {
     /**
      * @brief loop
      * @param[in] handle - (multiplexer_context_t*)
-     * @param[in] listenfd - (handle_t)
+     * @note    The legacy overload accepting listenfd remains for source compatibility.
      * @param[in] lpfnEventHandler - (TYPE_CALLBACK_HANDLEREXV)
      *              data[0] multiplexer_epoll handle
      *              data[1] eventsource depends on multiplexer_event_type_t
@@ -250,11 +314,18 @@ class HOTPLACE_IO_API multiplexer_epoll {
      * @return  error code (see error.hpp)
      * @reamrks
      */
-    return_t event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV lpfnEventHandler, void* user_context);
+    return_t event_loop_run(multiplexer_context_t* handle, TYPE_CALLBACK_HANDLEREXV lpfnEventHandler, void* user_context);
+    /** Retrieve the backend lifecycle state under its lifecycle gate. */
+    return_t get_lifecycle_state(multiplexer_context_t* handle, multiplexer_lifecycle_state_t* state);
+    /** Legacy source-compatible overload; listenfd is ignored and has no backend meaning. */
+    return_t event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV lpfnEventHandler, void* user_context) {
+        (void)listenfd;
+        return event_loop_run(handle, lpfnEventHandler, user_context);
+    }
     /**
      * @brief   break event_loop_run method
      * @param[in] handle - (multiplexer_context_t*)
-     * @param[in] token_handle - (arch_t* optional) thread-id, if nullptr all event_loop_run stop
+     * @param[in] token_handle - (arch_t* optional) event-loop token, if nullptr all event loops stop
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break(multiplexer_context_t* handle, arch_t* token_handle = nullptr);
@@ -289,6 +360,9 @@ class HOTPLACE_IO_API multiplexer_epoll {
      */
     multiplexer_type_t type() const;
 
+   private:
+    static void release_operation_lease(multiplexer_context_t* handle);
+
    protected:
 };
 
@@ -314,9 +388,9 @@ class HOTPLACE_IO_API multiplexer_controller {
     return_t close(multiplexer_controller_context_t* handle);
 
     /**
-     * @brief   run (only one run per thread)
+     * @brief   run one event loop on the calling thread
      * @param[in] handle - (multiplexer_controller_context_t*) handle
-     * @param[out] token_handle - (arch_t*) token, thread id
+     * @param[out] token_handle - (arch_t*) token identifying this event-loop registration
      * @return  error code (see error.hpp)
      */
     return_t event_loop_new(multiplexer_controller_context_t* handle, arch_t* token_handle);
@@ -330,7 +404,7 @@ class HOTPLACE_IO_API multiplexer_controller {
     /**
      * @brief   stop all
      * @param[in] handle - (multiplexer_controller_context_t*) handle
-     * @param[in] concurrent - (size_t) number of concurrent threads
+     * @param[in] concurrent - (size_t) number of concurrent event loops
      * @return  error code (see error.hpp)
      */
     return_t event_loop_break_concurrent(multiplexer_controller_context_t* handle, size_t concurrent);

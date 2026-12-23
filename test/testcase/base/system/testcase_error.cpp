@@ -56,7 +56,38 @@ void test_return_t_assignment() {
 }
 #endif
 
+void test_return_t_conversion() {
+    _test_case.begin("return_t conversion");
+
+    return_t conditional_result = true ? return_t(errorcode_t::success) : return_t(errorcode_t::unexpected);
+    errorcode_t implicit_result = conditional_result;
+
+    _test_case.assert(errorcode_t::success == conditional_result, __FUNCTION__, "conditional operands are normalized to return_t");
+    _test_case.assert(errorcode_t::success == implicit_result, __FUNCTION__, "return_t implicitly converts to errorcode_t");
+    _test_case.assert(errorcode_t::unexpected != conditional_result, __FUNCTION__, "enum-left inequality compares return_t without an implicit enum conversion");
+    _test_case.assert(errorcode_t::success <= conditional_result, __FUNCTION__, "enum-left relational comparison is supported");
+    _test_case.assert(errorcode_t::unexpected > conditional_result, __FUNCTION__, "enum-left greater-than comparison is supported");
+    _test_case.assert(conditional_result == errorcode_t::success, __FUNCTION__, "return_t compares with errorcode_t on the right");
+    _test_case.assert(conditional_result != errorcode_t::unexpected, __FUNCTION__, "return_t inequality compares with errorcode_t on the right");
+}
+
+void test_return_t() {
+    _test_case.begin("return_t");
+    return_t ret = errorcode_t::success;
+#if defined _WIN32 || defined _WIN64
+    ret = WAIT_TIMEOUT;  // 258
+    _logger->writeln(ret.error_message());
+    _test_case.assert(258 == ret.code, __FUNCTION__, "code");
+#elif defined __linux__
+    ret = 62;  // etime
+    _logger->writeln(ret.error_message());
+    _test_case.assert(62 == ret.code, __FUNCTION__, "code");
+#endif
+}
+
 void testcase_error() {
+    test_return_t_conversion();
+    test_return_t();
 #if defined DEBUG
     test_return_t_assignment();
 #endif

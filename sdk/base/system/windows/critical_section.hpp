@@ -39,6 +39,8 @@ class HOTPLACE_BASE_API critical_section : public critical_section_t {
      */
     virtual void leave() { ::LeaveCriticalSection(&m_cs); }
 
+    bool try_enter() { return FALSE != ::TryEnterCriticalSection(&m_cs); }
+
     critical_section& operator=(const critical_section&) = delete;
 
    private:

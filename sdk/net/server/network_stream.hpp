@@ -40,12 +40,6 @@ class HOTPLACE_NET_API network_stream : public netstream_queue<network_protocol_
     return_t enqueue_send(const byte_t* data, size_t size);
     /** Reserve the FIFO head, prepare it through the Adapter outside the Send Queue lock, then settle its progress. */
     return_t flush_send(server_socket* adapter, socket_context_t* context, bool* drained, bool settle_disposition = false);
-    /* Legacy output-named wrappers retained for source compatibility. */
-    return_t enqueue_output_queue(send_queue<network_protocol_send_t>* staged) { return enqueue_send_queue(staged); }
-    return_t enqueue_output(const byte_t* data, size_t size) { return enqueue_send(data, size); }
-    return_t flush_output(server_socket* adapter, socket_context_t* context, bool* drained, bool settle_disposition = false) {
-        return flush_send(adapter, context, drained, settle_disposition);
-    }
     return_t peek_disposition(network_protocol_send_kind_t* disposition);
     return_t take_disposition(network_protocol_send_kind_t* disposition);
     return_t begin_async(const char** data, size_t* size);

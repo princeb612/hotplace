@@ -31,12 +31,24 @@ void test_keygen() {
     lambda_gen("Ed25519", "Ed25519 gen");
     lambda_gen("Ed448", "Ed448 gen");
 
+    const size_t size_before_replacement = key.size();
+    lambda_gen("rsaEncryption", "RSA gen");
+    _test_case.assert(size_before_replacement == key.size(), __FUNCTION__, "crypto_keygen::gen replaces the same KID and NID");
+    const size_t size_before_multi_type = key.size();
+    lambda_gen("rsaEncryption", "shared keygen KID");
+    lambda_gen("RSASSA-PSS", "shared keygen KID");
+    _test_case.assert((size_before_multi_type + 2) == key.size(), __FUNCTION__, "crypto_keygen::gen retains different key types under one KID");
+    lambda_gen("rsaEncryption", "shared keygen KID");
+    _test_case.assert((size_before_multi_type + 2) == key.size(), __FUNCTION__, "crypto_keygen::gen replaces only the repeated RSA type");
+
     // kty_okp, x25519, base16
+    const size_t size_before_build = key.size();
     crypto_keygen keygen_x25519(&key, "X25519");
-    keygen_x25519.set(keydesc("X25519"))
+    keygen_x25519.set(keydesc("X25519 gen"))
         .set("x", "7FFE91F5F932DAE92BE603F55FAC0F4C4C9328906EE550EDCB7F6F7626EBC07E")
         .set("d", "00a943daa2e38b2edbf0da0434eaaec6016fe25dcd5ecacbc07dc30300567655")
         .build();  // private key (x, d)
+    _test_case.assert(size_before_build == key.size(), __FUNCTION__, "crypto_keygen::build replaces the same KID and NID");
 
     // other testcases moved into "testvector_keygen.yml"
 
@@ -72,7 +84,6 @@ void test_keygen() {
     lambda_check(__FUNCTION__, NID_ED25519, "Ed25519 gen");
     lambda_check(__FUNCTION__, NID_X448, "X448 gen");
     lambda_check(__FUNCTION__, NID_ED448, "Ed448 gen");
-    lambda_check(__FUNCTION__, NID_X25519, "X25519");
 }
 
 void testcase_keygen() { test_keygen(); }

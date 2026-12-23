@@ -35,16 +35,10 @@ class HOTPLACE_NET_API network_wire_stream : public netstream_queue<binary_t> {
     return_t enqueue_send(const binary_t& wire);
     return_t enqueue_send(binary_t&& wire);
     return_t flush_send(const std::function<return_t(const char*, size_t, size_t*)>& sender, bool* drained);
-    /* Legacy output-named wrappers retained for source compatibility. */
-    return_t attach_output(socket_context_t* context) { return attach_send(context); }
-    return_t enqueue_output(const binary_t& wire) { return enqueue_send(wire); }
-    return_t enqueue_output(binary_t&& wire) { return enqueue_send(std::move(wire)); }
-    return_t flush_output(const std::function<return_t(const char*, size_t, size_t*)>& sender, bool* drained) { return flush_send(sender, drained); }
     return_t begin_async(const char** data, size_t* size);
     return_t complete_async(size_t transferred, bool succeeded, bool* drained);
     return_t complete_async(size_t transferred, bool succeeded, bool* drained, bool* discarded);
     void clear_send();
-    void clear_output() { clear_send(); }
 
    private:
     return_t transfer_send_from(network_wire_stream* source);

@@ -209,7 +209,9 @@ class HOTPLACE_CRYPTO_API crypto_key {
     ~crypto_key();
 
     /**
-     * @brief add
+     * @brief Append a key entry.
+     * @details Entries sharing a KID are retained, including different NIDs and explicit duplicates.
+     *          Call remove_nid() before adding when same-KID/same-NID replacement is required.
      * @param[in] key - (crypto_key_object)
      * @param[in] up_ref - (bool optional) false by default
      * @return error code (see error.hpp)
@@ -356,6 +358,10 @@ class HOTPLACE_CRYPTO_API crypto_key {
      * @param[in] up_ref - (bool optional)
      */
     const EVP_PKEY* find_nid(const char* kid, uint32 nid, crypto_use_t use = crypto_use_t::use_any, bool up_ref = false) const;
+    /**
+     * @brief Remove all entries matching the key identifier, algorithm NID, and requested usage.
+     * @details Entries with other NIDs or non-overlapping usages remain registered under the same KID.
+     */
     bool remove_nid(const char* kid, uint32 nid, crypto_use_t use = crypto_use_t::use_any);
     /**
      * @brief find

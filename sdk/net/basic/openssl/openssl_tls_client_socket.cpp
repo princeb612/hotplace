@@ -112,7 +112,7 @@ return_t openssl_tls_client_socket::send(const char* ptr_data, size_t size_data,
 
         bool drained = false;
         while (false == drained) {
-            ret = _tls->flush_output(_handle, &drained);
+            ret = _tls->flush_send(_handle, &drained);
             if (errorcode_t::success != ret) {
                 break;
             }

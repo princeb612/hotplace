@@ -17,7 +17,19 @@ namespace net {
 
 server_socket_adapter::server_socket_adapter() { _shared.make_share(this); }
 
-server_socket_adapter::~server_socket_adapter() {}
+server_socket_adapter::~server_socket_adapter() {
+    /*
+     * The Adapter map owns the initial reference of every registered socket.
+     * Release those references when the Adapter itself is destroyed, including
+     * schemes for which the caller did not explicitly invoke shutdown().
+     */
+    for (auto& entry : _sockets) {
+        if (entry.second) {
+            entry.second->release();
+        }
+    }
+    _sockets.clear();
+}
 
 uint32 server_socket_adapter::get_adapter_scheme(uint32 scheme, return_t& retcode) {
     // override
@@ -36,6 +48,16 @@ return_t server_socket_adapter::startup(uint32 scheme, const std::string& server
             __leave2;
         }
 
+        bool already_registered = false;
+        {
+            critical_section_guard guard(_lock);
+            already_registered = (_sockets.end() != _sockets.find(scheme_masked));
+        }
+        if (already_registered) {
+            ret = errorcode_t::already_exist;
+            __leave2;
+        }
+
         server_socket_builder builder;
         auto s = builder.set(flags).set_certificate(server_cert, server_key).set_ciphersuites(cipher_suites).set_verify(verify_peer).build();
         if (nullptr == s) {
@@ -43,8 +65,16 @@ return_t server_socket_adapter::startup(uint32 scheme, const std::string& server
             __leave2;
         }
 
-        critical_section_guard guard(_lock);
-        _sockets.emplace(scheme_masked, s);
+        bool inserted = false;
+        {
+            critical_section_guard guard(_lock);
+            auto result = _sockets.emplace(scheme_masked, s);
+            inserted = result.second;
+        }
+        if (false == inserted) {
+            s->release();
+            ret = errorcode_t::already_exist;
+        }
     }
     __finally2 {}
     return ret;

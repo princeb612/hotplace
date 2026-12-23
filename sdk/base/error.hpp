@@ -416,6 +416,7 @@ struct HOTPLACE_BASE_API return_t {
     error_category_t category() const;
 
     constexpr operator uint32() const noexcept { return code; }
+    // Preserve implicit conversion for callers that consume the unified return code as an errorcode_t.
     constexpr operator errorcode_t() const noexcept { return static_cast<errorcode_t>(code); }
 
     return_t& operator=(uint32 value) noexcept {
@@ -484,6 +485,14 @@ struct HOTPLACE_BASE_API return_t {
 
     constexpr bool operator==(errorcode_t other) const noexcept { return this->code == static_cast<uint32>(other); }
     constexpr bool operator!=(errorcode_t other) const noexcept { return this->code != static_cast<uint32>(other); }
+
+    // Keep comparisons symmetric when the enum is the left operand.
+    friend constexpr bool operator==(errorcode_t lhs, const return_t& rhs) noexcept { return rhs == lhs; }
+    friend constexpr bool operator!=(errorcode_t lhs, const return_t& rhs) noexcept { return rhs != lhs; }
+    friend constexpr bool operator<(errorcode_t lhs, const return_t& rhs) noexcept { return static_cast<uint32>(lhs) < rhs.code; }
+    friend constexpr bool operator<=(errorcode_t lhs, const return_t& rhs) noexcept { return static_cast<uint32>(lhs) <= rhs.code; }
+    friend constexpr bool operator>(errorcode_t lhs, const return_t& rhs) noexcept { return static_cast<uint32>(lhs) > rhs.code; }
+    friend constexpr bool operator>=(errorcode_t lhs, const return_t& rhs) noexcept { return static_cast<uint32>(lhs) >= rhs.code; }
 
     constexpr bool operator==(uint32 other) const noexcept { return this->code == other; }
     constexpr bool operator!=(uint32 other) const noexcept { return this->code != other; }

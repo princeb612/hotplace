@@ -171,8 +171,11 @@ return_t tls_handshake_certificate_verify::sign_certverify(const EVP_PKEY* pkey,
         advisor->hintof_pkey(pkey, key_hint);
         if (from_client == dir) {
             scheme = selected_context->select_certificate_request_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
-        } else {
+        } else if (tls_sigscheme_t::unknown == scheme) {
             scheme = selected_context->select_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
+        } else if (false == selected_context->is_signature_algorithm_allowed(scheme, key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3())) {
+            ret = errorcode_t::not_supported;
+            __leave2;
         }
         if (tls_sigscheme_t::unknown == scheme) {
             ret = errorcode_t::not_supported;
@@ -416,14 +419,19 @@ return_t tls_handshake_certificate_verify::do_write_body(tls_direction_t dir, bi
         auto session = get_session();
         tls_advisor* tlsadvisor = tls_advisor::get_instance();
 
-        const char* kid = nullptr;  // Private Key
-        if (from_server == dir) {
-            kid = KID_TLS_SERVER_CERTIFICATE_PRIVATE;
+        const char* kid = (from_server == dir) ? KID_TLS_SERVER_CERTIFICATE_PRIVATE : KID_TLS_CLIENT_CERTIFICATE_PRIVATE;
+        std::shared_ptr<const tls13_server_signature_identity_t> identity;
+        const EVP_PKEY* pkey = nullptr;
+        tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
+        if ((from_server == dir) && session->get_tls_protection().is_kindof_tls1_3()) {
+            identity = session->get_tls13_server_signature_identity();
+            if (identity) {
+                pkey = identity->private_key.get();
+                scheme = identity->scheme;
+            }
         } else {
-            kid = KID_TLS_CLIENT_CERTIFICATE_PRIVATE;
+            pkey = tlsadvisor->get_key(session, kid);
         }
-
-        auto pkey = tlsadvisor->get_key(session, kid);
         if (nullptr == pkey) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::no_certificate);
             session->reset_session_status();
@@ -431,7 +439,6 @@ return_t tls_handshake_certificate_verify::do_write_body(tls_direction_t dir, bi
             __leave2;
         }
 
-        tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
         binary_t signature;
         ret = sign_certverify(pkey, dir, scheme, signature);
         if (errorcode_t::success != ret) {

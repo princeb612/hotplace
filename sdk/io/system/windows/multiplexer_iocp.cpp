@@ -10,9 +10,9 @@
 
 #include <hotplace/sdk/base/nostd/memory.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
+#include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/io/system/multiplexer.hpp>
-#include <hotplace/sdk/io/system/socket.hpp>
 
 namespace hotplace {
 namespace io {
@@ -23,6 +23,13 @@ typedef struct _multiplexer_iocp_context_t : public multiplexer_context_t {
     uint32 signature;
     HANDLE handle_iocp;
     multiplexer_controller_context_t* handle_controller;
+    critical_section lifecycle_lock;
+    bool operation_admission_open;
+    multiplexer_lifecycle_state_t lifecycle_state;
+    size_t outstanding_operations;
+    size_t active_event_loops;
+    _multiplexer_iocp_context_t()
+        : signature(0), handle_iocp(nullptr), handle_controller(nullptr), operation_admission_open(true), lifecycle_state(multiplexer_lifecycle_created), outstanding_operations(0), active_event_loops(0) {}
 } multiplexer_iocp_context_t;
 
 multiplexer_iocp::multiplexer_iocp() {}
@@ -70,6 +77,44 @@ return_t multiplexer_iocp::open(multiplexer_context_t** handle, size_t concurren
     return ret;
 }
 
+void multiplexer_iocp::release_operation_lease(multiplexer_context_t* handle) {
+    multiplexer_iocp_context_t* context = static_cast<multiplexer_iocp_context_t*>(handle);
+    if (nullptr == context) return;
+    critical_section_guard guard(context->lifecycle_lock);
+    if (context->outstanding_operations) --context->outstanding_operations;
+    if ((0 == context->outstanding_operations) && (0 == context->active_event_loops)) {
+        context->lifecycle_state = multiplexer_lifecycle_stopped;
+    } else if ((0 == context->outstanding_operations) && (context->active_event_loops > 0) &&
+               (multiplexer_lifecycle_draining == context->lifecycle_state)) {
+        context->lifecycle_state = multiplexer_lifecycle_stopping;
+    }
+}
+
+return_t multiplexer_iocp::acquire_operation(multiplexer_context_t* handle, multiplexer_operation_lease* lease) {
+    if ((nullptr == handle) || (nullptr == lease) || lease->valid()) return errorcode_t::invalid_parameter;
+    multiplexer_iocp_context_t* context = static_cast<multiplexer_iocp_context_t*>(handle);
+    if (MULTIPLEXER_IOCP_CONTEXT_SIGNATURE != context->signature) return errorcode_t::invalid_context;
+    critical_section_guard guard(context->lifecycle_lock);
+    if (false == context->operation_admission_open) return errorcode_t::invalid_context;
+    ++context->outstanding_operations;
+    context->lifecycle_state = multiplexer_lifecycle_running;
+    lease->acquire(handle, &multiplexer_iocp::release_operation_lease);
+    return errorcode_t::success;
+}
+
+return_t multiplexer_iocp::request_shutdown(multiplexer_context_t* handle) {
+    if (nullptr == handle) return errorcode_t::invalid_parameter;
+    multiplexer_iocp_context_t* context = static_cast<multiplexer_iocp_context_t*>(handle);
+    if (MULTIPLEXER_IOCP_CONTEXT_SIGNATURE != context->signature) return errorcode_t::invalid_context;
+    critical_section_guard lifecycle_guard(context->lifecycle_lock);
+    context->operation_admission_open = false;
+    if ((multiplexer_lifecycle_draining != context->lifecycle_state) && (multiplexer_lifecycle_stopping != context->lifecycle_state) &&
+        (multiplexer_lifecycle_stopped != context->lifecycle_state) && (multiplexer_lifecycle_closed != context->lifecycle_state)) {
+        context->lifecycle_state = multiplexer_lifecycle_quiescing;
+    }
+    return errorcode_t::success;
+}
+
 return_t multiplexer_iocp::close(multiplexer_context_t* handle) {
     return_t ret = errorcode_t::success;
     multiplexer_iocp_context_t* context = (multiplexer_iocp_context_t*)handle;
@@ -85,13 +130,31 @@ return_t multiplexer_iocp::close(multiplexer_context_t* handle) {
             __leave2;
         }
 
+        bool busy = false;
+        {
+            critical_section_guard guard(context->lifecycle_lock);
+            context->operation_admission_open = false;
+            busy = (0 != context->outstanding_operations) || (0 != context->active_event_loops);
+            context->lifecycle_state = busy ? (context->active_event_loops ? multiplexer_lifecycle_stopping : multiplexer_lifecycle_draining)
+                                            : multiplexer_lifecycle_stopped;
+        }
+        if (busy) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
         event_loop_break(handle);
+        ret = controller.close(context->handle_controller);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
         CloseHandle(context->handle_iocp);
 
-        controller.close(context->handle_controller);
-
         context->signature = 0;
+        {
+            critical_section_guard lifecycle_guard(context->lifecycle_lock);
+            context->lifecycle_state = multiplexer_lifecycle_closed;
+        }
         delete context;
     }
     __finally2 {}
@@ -116,6 +179,11 @@ return_t multiplexer_iocp::bind(multiplexer_context_t* handle, handle_t eventsou
             __leave2;
         }
 
+        critical_section_guard lifecycle_guard(context->lifecycle_lock);
+        if (false == context->operation_admission_open) {
+            ret = errorcode_t::invalid_context;
+            __leave2;
+        }
         HANDLE handle = CreateIoCompletionPort(eventsource, context->handle_iocp, (ULONG_PTR)data, 0);
         if (nullptr == handle) {
             ret = GetLastError();
@@ -139,12 +207,13 @@ return_t multiplexer_iocp::unbind(multiplexer_context_t* handle, handle_t events
     return ret;
 }
 
-return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV event_callback_routine, void* parameter) {
+return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, TYPE_CALLBACK_HANDLEREXV event_callback_routine, void* parameter) {
     return_t ret = errorcode_t::success;
     multiplexer_iocp_context_t* context = (multiplexer_iocp_context_t*)handle;
     UINT_PTR token_handle = 0;
     multiplexer_controller controller;
-
+    bool event_loop_counted = false;
+    bool controller_registered = false;
     __try2 {
         if (nullptr == handle) {
             ret = errorcode_t::invalid_parameter;
@@ -154,12 +223,21 @@ return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, handle_
             ret = errorcode_t::invalid_context;
             __leave2;
         }
-
+        {
+            critical_section_guard guard(context->lifecycle_lock);
+            if (false == context->operation_admission_open) {
+                ret = errorcode_t::invalid_context;
+                __leave2;
+            }
+            ++context->active_event_loops;
+            context->lifecycle_state = multiplexer_lifecycle_running;
+            event_loop_counted = true;
+        }
         ret = controller.event_loop_new(context->handle_controller, &token_handle);
-
-        int socktype = 0;
-        typeof_socket((socket_t)listenfd, socktype);
-        bool is_dgram = (SOCK_DGRAM == socktype);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+        controller_registered = true;
 
         BOOL bRet = TRUE;
         while (true) {
@@ -180,8 +258,10 @@ return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, handle_
             if ((FALSE == bRet) && (nullptr == overlapped)) {
                 ret = GetLastError();
                 if (WAIT_TIMEOUT == ret) { /* timeout */
+                    ret = errorcode_t::success;
                     continue;
-                } else if (errorcode_t::success == ret) { /* mingw environments */
+                } else if (ERROR_SUCCESS == ret) { /* mingw environments */
+                    ret = errorcode_t::success;
                     continue;
                 } else {
                     break;  // GLE - Windows 2003 returns 87, Windows 7 returns 735(ERROR_ABANDONED_WAIT_0)
@@ -199,20 +279,48 @@ return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, handle_
             data_vector[3] = (void*)overlapped;
 
             DWORD type = 0;
-            if ((FALSE == bRet) || (0 == size_transfered)) {
-                /* failed overlapped I/O or orderly peer shutdown */
+            if (FALSE == bRet) {
+                /* A failed overlapped operation is reported without socket interpretation. */
                 type = multiplexer_event_type_t::mux_disconnect;
             } else {
-                type = (is_dgram ? multiplexer_event_type_t::mux_dgram : multiplexer_event_type_t::mux_read);
+                /*
+                 * A successful zero-byte completion is still a successful
+                 * completion. Network Server distinguishes an empty datagram
+                 * from an orderly stream shutdown using its socket ownership.
+                 */
+                type = multiplexer_event_type_t::mux_read;
             }
 
             event_callback_routine(type, 4, data_vector, nullptr, parameter);
         }
 
-        controller.event_loop_close(context->handle_controller, token_handle);
     }
-    __finally2 {}
+    __finally2 {
+        if (controller_registered) {
+            controller.event_loop_close(context->handle_controller, token_handle);
+        }
+        if (event_loop_counted) {
+            critical_section_guard guard(context->lifecycle_lock);
+            if (context->active_event_loops) --context->active_event_loops;
+            if (0 == context->active_event_loops) {
+                if (context->outstanding_operations > 0) {
+                    context->lifecycle_state = context->operation_admission_open ? multiplexer_lifecycle_running : multiplexer_lifecycle_draining;
+                } else {
+                    context->lifecycle_state = multiplexer_lifecycle_stopped;
+                }
+            }
+        }
+    }
     return ret;
+}
+
+return_t multiplexer_iocp::get_lifecycle_state(multiplexer_context_t* handle, multiplexer_lifecycle_state_t* state) {
+    if ((nullptr == handle) || (nullptr == state)) return errorcode_t::invalid_parameter;
+    multiplexer_iocp_context_t* context = static_cast<multiplexer_iocp_context_t*>(handle);
+    if (MULTIPLEXER_IOCP_CONTEXT_SIGNATURE != context->signature) return errorcode_t::invalid_context;
+    critical_section_guard lifecycle_guard(context->lifecycle_lock);
+    *state = context->lifecycle_state;
+    return errorcode_t::success;
 }
 
 return_t multiplexer_iocp::event_loop_break(multiplexer_context_t* handle, arch_t* token_handle) {

@@ -11,6 +11,7 @@
 #ifndef __HOTPLACE_SDK_BASE_SYSTEM_SIGNALWAITTHREADS__
 #define __HOTPLACE_SDK_BASE_SYSTEM_SIGNALWAITTHREADS__
 
+#include <atomic>
 #include <hotplace/sdk/base/system/semaphore.hpp>
 #include <hotplace/sdk/base/system/thread.hpp>
 #include <map>
@@ -26,10 +27,12 @@ typedef return_t (*SIGNALWAITTHREADS_CALLBACK_ROUTINE)(void*);
 class signalwait_threads;
 class HOTPLACE_BASE_API thread_info {
    public:
-    thread_info() {}
+    thread_info() : _thread(nullptr), _container(nullptr), _ready(false) {}
 
     void set_thread(thread* obj) { _thread = obj; }
     void set_container(signalwait_threads* container) { _container = container; }
+    void set_ready() { _ready.store(true); }
+    bool is_ready() const { return _ready.load(); }
 
     thread* get_thread() const { return _thread; }
     signalwait_threads* get_container() const { return _container; }
@@ -38,6 +41,7 @@ class HOTPLACE_BASE_API thread_info {
    private:
     thread* _thread;
     signalwait_threads* _container;
+    std::atomic<bool> _ready;
 };
 
 /**
@@ -80,12 +84,12 @@ class HOTPLACE_BASE_API signalwait_threads {
     /**
      * @brief call (*signal_callback)(thread_param)
      */
-    void join();
+    return_t join();
     /**
      * @brief stop all
      * @param[in] reserved - (int optional) 0
      */
-    void signal_and_wait_all(int reserved = 0);
+    return_t signal_and_wait_all(int reserved = 0);
     /**
      * @brief limit
      */
@@ -94,6 +98,8 @@ class HOTPLACE_BASE_API signalwait_threads {
      * @brief number of threads running
      */
     size_t running() const;
+    /** @brief number of Workers that have not exited; excludes completed, unjoined Workers */
+     size_t active() const;
     /**
      * @brief dummy signal handler
      * @return error code (see error.hpp)
@@ -131,8 +137,9 @@ class HOTPLACE_BASE_API signalwait_threads {
      * @param[out] tid - (threadid_t) Receives the created worker thread identifier.
      * @return error code (see error.hpp)
      */
-    return_t ready_to_join(threadid_t tid);
-    void join_signaled();
+    return_t ready_to_join(thread_info* thread_context);
+    return_t join_signaled();
+    return_t join_locked();
 
    private:
     size_t _capacity;                                             ///<< max number of concurrent thread
@@ -140,12 +147,13 @@ class HOTPLACE_BASE_API signalwait_threads {
     SIGNALWAITTHREADS_CALLBACK_ROUTINE _signal_callback_routine;  ///<< signal handler
     void* _thread_callback_param;                                 ///<< parameter
 
-    typedef std::map<threadid_t, thread_info*> SIGNALWAITTHREADS_MAP;
+    typedef std::map<thread_info*, thread_info*> SIGNALWAITTHREADS_MAP;
     mutable critical_section _lock;
+    critical_section _join_lock;
     SIGNALWAITTHREADS_MAP _container;
-    SIGNALWAITTHREADS_MAP _readytojoin;
     mutable semaphore _sem;
     std::string _tag;
+    std::atomic<bool> _failed;
 };
 
 }  // namespace hotplace

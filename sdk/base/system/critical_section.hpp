@@ -34,14 +34,47 @@ namespace hotplace {
 
 class HOTPLACE_BASE_API critical_section_guard {
    public:
-    critical_section_guard(critical_section& cs) {
-        cs.enter();
-        _cs = &cs;
+    critical_section_guard() : _cs(nullptr), _locked(false) {}
+    explicit critical_section_guard(critical_section& cs, bool acquire = true) : _cs(&cs), _locked(false) {
+        if (acquire) {
+            lock();
+        }
     }
-    ~critical_section_guard() { _cs->leave(); }
+    critical_section_guard(const critical_section_guard&) = delete;
+    critical_section_guard& operator=(const critical_section_guard&) = delete;
+    ~critical_section_guard() { unlock(); }
+
+    void lock() {
+        if (_cs && (false == _locked)) {
+            _cs->enter();
+            _locked = true;
+        }
+    }
+
+    void enter() { lock(); }
+
+    bool try_enter() {
+        if (_cs && (false == _locked) && _cs->try_enter()) {
+            _locked = true;
+            return true;
+        }
+        return false;
+    }
+
+    void unlock() {
+        if (_cs && _locked) {
+            _locked = false;
+            _cs->leave();
+        }
+    }
+
+    void leave() { unlock(); }
+
+    bool owns_lock() const { return _locked; }
 
    private:
     critical_section* _cs;
+    bool _locked;
 };
 
 }  // namespace hotplace

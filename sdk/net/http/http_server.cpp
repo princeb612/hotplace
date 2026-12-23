@@ -34,9 +34,16 @@ return_t http_server::start() {
     uint16 producers = get_server_conf().get(netserver_config_t::serverconf_concurrent_network);
     uint16 consumers = get_server_conf().get(netserver_config_t::serverconf_concurrent_consume);
     for (network_multiplexer_context_t* handle : _http_handles) {
-        get_network_server().consumer_loop_run(handle, consumers);
-        get_network_server().event_loop_run(handle, producers);
+        ret = get_network_server().consumer_loop_run(handle, consumers);
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        ret = get_network_server().event_loop_run(handle, producers);
+        if (errorcode_t::success != ret) {
+            break;
+        }
     }
+    /* Successfully created worker groups are retained; a later start() resumes additively. */
     return ret;
 }
 
@@ -232,20 +239,18 @@ return_t http_server::consume(uint32 type, uint32 data_count, void* data_array[]
     if (mux_read == type || mux_dgram == type) {
         if (errorcode_t::success == get_http_protocol().is_kind_of(buf, bufsize)) {  // HTTP/1.1
             ret = request.open(buf, bufsize);
+            /*
+             * The parser dispatches mux_read only after the complete framed
+             * request is available. Retire the one-shot Expect marker for this
+             * completed request even when semantic HTTP parsing fails; leaving
+             * it behind would suppress a later request's interim response.
+             */
+            if (mux_read == type && nullptr != data_array[3]) {
+                network_session* session = reinterpret_cast<network_session*>(data_array[3]);
+                session->get_session_data()->remove("http1.expect_continue.pending");
+            }
             if (errorcode_t::success == ret) {
                 dispatch_data[4] = &request;
-                /*
-                 * Keep the one-shot Expect marker while the framed body is
-                 * incomplete. Chunked requests may produce multiple mux_read
-                 * events before the terminating chunk; clearing the marker on
-                 * every read would re-emit 100 Continue for each fragment.
-                 * The parser only reaches this complete-message dispatch once
-                 * the full request is available, so retire the marker here.
-                 */
-                if (mux_read == type && nullptr != data_array[3]) {
-                    network_session* session = reinterpret_cast<network_session*>(data_array[3]);
-                    session->get_session_data()->remove("http1.expect_continue.pending");
-                }
             }
         } else if (get_server_conf().get(netserver_config_t::serverconf_enable_h2)) {
             network_session* session = (network_session*)data_array[3];
