@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1155
-- Source base : Revision 1155
+- Source revision: 1157
+- Source base : Revision 1157
 - Coverage: incremental recheck of Protocol registry removal and Network Server shutdown/Session retirement; earlier explicitly versioned QUIC observations remain historical.
 - Review question: how does the session boundary separate network lifecycle from protocol-specific wire construction and reconstruction?
 
@@ -269,7 +269,7 @@ The important architectural direction is that **I/O readiness can be separated f
 
 ---
 
-## 8.1 Revision 1155 lifecycle recheck
+## 8.1 Revision 1155 lifecycle recheck (historical baseline)
 
 The current shutdown implementation has two important lifetime boundaries beyond the conceptual producer/consumer model:
 
@@ -277,6 +277,23 @@ The current shutdown implementation has two important lifetime boundaries beyond
 - **Context-owned retirement and retry:** after Listener and Accept/TLS-Accept work quiesce, the manager transfers its Session references into a persistent Retirement Container. Shutdown keeps those references while callbacks, Adapter contexts, IOCP completions, and Producer/Consumer Workers settle. TLS-Accept sockets whose close fails remain in a Context-owned queue; cleanup is repeated after the TLS-Accept Workers join. The Multiplexer close is the final backend gate, and a failed final close retains the Context and Server Socket/Adapter reference for retry.
 
 The corresponding source anchors are `sdk/net/server/network_server.cpp` (`network_server::close()`, `cleanup_tls_accept()`, and `session_closed()`), `network_session_manager.cpp` (`take_all_for_retirement()`), and `network_protocol_group.cpp` (`remove()`). The lifecycle regression groups are split under `test/testcase/net/gpt/session/`; TLS-Accept-specific retry cases are under `test/testcase/tls/gpt/transport/testcase_gpt_loopback_tcp_network_server.cpp`. These are source-presence and source-review statements, not runtime verification claims.
+
+## 8.2 Revision 1157 IOCP late-Producer drain boundary
+
+The Revision 1157 source adds a distinct admission rule for Windows IOCP shutdown. Creating a Producer Worker is asynchronous; the Worker may not have entered `event_loop_run()` when the Server requests Multiplexer shutdown. Closing operation admission must therefore not also prevent that already-created Producer from entering the Event Loop to consume completions for operations submitted earlier.
+
+The IOCP lifecycle lock keeps these conditions separate:
+
+- New native operation leases and new socket bindings are rejected after `request_shutdown()`.
+- A late Event Loop may enter while the lifecycle is quiescing and at least one operation lease remains outstanding.
+- The late Event Loop does not change the lifecycle back to running.
+- Once the final operation lease is released, no further drain-only Event Loop may enter.
+
+The Server-side drain has a corresponding guard. It waits while submitted I/O remains pending and a Producer is active. If pending work remains after all Producers have exited, it returns an error and leaves the Server/Multiplexer context retained for retry rather than treating an undrained queue as a successful close.
+
+The dedicated IOCP regression constructs the relevant ordering directly: hold an operation lease, request shutdown, queue a completion while no Producer is running, then start a Producer and verify that it dispatches the completion. It also verifies that new operation admission remains closed and that Event Loop admission closes again after the final lease is released. This is source/test coverage; execution results are recorded separately in the project's verification records, not inferred from the presence of the test.
+
+Source anchors: `sdk/io/system/windows/multiplexer_iocp.cpp` (`request_shutdown()`, `event_loop_run()`, and operation-lease lifecycle), `sdk/net/server/network_server.cpp` (`wait_for_io_completions()` and `network_server::close()`), and `test/testcase/net/gpt/session/testcase_network_multiplexer_lifecycle.cpp` (`test_multiplexer_iocp_late_loop_entry_during_drain()`).
 
 ## 9. Overall Structure
 

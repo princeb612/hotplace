@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 2 · Revision 1156            │
-│ Source base : Revision 1156          │
+│ Edition 2 · Revision 1157            │
+│ Source base : Revision 1157          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
@@ -376,7 +376,7 @@ The current source gives the accept and retirement queues an explicit lifecycle.
 
 Once the listener and Accept Worker are quiescent, the manager transfers its references into a Context-owned retirement batch and each Session enters retirement. This happens before TLS-Accept Workers are joined, so established Sessions cannot admit new work while a handshake is being stopped. The first TLS-accept cleanup pass closes queued sockets; active handshake sockets are interrupted, but their Worker remains the raw-socket owner. After TLS-Accept Workers join, a second cleanup pass handles sockets published by those Workers.
 
-Only after listener and Accept/TLS-Accept quiescence does the Multiplexer close admission for new backend binds and operation leases. Existing Producer dispatch and I/O completions remain available to drain. Disconnect callbacks and Adapter/socket-context retirement then run while the Context-owned retirement batch still holds every Session; callback dispatch is serialized against active Consumer callbacks. IOCP completions, Producer/Consumer Workers, and Linux Session operation pins are drained before the retirement references are released. The event queue and Protocol registry are cleared only after no Producer can enqueue new work and every Consumer has returned.
+Only after listener and Accept/TLS-Accept quiescence does the Multiplexer close admission for new backend binds and operation leases. Existing Producer dispatch and I/O completions remain available to drain. This distinction matters on Windows IOCP because Worker creation is asynchronous: a Producer can exist as a Worker object before its thread has entered `event_loop_run()`. After `request_shutdown()`, IOCP rejects new operation leases and bindings but permits a late Event Loop to enter while submitted operation leases remain outstanding. That entry is drain-only; it does not reopen operation admission, and it closes after the final lease is released. Disconnect callbacks and Adapter/socket-context retirement then run while the Context-owned retirement batch still holds every Session; callback dispatch is serialized against active Consumer callbacks. IOCP completions, Producer/Consumer Workers, and Linux Session operation pins are drained before the retirement references are released. The event queue and Protocol registry are cleared only after no Producer can enqueue new work and every Consumer has returned. The close path also checks that at least one Producer remains active while IOCP operations are pending. If no Producer can consume the completion queue, it returns an error and retains the Server/Multiplexer context for a later close attempt instead of waiting indefinitely or reporting a completed shutdown.
 
 The retirement batch and its one-time callback disposition survive a failed close attempt, so a retry resumes draining without transferring the manager references back or redelivering disconnect callbacks. The Multiplexer is the final backend lifetime gate; if its close fails, the Context and Server Socket/Adapter reference remain available for a later close retry.
 

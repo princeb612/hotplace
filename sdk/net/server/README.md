@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1156                    │
-│ Source base : Revision 1156                  │
+│ Edition 3 · Revision 1157                    │
+│ Source base : Revision 1157                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -213,7 +213,7 @@ clear Protocol registry
 close Multiplexer and release context
 ```
 
-A Session may remain alive while callback, queue, or I/O references are outstanding. Shutdown transfers manager references into a Context-owned retirement batch and begins retirement before waiting for TLS-accept workers; disconnect callbacks and socket-context retirement occur only after the accept boundary is quiescent. The batch remains the independent owner across close retries. Windows IOCP completion draining and Linux epoll operation-pin draining follow their respective backend lifetimes.
+A Session may remain alive while callback, queue, or I/O references are outstanding. Shutdown transfers manager references into a Context-owned retirement batch and begins retirement before waiting for TLS-accept workers; disconnect callbacks and socket-context retirement occur only after the accept boundary is quiescent. The batch remains the independent owner across close retries. Windows IOCP completion draining and Linux epoll operation-pin draining follow their respective backend lifetimes. Windows IOCP has a specific late-Producer drain rule. Worker creation is asynchronous, so a Producer may be created before shutdown but enter its Multiplexer Event Loop only after `request_shutdown()`. Shutdown closes admission for new operation leases and bindings, but an IOCP Event Loop may still enter while an already-submitted operation lease remains outstanding. This lets that late Producer consume queued completions. Once the final operation lease is released, drain-only Event Loop admission closes. The Server keeps Producers alive while submitted completions remain; if pending completions exist with no active Producer, the close path returns an error and retains the Server/Multiplexer context rather than treating the drain as complete.
 
 ## 8. Related topics
 

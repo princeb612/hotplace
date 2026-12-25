@@ -329,7 +329,7 @@ return_t network_server::submit_session_read(network_multiplexer_context_t* cont
     return ret;
 }
 
-static void wait_for_io_completions(network_multiplexer_context_t* context) {
+static return_t wait_for_io_completions(network_multiplexer_context_t* context) {
     for (;;) {
         size_t pending_count = 0;
         {
@@ -337,7 +337,17 @@ static void wait_for_io_completions(network_multiplexer_context_t* context) {
             pending_count = context->io_pending_count;
         }
         if (0 == pending_count) {
-            break;
+            return errorcode_t::success;
+        }
+
+        /*
+         * A submitted IOCP operation cannot drain without at least one live
+         * Producer. Do not wait forever if every Producer has exited early:
+         * return while retaining the Server/Multiplexer context so the caller
+         * cannot mistake an undrained shutdown for a completed close.
+         */
+        if (0 == context->producer_threads.active()) {
+            return errorcode_t::unexpected;
         }
 
         /*
@@ -1326,6 +1336,13 @@ return_t network_server::event_loop_run(network_multiplexer_context_t* handle, u
             }
         }
 
+        /*
+         * create() starts a Worker but does not wait for producer_thread() to
+         * register its backend Event Loop. close() can therefore cross the
+         * shutdown boundary before a newly-created Producer is scheduled.
+         * The IOCP backend keeps late Event Loop entry available only while
+         * already-submitted operation leases still need a dispatcher.
+         */
         return_t worker_error = errorcode_t::success;
         for (uint32 i = 0; i < concurrent_loop; i++) {
             return_t create_ret = handle->producer_threads.create();
@@ -1586,9 +1603,15 @@ return_t network_server::close(network_multiplexer_context_t* handle) {
         }
 
         /*
-         * Listener and Accept/TLS-Accept workers are now quiescent. Close
-         * backend bind/Operation Lease admission only after that boundary;
-         * existing Producer dispatch and completions remain available to drain.
+         * Shutdown has two independent boundaries:
+         *  1. shutdown_started + Session admission closure stop new ingress and
+         *     new application I/O submissions.
+         *  2. Existing IOCP operation leases are drained before Producers stop.
+         *
+         * Producer threads are created asynchronously, so one may not yet have
+         * entered event_loop_run(). request_shutdown() must therefore keep
+         * Event Loop entry available while outstanding operations still exist;
+         * the IOCP backend enforces that drain-only admission rule.
          */
 #if defined __linux__ || defined _WIN32 || defined _WIN64
         ret = mplexer.request_shutdown(handle->mplexer_handle);
@@ -1651,7 +1674,10 @@ return_t network_server::close(network_multiplexer_context_t* handle) {
          * shutdown_started and Session operation-admission closure prevent new submissions.
          */
 #if defined _WIN32 || defined _WIN64
-        wait_for_io_completions(handle);
+        ret = wait_for_io_completions(handle);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 #endif
         ret = drain_worker_group(handle->producer_threads);
         if (errorcode_t::success != ret) {

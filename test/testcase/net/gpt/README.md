@@ -40,7 +40,7 @@ This is a learning progression, not a dependency between test functions. The HTT
 | 2 | `session/testcase_network_session_protocol.cpp` | 10 functions | Network Stream Read Queue contract, standalone `network_protocol_session` child-data ownership, shared stateless Protocol classification, accumulated-buffer parser progress, registry reference lifetime, exact-prefix/suffix delivery, and retry after downstream failure. |
 | 3 | `session/testcase_network_session_send.cpp` | 9 functions (7 shared, 1 Linux-only, 1 Windows-only) | Plain TCP partial writes, native Wire FIFO progression, asynchronous buffer leases, generic Adapter preparation, and Send disposition. TLS Adapter assertions are in the TLS target. |
 | 4 | `session/testcase_network_server_lifecycle.cpp` | 14 functions + Plain TCP loopback | Plain callback and registered-Protocol loopback, late-admission rejection, callback-gated Session retirement, in-flight accept-control handler replacement, eight-client concurrent admission using mutexes and threads, Consumer queue/callback settlement, Multiplexer quiescence, and IOCP completion drain. |
-| 5 | `session/testcase_network_multiplexer_lifecycle.cpp` | 4 functions | Pending-break delivery with concurrent test execution, operation-lease retirement, epoll callback/registration lock ordering and descriptor reuse, and UDP start/Receive-rearm synchronization using mutexes and threads. |
+| 5 | `session/testcase_network_multiplexer_lifecycle.cpp` | 5 functions | Pending-break delivery with concurrent test execution, operation-lease retirement, late IOCP Producer entry during shutdown drain, epoll callback/registration lock ordering and descriptor reuse, and UDP start/Receive-rearm synchronization using mutexes and threads. |
 | 6 | `session/testcase_network_server_worker_lifecycle.cpp` | 14 functions | Producer/Consumer signal-failure retry, partial Worker startup, and start-versus-close races coordinated with mutexes and threads. |
 | 7 | `session/testcase_network_server_close_retry.cpp` | 5 functions | Listener-close failure, no duplicate disconnect delivery, preserved Session drain ownership during concurrent close, final Multiplexer close retry, and final resource teardown. |
 | 8 | `windows/testcase_network_iocp_lifetime.cpp` | 9 functions | Pending Receive/Send ownership, re-arm exclusion, FIFO ordering, completion barriers, submission failure, cancellation, and abort while Send is pending. |
@@ -65,6 +65,12 @@ Test caller          Helper thread          Multiplexer
 ```
 
 **Expected:** the pending break is delivered to the late registration without stopping the unrelated active loop; after the helper closes its registration, a later registration starts unbroken. The Multiplexer remains an event-loop abstraction throughout.
+
+### IOCP Producer entry during shutdown drain
+
+The IOCP regression acquires an operation lease, closes native-operation admission with `request_shutdown()`, and posts a completion **before starting any Producer**. At this point the test has one outstanding operation lease and one queued IOCP completion with no consumer thread. It then starts the Event Loop worker and requires that late-starting Producer to dispatch the queued completion.
+
+**Expected:** the test reproduces the important debugger state (pending work + queued completion + no Producer), then proves that shutdown does not reject a late-starting drain Producer. It also asserts that new operation-lease acquisition stays closed and that Event Loop entry is rejected again after the final lease is released. This does not reopen operation submission.
 
 ### epoll callback and registration lifetime
 

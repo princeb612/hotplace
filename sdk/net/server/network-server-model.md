@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1156                    │
-│ Source base : Revision 1156                  │
+│ Edition 3 · Revision 1157                    │
+│ Source base : Revision 1157                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -158,6 +158,8 @@ close Multiplexer + release context
 ```
 
 A Session reference protects object lifetime, while retirement prevents new transport work. Existing callback and I/O references are released independently. On Windows, producer workers remain available until submitted IOCP completions are consumed; on Linux, the shutdown path also waits for outstanding Session operation/context pins before releasing the retirement references.
+
+Worker creation does not guarantee that its thread has already entered the backend Event Loop. On Windows, a Producer created before shutdown may therefore start late. IOCP shutdown rejects new operation leases and bindings, while allowing Event Loop entry only for draining already-outstanding operation leases. That drain-only entry closes when the final lease is released. The Server checks that a live Producer exists before waiting for pending IOCP completions; if none remains, close returns an error without releasing the incomplete shutdown context.
 
 Consumer shutdown allows a callback already in progress to return, but does not start callbacks for entries still pending after the stop boundary. Those queue entries are discarded and their Session references released before Protocol registrations are cleared.
 

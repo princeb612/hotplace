@@ -112,6 +112,12 @@ return_t multiplexer_iocp::request_shutdown(multiplexer_context_t* handle) {
     multiplexer_iocp_context_t* context = static_cast<multiplexer_iocp_context_t*>(handle);
     if (MULTIPLEXER_IOCP_CONTEXT_SIGNATURE != context->signature) return errorcode_t::invalid_context;
     critical_section_guard lifecycle_guard(context->lifecycle_lock);
+    /*
+     * This gate rejects new native I/O leases and bindings. It deliberately
+     * does not reject a Producer that was already created by the owner but
+     * has not entered event_loop_run() yet; that Producer may be needed to
+     * dispatch the operations that are already outstanding.
+     */
     context->operation_admission_open = false;
     if ((multiplexer_lifecycle_draining != context->lifecycle_state) && (multiplexer_lifecycle_stopping != context->lifecycle_state) &&
         (multiplexer_lifecycle_stopped != context->lifecycle_state) && (multiplexer_lifecycle_closed != context->lifecycle_state)) {
@@ -230,12 +236,24 @@ return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, TYPE_CA
         }
         {
             critical_section_guard guard(context->lifecycle_lock);
-            if (false == context->operation_admission_open) {
+            /*
+             * request_shutdown() closes native-operation admission, not the
+             * drain workers' right to enter the IOCP loop. A Producer may have
+             * been created before shutdown but not scheduled yet; it must still
+             * be allowed to consume already-submitted completions. Once the
+             * last operation lease is released, no new loop may enter.
+             */
+            bool draining_existing_operations =
+                (false == context->operation_admission_open) && (multiplexer_lifecycle_quiescing == context->lifecycle_state) && (context->outstanding_operations > 0);
+            if ((false == context->operation_admission_open) && (false == draining_existing_operations)) {
                 ret = errorcode_t::invalid_context;
                 __leave2;
             }
             ++context->active_event_loops;
-            context->lifecycle_state = multiplexer_lifecycle_running;
+            /* Do not overwrite Quiescing when a late-starting drain Producer enters. */
+            if (context->operation_admission_open) {
+                context->lifecycle_state = multiplexer_lifecycle_running;
+            }
             event_loop_counted = true;
         }
         ret = controller.event_loop_new(context->handle_controller, &token_handle);

@@ -451,8 +451,17 @@ static return_t test_multiplexer_operation_lease_lifecycle() {
         valid = valid && (errorcode_t::invalid_context == acquire) && (false == rejected.valid());
         return_t bind = mplexer.bind(context, (handle_t)-1, reinterpret_cast<void*>(1));
         valid = valid && (errorcode_t::invalid_context == bind);
+#if defined __linux__
+        /* epoll rejects new Event Loops as soon as operation admission closes. */
         return_t start_dispatcher = mplexer.event_loop_run(context, nullptr, nullptr);
         valid = valid && (errorcode_t::invalid_context == start_dispatcher);
+#else
+        /*
+         * IOCP permits a late Producer to enter while an operation lease remains,
+         * so this lifecycle test must not synchronously enter the drain loop.
+         * The queued-completion drain behavior is covered by the dedicated test.
+         */
+#endif
         return_t close_busy = mplexer.close(context);
         valid = valid && (errorcode_t::invalid_context == close_busy);
         return_t shutdown_after_close_gate = mplexer.request_shutdown(context);
@@ -793,10 +802,117 @@ static return_t test_network_server_udp_repeated_start() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+#if defined _WIN32 || defined _WIN64
+/*
+ * A Producer may be created before shutdown and scheduled only after
+ * request_shutdown(). Keep an operation lease outstanding to prove that the
+ * late Event Loop entry is still admitted to drain the queued completion.
+ */
+struct multiplexer_iocp_late_loop_test_state {
+    multiplexer_iocp* mplexer;
+    multiplexer_context_t* context;
+    semaphore dispatched;
+
+    multiplexer_iocp_late_loop_test_state(multiplexer_iocp* multiplexer, multiplexer_context_t* multiplexer_context)
+        : mplexer(multiplexer), context(multiplexer_context) {}
+};
+
+static return_t multiplexer_iocp_late_loop_test_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* parameter) {
+    (void)type;
+    (void)data_count;
+    (void)data_array;
+    (void)callback_control;
+    multiplexer_iocp_late_loop_test_state* state = static_cast<multiplexer_iocp_late_loop_test_state*>(parameter);
+    if (nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+    state->dispatched.signal();
+    return errorcode_t::success;
+}
+
+static return_t multiplexer_iocp_late_loop_test_worker(void* parameter) {
+    multiplexer_iocp_late_loop_test_state* state = static_cast<multiplexer_iocp_late_loop_test_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->mplexer) || (nullptr == state->context)) {
+        return errorcode_t::invalid_parameter;
+    }
+    return state->mplexer->event_loop_run(state->context, multiplexer_iocp_late_loop_test_callback, state);
+}
+
+static return_t test_multiplexer_iocp_late_loop_entry_during_drain() {
+    multiplexer_iocp mplexer;
+    multiplexer_context_t* context = nullptr;
+    multiplexer_operation_lease operation_lease;
+    bool valid = (errorcode_t::success == mplexer.open(&context, 1)) && (nullptr != context);
+    if (valid) {
+        valid = (errorcode_t::success == mplexer.acquire_operation(context, &operation_lease));
+    }
+    if (valid) {
+        valid = (errorcode_t::success == mplexer.request_shutdown(context));
+        multiplexer_operation_lease rejected_lease;
+        return_t acquire_after_shutdown = mplexer.acquire_operation(context, &rejected_lease);
+        valid = valid && (errorcode_t::invalid_context == acquire_after_shutdown) && (false == rejected_lease.valid());
+    }
+
+    multiplexer_iocp_late_loop_test_state state(&mplexer, context);
+    hotplace::thread worker(multiplexer_iocp_late_loop_test_worker, &state);
+    bool worker_started = false;
+    bool completion_dispatched = false;
+    bool worker_joined = false;
+
+    /*
+     * Reproduce the debugger snapshot: one operation remains pending and one
+     * completion is queued while no Producer exists. Only after that state is
+     * established do we start the Producer that must drain the queue.
+     */
+    if (valid) {
+        void* completion[4] = {nullptr, (void*)(arch_t)0, (void*)(arch_t)1, nullptr};
+        return_t post_ret = mplexer.post(context, RTL_NUMBER_OF(completion), completion);
+        valid = valid && (errorcode_t::success == post_ret);
+    }
+    if (valid) {
+        worker_started = (errorcode_t::success == worker.start());
+        valid = valid && worker_started;
+    }
+    if (worker_started) {
+        completion_dispatched = (errorcode_t::success == state.dispatched.wait(5000));
+        valid = valid && completion_dispatched;
+
+        /* The 10 ms IOCP wait observes this break after the posted callback returns. */
+        return_t break_ret = mplexer.event_loop_break_concurrent(context, 1);
+        valid = valid && (errorcode_t::success == break_ret);
+
+        return_t join_ret = worker.join();
+        return_t worker_result = errorcode_t::unexpected;
+        worker_joined = (errorcode_t::success == join_ret) && worker.get_result(&worker_result) && (errorcode_t::success == worker_result);
+        valid = valid && worker_joined;
+    }
+
+    operation_lease.reset();
+    if (nullptr != context) {
+        /* Once the final lease is gone, drain-only Event Loop admission closes again. */
+        return_t post_drain_loop = mplexer.event_loop_run(context, multiplexer_iocp_late_loop_test_callback, &state);
+        valid = valid && (errorcode_t::invalid_context == post_drain_loop);
+        return_t close_ret = mplexer.close(context);
+        valid = valid && (errorcode_t::success == close_ret);
+        if (errorcode_t::success == close_ret) {
+            context = nullptr;
+        }
+    }
+
+    valid = valid && worker_started && completion_dispatched && worker_joined;
+    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "IOCP drains a queued completion after shutdown when its Producer starts late");
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+#endif
+
 void testcase_network_multiplexer_lifecycle() {
     _test_case.begin("network multiplexer lifecycle");
 #if defined __linux__
     test_multiplexer_epoll_callback_registration_lock();
+#endif
+#if defined _WIN32 || defined _WIN64
+    test_multiplexer_iocp_late_loop_entry_during_drain();
 #endif
     test_multiplexer_controller_pending_break();
     test_multiplexer_operation_lease_lifecycle();
