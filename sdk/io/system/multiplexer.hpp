@@ -75,6 +75,7 @@ class multiplexer_operation_lease {
         _release = nullptr;
         if (release) release(context);
     }
+
    private:
     friend class multiplexer_iocp;
     friend class multiplexer_epoll;

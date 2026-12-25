@@ -23,8 +23,8 @@
 #include <unistd.h>
 #endif
 
-#include "testcase_gpt_common.hpp"
 #include "../../../net/gpt/network_session_test_support.hpp"
+#include "testcase_gpt_common.hpp"
 
 class network_session_tls_output_test_socket : public server_socket {
    public:
@@ -351,7 +351,6 @@ static return_t test_network_session_tls_close_after_flush() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
-
 #if defined __linux__
 static return_t test_network_session_tls_control_wire_managed_progression() {
     int sockets[2] = {-1, -1};
@@ -415,7 +414,6 @@ static return_t test_network_session_tls_control_wire_managed_progression() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 #endif
-
 
 void testcase_gpt_network_session_adapter() {
     _test_case.begin("TLS Network Session Adapter");

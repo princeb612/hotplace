@@ -5,7 +5,8 @@
  * @desc   Shared TLS 1.2 loopback peer-session and ClientHello record fixtures.
  */
 
-#pragma once
+#ifndef __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTLOOPBACKTCPTLS12HELPERS__
+#define __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTLOOPBACKTCPTLS12HELPERS__
 
 #include "testcase_gpt_loopback_tcp_common.hpp"
 
@@ -105,3 +106,5 @@ static inline return_t test_write_tls12_renegotiation_client_hello_record(tls_se
     record->release();
     return ret;
 }
+
+#endif

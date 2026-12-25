@@ -61,7 +61,6 @@ void test_signalwait_threads() {
     _test_case.assert(0 == threads.running(), __FUNCTION__, "all thread terminated");
 }
 
-
 static return_t signalwait_threads_exit_immediately(void* param) { return errorcode_t::success; }
 
 void test_signalwait_threads_active_excludes_exited() {
@@ -79,11 +78,7 @@ void test_signalwait_threads_active_excludes_exited() {
     _test_case.assert(0 == threads.running(), __FUNCTION__, "exited worker joined");
 }
 
-
-
-static return_t thread_callback_result(void* param) {
-    return errorcode_t::bad_request;
-}
+static return_t thread_callback_result(void* param) { return errorcode_t::bad_request; }
 
 void test_thread_callback_result() {
     thread worker(thread_callback_result, nullptr);

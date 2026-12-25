@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -71,6 +71,43 @@ caller selects scheme / configures endpoint
 
 The common API hides the concrete implementation, not transport semantics. Connected stream operations read/write an ordered byte stream; datagram operations preserve message boundaries and may require an explicit peer address. Callers must use operations supported by the selected concrete socket.
 
+For server-side streams, the common socket contract also separates cleartext processing from native socket progress:
+
+```text
+Inbound TCP bytes
+      |
+      v
+network_wire_stream Read Queue
+      |
+      v
+server_socket::transfer_wire_read()
+      |
+      +-- Plain: enqueue unchanged bytes
+      |
+      +-- TLS: read_wire() -> Adapter -> read_cleartext()
+      |                              |
+      +------------------------------+
+                     |
+                     v
+          network_stream Read Queue
+
+Application bytes
+      |
+      v
+server_socket::prepare_send()
+      |
+      +-- Plain: queue bytes unchanged
+      +-- TLS: Adapter creates ciphertext
+                     |
+                     v
+          network_wire_stream Send Queue
+                     |
+                     v
+          flush_send() / native Send
+```
+
+The Wire Queue holds socket-side bytes; the Network Stream holds cleartext. A TLS read may produce no application bytes when a batch contains only handshake/control records or an incomplete record. Stream Send preparation can enqueue data without performing socket I/O; the Network Server drives the queued send and its partial-send continuation. UDP/DTLS datagrams retain their separate peer-address and message-boundary path.
+
 ### 3.2 Resource lifetime
 
 The native socket and any TLS/DTLS backend context have lifetimes that must be respected by the wrapper's open/close path. Reference counting allows higher-level code to retain a socket object across callbacks or session handling, but it does not imply that an already-closed native handle remains usable.
@@ -111,7 +148,16 @@ OpenSSL TLS / DTLS socket        Trial TLS / DTLS / QUIC socket
           listener / accept / events
                        |
                        v
-       network_session / network_stream / protocol
+       network_session
+        |
+        v
+network_wire_stream
+        |
+        v
+Plain / TLS Adapter
+        |
+        v
+network_stream -> shared network_protocol -> protocol_stream
 ~~~
 
 The adapter validates and maps the requested scheme and exposes the selected concrete socket. network_server remains responsible for listener and event orchestration, while the selected backend owns its transport/security implementation. A shared adapter contract does not imply equal protocol coverage: OpenSSL currently selects TLS/DTLS, while Trial also exposes QUIC/QUIC2 paths.

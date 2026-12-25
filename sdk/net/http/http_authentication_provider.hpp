@@ -15,9 +15,25 @@
 
 #include <hotplace/sdk/base/system/shared_instance.hpp>
 #include <hotplace/sdk/net/http/types.hpp>
+#include <string>
 
 namespace hotplace {
 namespace net {
+
+/**
+ * @brief Compare complete HTTP authentication scheme tokens without ASCII case sensitivity.
+ * @details Scheme names are case-insensitive; credential bytes are not part of this comparison.
+ */
+static inline bool http_authentication_scheme_equal(const std::string& actual, const char* expected) {
+    if (nullptr == expected) {
+        return false;
+    }
+    size_t expected_size = 0;
+    while (expected[expected_size]) {
+        ++expected_size;
+    }
+    return (actual.size() == expected_size) && (0 == stricmp(actual.c_str(), expected));
+}
 
 /**
  * @brief   Base class for HTTP authentication providers.

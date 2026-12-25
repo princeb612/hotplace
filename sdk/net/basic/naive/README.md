@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -55,6 +55,25 @@ network_stream -> protocol consumer
 ### 3.2 UDP datagram path
 
 UDP has no TCP-style accept step and does not create one connected stream socket per peer. The server reacts to socket readiness, receives a datagram with its peer-address context, and sends datagrams according to the selected API. Any peer/session association is a higher-level caller/server decision; do not infer a TCP session lifecycle from the UDP wrapper.
+
+The listener context owns the UDP socket; peer-specific datagram contexts borrow that descriptor. On Linux, `recvfrom()` is nonblocking even after epoll readiness because another Producer may consume the datagram first. An `EAGAIN` / `EWOULDBLOCK` result means there is no datagram to dispatch for that readiness notification. A successful receive of zero bytes is still a valid zero-length UDP datagram, not a disconnect.
+
+```text
+UDP listener / shared descriptor
+              |
+              v
+       epoll readiness
+              |
+              v
+     nonblocking recvfrom()
+          /          \
+   datagram         EAGAIN
+      |               |
+      v               v
+peer address +    no work to dispatch
+payload (possibly
+zero length)
+```
 
 ### Real-code example: plain TCP listener and accepted stream
 

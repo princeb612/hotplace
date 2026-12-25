@@ -14,7 +14,6 @@
 #include <hotplace/test/testcase/net/sample.hpp>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -441,8 +440,8 @@ static return_t test_network_protocol_group_registration_lifecycle() {
 
 class network_protocol_concurrent_test_protocol : public network_protocol {
    public:
-    network_protocol_concurrent_test_protocol(std::atomic<uint32>* active, std::atomic<uint32>* max_active, std::atomic<uint32>* timeouts, std::mutex* rendezvous_lock,
-                                              std::condition_variable* rendezvous, uint32* entered, std::atomic<uint32>* destroyed)
+    network_protocol_concurrent_test_protocol(std::atomic<uint32>* active, std::atomic<uint32>* max_active, std::atomic<uint32>* timeouts,
+                                              critical_section* rendezvous_lock, std::condition_variable_any* rendezvous, uint32* entered, std::atomic<uint32>* destroyed)
         : _active(active),
           _max_active(max_active),
           _timeouts(timeouts),
@@ -476,7 +475,8 @@ class network_protocol_concurrent_test_protocol : public network_protocol {
 
         bool rendezvous_complete = false;
         {
-            std::unique_lock<std::mutex> guard(*_rendezvous_lock);
+            critical_section_guard critical_guard(*_rendezvous_lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
             ++(*_entered);
             _rendezvous->notify_all();
             rendezvous_complete = _rendezvous->wait_for(guard, std::chrono::seconds(5), [this]() { return 2 <= *_entered; });
@@ -500,8 +500,8 @@ class network_protocol_concurrent_test_protocol : public network_protocol {
     std::atomic<uint32>* _active;
     std::atomic<uint32>* _max_active;
     std::atomic<uint32>* _timeouts;
-    std::mutex* _rendezvous_lock;
-    std::condition_variable* _rendezvous;
+    critical_section* _rendezvous_lock;
+    std::condition_variable_any* _rendezvous;
     uint32* _entered;
     std::atomic<uint32>* _destroyed;
 };
@@ -515,8 +515,8 @@ static return_t test_network_protocol_shared_definition_parses_concurrently() {
     std::atomic<uint32> active(0);
     std::atomic<uint32> max_active(0);
     std::atomic<uint32> timeouts(0);
-    std::mutex rendezvous_lock;
-    std::condition_variable rendezvous;
+    critical_section rendezvous_lock;
+    std::condition_variable_any rendezvous;
     uint32 entered = 0;
 
     network_protocol_concurrent_test_protocol* protocol =
@@ -540,10 +540,30 @@ static return_t test_network_protocol_shared_definition_parses_concurrently() {
     return_t result_a = errorcode_t::invalid_context;
     return_t result_b = errorcode_t::invalid_context;
     if (input_ready) {
-        std::thread consumer_a([&]() { result_a = session_a->consume(&group, &message_a); });
-        std::thread consumer_b([&]() { result_b = session_b->consume(&group, &message_b); });
-        consumer_a.join();
-        consumer_b.join();
+        struct consume_worker_state {
+            network_session* session;
+            network_protocol_group* group;
+            netstream_data** output;
+            return_t result;
+        };
+        auto consume_worker = [](void* parameter) -> return_t {
+            consume_worker_state* state = static_cast<consume_worker_state*>(parameter);
+            if ((nullptr == state) || (nullptr == state->session) || (nullptr == state->group) || (nullptr == state->output)) {
+                return errorcode_t::invalid_parameter;
+            }
+            state->result = state->session->consume(state->group, state->output);
+            return state->result;
+        };
+        consume_worker_state state_a = {session_a, &group, &message_a, errorcode_t::invalid_context};
+        consume_worker_state state_b = {session_b, &group, &message_b, errorcode_t::invalid_context};
+        hotplace::thread consumer_a(consume_worker, &state_a);
+        hotplace::thread consumer_b(consume_worker, &state_b);
+        const return_t start_a = consumer_a.start();
+        const return_t start_b = (errorcode_t::success == start_a) ? consumer_b.start() : start_a;
+        const return_t join_a = (errorcode_t::success == start_a) ? consumer_a.join() : start_a;
+        const return_t join_b = (errorcode_t::success == start_b) ? consumer_b.join() : start_b;
+        result_a = (errorcode_t::success == start_a && errorcode_t::success == join_a) ? state_a.result : start_a;
+        result_b = (errorcode_t::success == start_b && errorcode_t::success == join_b) ? state_b.result : start_b;
     }
 
     bool messages_valid = (errorcode_t::success == result_a) && (errorcode_t::success == result_b) && (nullptr != message_a) && (nullptr != message_b) &&

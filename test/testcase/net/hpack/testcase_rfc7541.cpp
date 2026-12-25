@@ -196,7 +196,12 @@ void do_decode(const binary_t& bin, hpack_dynamic_table* hpack_dyntable, hpack_d
 
     hp.set_dyntable(hpack_dyntable);
     while (pos < bin.size()) {
+        const size_t previous = pos;
         hp.decode_header(bin.data(), bin.size(), pos, name, value);
+        if (pos <= previous) {
+            _test_case.assert(false, __FUNCTION__, "HPACK decoder must advance the input cursor or stop on malformed input");
+            break;
+        }
         if (option.verbose) {
             test_case_notimecheck notimecheck(_test_case);
             _logger->writeln("  > %s: %s", name.c_str(), value.c_str());

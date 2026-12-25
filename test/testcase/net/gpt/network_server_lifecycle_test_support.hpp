@@ -13,12 +13,11 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <hotplace/test/testcase/net/sample.hpp>
 #include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
-
-#include <hotplace/test/testcase/net/sample.hpp>
 
 struct network_server_shutdown_test_state {
     critical_section lock;
@@ -284,9 +283,7 @@ static return_t network_server_concurrent_connection_callback(uint32 type, uint3
 
 class network_server_shutdown_test_server : public network_server {
    public:
-    return_t retire_session(network_multiplexer_context_t* handle, handle_t client_socket) {
-        return session_closed(handle, client_socket);
-    }
+    return_t retire_session(network_multiplexer_context_t* handle, handle_t client_socket) { return session_closed(handle, client_socket); }
 };
 
 #endif

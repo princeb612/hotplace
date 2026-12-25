@@ -1,7 +1,7 @@
 # TLS
 
-> Edition 1 · Revision 1149  
-> Source base : Revision 1149
+> Edition 2 · Revision 1156  
+> Source base : Revision 1156
 > Documented with GPT-6 — concepts, learning & examples
 
 ## Context
@@ -192,7 +192,7 @@ crypto_keyexchange
 
 The key-share extension is a TLS handshake representation of group-specific public material; it is not a serialization of the local private key and is not itself the shared secret. `crypto_keyexchange` performs the group-level key generation, share extraction, exchange, or KEM operation. TLS chooses and negotiates the group, manages the handshake state, and passes the resulting secret into the key schedule. The schedule then derives the secrets and traffic keys used for protection.
 
-The same distinction matters for hybrid groups: the selected group's metadata defines component layout and interpretation. A public share can contain more than one component, so its bytes must be decoded according to the negotiated group rather than treated as an arbitrary public-key blob.
+The same distinction matters for hybrid groups: the selected group's metadata defines component layout and interpretation. A public share can contain more than one component, so its bytes must be decoded according to the negotiated group rather than treated as an arbitrary public-key blob. After the main-handshake TLS 1.3 Server Finished succeeds, the implementation clears the ephemeral ClientHello/ServerHello key-share key pairs, the derived shared secret, and the selected key-share group list. The handshake and application traffic secrets already derived from that exchange remain available for their later consumers.
 
 ### TLS 1.2 and TLS 1.3 are different protection models
 
@@ -412,6 +412,26 @@ ClientHello
 
 The result feeds `tls_protection`, which then uses the selected version, cipher suite, hash, and key-exchange material to establish cryptographic state.
 
+TLS 1.3 server certificate selection is a separate decision from cipher-suite and key-share selection. The server follows the peer's `signature_algorithms` order, finds a compatible registered signing key and its matching leaf certificate, and pins the resulting identity to the Session. The Certificate and CertificateVerify messages reuse that same certificate, key, and SignatureScheme:
+
+```text
+ClientHello.signature_algorithms (peer order)
+                    |
+                    v
+       compatible signing key + certificate
+                    |
+                    v
+         Session pins selected identity
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+      Certificate       CertificateVerify
+       same leaf        same key + scheme
+```
+
+This selection is not the same as choosing a TLS cipher suite or a supported group. The first usable offered SignatureScheme wins; another Session can independently select a different credential.
+
 ### Version eligibility: from offer to selected ServerHello
 
 The version identifier table is a catalogue, while its support flag controls ordinary eligibility. TLS 1.0/1.1 and DTLS 1.0/1.1 remain recognizable identifiers but are not eligible for normal advertisement or selection. The negotiation path also applies a minimum TLS specification level of 1.2, so an explicit range beginning at 1.0 or 1.1 cannot lower the effective floor.
@@ -557,6 +577,10 @@ tls_session
 ```
 
 This explains why TLS, DTLS, and QUIC can share the same session/protection foundation while keeping different wire formats.
+
+The Session also owns the lifetime of the selected TLS 1.3 server signing identity. Its first usable identity remains pinned for Certificate and CertificateVerify and is cleared when handshake state is reset. The main-handshake Server Finished retires ephemeral key-share material, but does not discard the traffic secrets derived from it.
+
+A full Session retains its calculation history by default. Builder-created Trial TLS/DTLS/QUIC server sockets can enable lightweight retention after both Finished events and a successful status hook. The retained state is transport-specific: TCP TLS keeps application record protection and exporter/resumption state; DTLS keeps flight and record-number protection until acknowledgement retirement is available; QUIC keeps packet-space protection until packet-space retirement is available.
 
 ### DTLS specialization
 
@@ -945,7 +969,7 @@ TLS therefore owns the handshake/security semantics shared with QUIC, while TCP/
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1149            │
+│ Edition 2 · Revision 1156            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

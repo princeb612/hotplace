@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -26,6 +26,8 @@ Each `session_info` keeps the current handshake type/status for its direction, a
 
 The aggregate status bitmask, per-direction handshake status, protection-active flag, alert queue, scheduled handshake queue, and per-space record counters are separate state dimensions. They should not be collapsed into a single enum or one global record counter.
 
+For TLS 1.3 server authentication, the Session also retains the first selected signing identity: its SignatureScheme, private key, and matching leaf certificate. The Certificate and CertificateVerify writers reuse this same pinned identity rather than independently searching the configured credential set. Resetting the handshake state clears the per-session pin without removing the registered credentials; separate Sessions can select different identities concurrently.
+
 ### Protection-owned state and intermediate data
 
 `tls_protection` is associated with the session and retains the negotiated version/cipher suite, negotiation context, key/key-exchange objects, transcript-hash object, and named secret collection. The session tracks when and in which direction state advances; the protection object supplies transcript, key-schedule, Finished, and encryption/decryption operations.
@@ -40,6 +42,7 @@ The aggregate status bitmask, per-direction handshake status, protection-active 
 | Negotiated version/cipher suite | `tls_protection` / `protection_context` | Selected protocol and suite context |
 | Transcript hash/checkpoint | `tls_protection` | Transcript digest state and named checkpoints |
 | Derived secrets/key/IV | `tls_protection` | Named secret and directional protection material |
+| TLS 1.3 server signing identity | `tls_session` | Pinned SignatureScheme, private key, and matching leaf certificate shared by Certificate and CertificateVerify |
 | KeyUpdate bookkeeping | Directional `session_info` | Generation count, outstanding peer request, and pending/in-progress response obligation |
 | DTLS record pool / fragments | DTLS arranger / publisher | Stored records and outgoing fragment representation |
 | QUIC packet/frame layout | QUIC session / packet publisher | Packet and frame objects |
@@ -122,6 +125,27 @@ completed source tls_session
 
 This distinction prevents a resumed connection from accidentally reusing the previous connection's traffic secrets, record sequence, or transcript. The ticket PSK is the input to the new resumption handshake; the old session's resumption master secret and application traffic secrets remain in the source session.
 
+### TLS 1.3 key-share material ends at Server Finished
+
+After the main-handshake Server Finished has been successfully processed, TLS 1.3 removes the ClientHello and ServerHello key-share key pairs, the derived shared secret, and the selected key-share group list. The traffic secrets and protection keys already derived from that exchange remain separate. This cleanup also applies to the QUIC TLS 1.3 handshake path; it does not run for a post-handshake-authentication Finished, which follows its own response-completion path.
+
+```text
+ClientHello / ServerHello key shares
+                |
+                v
+        shared secret + key pairs
+                |
+                v
+       handshake / traffic secrets
+                |
+                v
+       main-handshake Server Finished
+                |
+                +--> erase key-share keys + shared secret + group list
+                |
+                +--> retain the derived traffic material
+```
+
 ### Lightweight session retention
 
 A full TLS session retains the complete calculation history by default. The optional `session_conf_lightweight_session` setting allows the implementation to securely discard handshake-only secrets after the handshake has actually completed, reducing long-lived session memory without discarding the material needed for application traffic, exporters, or ticket issuance.
@@ -146,20 +170,33 @@ client Finished + server Finished status
                   |
                   v
        tls_protection::compact_secrets()
-           /                  \
-          /                    \
-     TLS 1.3                  TLS 1.2
-       |                        |
- erase handshake/early      erase shared
- calculation intermediates  pre-master/shared
-       |                        |
- retain current app         retain master secret
- traffic secrets, keys,     and active record
- IVs, exporter master,      protection material
- resumption master
+                  |
+       +----------+----------+-----------+
+       |                     |           |
+       v                     v           v
+ TLS 1.3 / TCP          DTLS 1.3       QUIC
+       |                     |           |
+ retain application    retain record  retain packet
+ traffic + exporter    and flight     protection across
+ + resumption state    protection     packet spaces
+       |                     |           |
+ erase transient       erase transient erase TLS-record-only
+ handshake material   key schedule   material
+                  |
+                  v
+         TLS/DTLS 1.2
+                  |
+         retain master + active
+         record / renegotiation state
+         erase pre-master/shared secret
 ```
 
-For TLS 1.3, the current application traffic secrets and their directional key/IV material remain available for application records and KeyUpdate; the exporter master secret and resumption master secret remain available for exporter and ticket operations. Earlier handshake, early-data, binder, and other transient calculation values are securely erased. For TLS 1.2, the shared/pre-master secret is erased while the master secret and active record material remain available for the established connection and ticket/renegotiation needs.
+The retained set depends on the transport as well as the negotiated version:
+
+- **TLS 1.3 over TCP:** retain application traffic secrets and record keys/IVs, exporter and resumption master secrets, ALPN, and ticket identity/metadata. Erase handshake, early-data, binder, and other transient calculation values.
+- **TLS/DTLS 1.2:** retain the master secret, active directional record material, Finished verify_data, and the connection metadata needed for tickets and Secure Renegotiation. Erase the pre-master/shared secret and ClientKeyExchange intermediates; DTLS fragment/cookie state remains available to its transport path.
+- **DTLS 1.3:** retain application and handshake record-number protection material, handshake-flight keys, and DTLS reassembly state because ACK-gated flight retirement is not yet tracked by this compaction path. Transient key-schedule values are still erased.
+- **QUIC:** retain Initial, Handshake, 0-RTT, and 1-RTT packet protection material, connection IDs, reset-token state, and packet/reassembly state because packet-space and handshake-confirmation retirement are not yet connected to this compaction path. TLS record-only keys and key-exchange shared material are erased.
 
 The setting is opt-in at the session level. The current `server_socket_builder` enables it automatically for builder-created Trial TLS, DTLS, and QUIC server sockets. The OpenSSL adapter does not use this Trial-specific setting, and direct Trial socket construction retains the default full-session behavior unless the caller enables it explicitly. This is a retention policy, not a change to handshake negotiation or wire behavior.
 

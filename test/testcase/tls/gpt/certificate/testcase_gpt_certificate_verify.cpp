@@ -117,9 +117,8 @@ void test_tls13_certificate_verify_signature_failure() {
     unsupported_signer.get_tls_protection().get_key().add(pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
     auto unsupported_identity = std::make_shared<tls13_server_signature_identity_t>();
     if (1 == EVP_PKEY_up_ref(pkey.get())) {
-        unsupported_identity->private_key = std::shared_ptr<const EVP_PKEY>(pkey.get(), [](const EVP_PKEY* value) -> void {
-            EVP_PKEY_free(const_cast<EVP_PKEY*>(value));
-        });
+        unsupported_identity->private_key =
+            std::shared_ptr<const EVP_PKEY>(pkey.get(), [](const EVP_PKEY* value) -> void { EVP_PKEY_free(const_cast<EVP_PKEY*>(value)); });
         unsupported_signer.set_tls13_server_signature_identity(unsupported_identity);
     }
     testable_tls_handshake_certificate_verify unsupported_handshake(&unsupported_signer);
@@ -307,7 +306,6 @@ void test_tls12_certificate_verify_requires_client_key_exchange() {
     _test_case.assert(prior_status == write_session.get_session_status(), __FUNCTION__, "preserve local handshake state after serialization failure");
 }
 
-
 class testable_tls_handshake_certificate_writer : public tls_handshake_certificate {
    public:
     explicit testable_tls_handshake_certificate_writer(tls_session* session) : tls_handshake_certificate(session) {}
@@ -487,11 +485,9 @@ void test_tls13_server_identity_selects_registered_credential_variants() {
         test_tls13_registered_identity(ecdsa_scheme, kty_ec, {ecdsa_scheme, tls_sigscheme_t::rsa_pss_rsae_sha256}, true,
                                        "ECDSA offer wins even though RSA was registered first");
     }
-    test_tls13_registered_identity(tls_sigscheme_t::rsa_pss_pss_sha256, kty_rsapss,
-                                   {tls_sigscheme_t::rsa_pss_pss_sha256, ecdsa_scheme}, true,
+    test_tls13_registered_identity(tls_sigscheme_t::rsa_pss_pss_sha256, kty_rsapss, {tls_sigscheme_t::rsa_pss_pss_sha256, ecdsa_scheme}, true,
                                    "RSASSA-PSS key selects the PSS-PSS scheme");
-    test_tls13_registered_identity(tls_sigscheme_t::rsa_pss_rsae_sha256, kty_rsa,
-                                   {tls_sigscheme_t::rsa_pkcs1_sha256, tls_sigscheme_t::rsa_pss_rsae_sha256}, true,
+    test_tls13_registered_identity(tls_sigscheme_t::rsa_pss_rsae_sha256, kty_rsa, {tls_sigscheme_t::rsa_pkcs1_sha256, tls_sigscheme_t::rsa_pss_rsae_sha256}, true,
                                    "TLS 1.3 skips RSA-PKCS1.5 and selects RSAE-PSS");
 
     if (tls_sigscheme_t::unknown != ecdsa_scheme) {
@@ -513,15 +509,12 @@ void test_tls13_server_identity_selects_registered_credential_variants() {
         auto ecdsa_identity = ecdsa_session.get_tls13_server_signature_identity();
         auto pss_identity = pss_session.get_tls13_server_signature_identity();
         _test_case.assert(ecdsa_identity && (ecdsa_identity->scheme == ecdsa_scheme), __FUNCTION__, "retain the first Session's ECDSA identity");
-        _test_case.assert(pss_identity && (pss_identity->scheme == tls_sigscheme_t::rsa_pss_pss_sha256), __FUNCTION__,
-                          "retain the second Session's RSA-PSS identity");
+        _test_case.assert(pss_identity && (pss_identity->scheme == tls_sigscheme_t::rsa_pss_pss_sha256), __FUNCTION__, "retain the second Session's RSA-PSS identity");
         _test_case.assert(ecdsa_session.get_tls13_server_signature_identity() == ecdsa_identity, __FUNCTION__,
                           "selecting another Session's identity does not replace the first Session cache");
     }
 
-    const auto select_registered_pqc_scheme = [&](crypto_kty_t key_type) -> tls_sigscheme_t {
-        return select_registered_scheme(key_type);
-    };
+    const auto select_registered_pqc_scheme = [&](crypto_kty_t key_type) -> tls_sigscheme_t { return select_registered_scheme(key_type); };
 
     const tls_sigscheme_t mldsa_scheme = select_registered_pqc_scheme(kty_mldsa);
     _test_case.assert(tls_sigscheme_t::unknown != mldsa_scheme, __FUNCTION__, "load and retain an ML-DSA server credential");
@@ -546,7 +539,8 @@ void test_tls13_server_identity_selects_registered_credential_variants() {
         _test_case.test(reset_ret, __FUNCTION__, "select an identity before testing reset cleanup");
         _test_case.assert(static_cast<bool>(reset_session.get_tls13_server_signature_identity()), __FUNCTION__, "publish the selected identity before reset");
         reset_session.reset_session_status();
-        _test_case.assert(false == static_cast<bool>(reset_session.get_tls13_server_signature_identity()), __FUNCTION__, "fatal reset releases only the selected identity");
+        _test_case.assert(false == static_cast<bool>(reset_session.get_tls13_server_signature_identity()), __FUNCTION__,
+                          "fatal reset releases only the selected identity");
         _test_case.assert(registered_count == registered.size(), __FUNCTION__, "fatal reset preserves the configured global credential registrations");
         reset_session.get_tls_protection().get_protection_context().add_signature_algorithm(ecdsa_scheme);
         binary_t reselected_body;
@@ -554,4 +548,4 @@ void test_tls13_server_identity_selects_registered_credential_variants() {
         _test_case.test(reset_ret, __FUNCTION__, "select a fresh identity after fatal reset");
         _test_case.assert(static_cast<bool>(reset_session.get_tls13_server_signature_identity()), __FUNCTION__, "publish a new selected identity after reset");
     }
-    }
+}

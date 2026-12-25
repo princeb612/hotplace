@@ -63,10 +63,18 @@ class HOTPLACE_NET_API http2_session {
    protected:
    private:
     critical_section _lock;
-    typedef std::map<uint32, uint8> flags_t;
     typedef std::map<uint32, http_request> headers_t;
-    flags_t _flags;
+    typedef std::map<uint32, bool> header_block_trailer_t;
+    typedef std::map<uint32, bool> initial_headers_complete_t;
+    typedef std::map<uint32, uint64> data_octets_t;
+    typedef std::map<uint32, bool> end_stream_t;
+    typedef std::map<uint32, bool> invalid_headers_t;
     headers_t _headers;  // map<stream_identifier, http_request>
+    header_block_trailer_t _header_block_trailer;
+    initial_headers_complete_t _initial_headers_complete;
+    data_octets_t _data_octets;
+    end_stream_t _end_stream;
+    invalid_headers_t _invalid_headers;
     hpack_dynamic_table _hpack_dyntable;
     bool _enable_push;
 };

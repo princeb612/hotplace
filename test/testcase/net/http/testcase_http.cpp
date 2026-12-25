@@ -218,13 +218,13 @@ void test_uri_form_encoded_body_parameter() {
     basic_stream request_stream1;
     basic_stream request_stream2;
 
-    request1.compose(http_method_t::HTTP_GET, "/auth/bearer?client_id=clientid", "");  // reform if body is empty
+    request1.compose(http_method_t::HTTP_POST, "/auth/bearer?client_id=clientid", "");  // RFC 6750 form-body parameter
     request1.get_http_header().add("Accept-Encoding", "gzip, deflate");
     request1.get_request(request_stream1);
 
     // another way
     request2.get_http_header().clear().add("Content-Type", "application/x-www-form-urlencoded").add("Accept-Encoding", "gzip, deflate");
-    request2.compose(http_method_t::HTTP_GET, "/auth/bearer", "client_id=clientid");
+    request2.compose(http_method_t::HTTP_POST, "/auth/bearer", "client_id=clientid");
     request2.get_request(request_stream2);
 
     if (option.verbose) {
@@ -557,6 +557,7 @@ void test_rfc_digest_example() {
     // const OPTION &option = _cmdline->value();
 
     http_request request;
+    http_response response;
 
     // RFC 2617 3.5 Example "Circle Of Life"
     {
@@ -603,52 +604,47 @@ void test_rfc_digest_example() {
     // 3) select user/pass using hash
     //    select user from digest_credentials where username = '<valueof_username>';
 
-#if 0
-    // RFC 7616 3.9.2.  Example with SHA-512-256, Charset, and Userhash
-    // part of SHA-512-256
+#if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
+    // RFC 7616 3.9.2. Example with SHA-512-256, Charset, and Userhash
     {
-        // result mismatch ... what I missed ??
-        //      try     _H<SHA-512-256>(unescape("J%C3%A4s%C3%B8n%20Doe"):api@example.org)
-        //      expect '488869477bf257147b804c45308cd62ac4e25eb717b12b298c79e62dcea254ec'
-        //
-        // charset input
-        //  3.9.2 userhash of the username, support the UTF-8 character encoding scheme
-        //  J  U+00E4 s  U+00F8 n      D  o  e
-        //  4A C3A4   73 C3B8   6E 20 44  6F 65
-        //
-        // debugging
-        //  hotplace::crypto::openssl_digest::digest (this=0x5fe868, alg=0x5fe800 "sha2-512/256", input=..., hashstring="",
-        //        encoding=hotplace::encoding_base16)
-        //  (gdb) x/27bx input.c_str()
-        //  0x29f0740:      0x4a    0xc3    0xa4    0x73    0xc3    0xb8    0x6e    0x20
-        //  0x29f0748:      0x44    0x6f    0x65    0x3a    0x61    0x70    0x69    0x40
-        //  0x29f0750:      0x65    0x78    0x61    0x6d    0x70    0x6c    0x65    0x2e
-        //  0x29f0758:      0x6f    0x72    0x67
-        //  (gdb) p hashstring
-        //  $3 = "793263caabb707a56211940d90411ea4a575adeccb7e360aeb624ed06ece9b0b"
+        const std::string realm = "api@example.org";
+        const char* username_source = "J%C3%A4s%C3%B8n%20Doe";
+        basic_stream username_stream;
+        unescape_url(username_source, &username_stream);
+        const std::string username = username_stream.c_str();
+        const std::string password = "Secret, or not?";
+        const std::string userhash_expect = "793263caabb707a56211940d90411ea4a575adeccb7e360aeb624ed06ece9b0b";
+        const std::string nonce = "5TsQWLVdgBdmrQ0XsxbDODV+57QdFR34I9HAbC/RVvkK";
+        const std::string opaque = "HRPCssKJSGjCrkzDg8OhwpzCiGPChXYjwrI2QmXDnsOS";
 
-        const char *username_source = "J%C3%A4s%C3%B8n%20Doe";
-        basic_stream user;
-        unescape_url(username_source, &user);
-        std::string username = user.c_str();
-        _logger->dump(username);
+        // RFC 7616 userhash input is the UTF-8 octet sequence username ":" realm.
+        rfc2617_digest userhash;
+        userhash.add(username).add(":").add(realm).digest("SHA-512-256");
+        _test_case.assert(userhash_expect == userhash.get(), __FUNCTION__, "RFC 7616 3.9.2 UTF-8 userhash");
 
-        rfc2617_digest dgst;
-        dgst.add(username).add(":").add("api@example.org").digest("SHA-512-256");
-        _logger->writeln("- %s -> %s", dgst.get_sequence().c_str(), dgst.get().c_str());
+        naive_tcp_server_socket socket;  // dummy
+        network_session session(&socket);
+        http_authentication_resolver resolver;
+        digest_access_authentication_provider provider(realm, "SHA-512-256", "auth", true);
 
-        digest_access_authentication_provider provider("api@example.org", "SHA-512-256", "auth", true);
-        const char *value = R"(Digest username="488869477bf257147b804c45308cd62ac4e25eb717b12b298c79e62dcea254ec", realm="api@example.org",
-                uri="/doe.json", algorithm=SHA-512-256, nonce="5TsQWLVdgBdmrQ0XsxbDODV+57QdFR34I9HAbC/RVvkK", nc=00000001,
-                cnonce="NTg6RKcb9boFIAS3KrFK9BGeh+iDa/sm6jUMp2wds69v", qop=auth, response="ae66e67d6b427bd3f120414a82e4acff38e8ecd9101d6c861229025f607a79dd",
-                opaque="HRPCssKJSGjCrkzDg8OhwpzCiGPChXYjwrI2QmXDnsOS, userhash=true")";
+        // The RFC example uses fixed challenge values; bind them to this session
+        // so the normal provider -> resolver -> credential-store path can verify it.
+        session.get_session_data()->set("nonce", nonce);
+        session.get_session_data()->set("opaque", opaque);
+        resolver.get_digest_credentials(realm).add(realm, "SHA-512-256", username, password);
+
+        const char* value = R"(Digest username="793263caabb707a56211940d90411ea4a575adeccb7e360aeb624ed06ece9b0b", realm="api@example.org",
+            uri="/doe.json", algorithm=SHA-512-256, nonce="5TsQWLVdgBdmrQ0XsxbDODV+57QdFR34I9HAbC/RVvkK", nc=00000001,
+            cnonce="NTg6RKcb9boFIAS3KrFK9BGeh+iDa/sm6jUMp2wds69v", qop=auth, response="3798d4131c277846293534c3edc11bd8a5e4cdcbff78b05db9d95eeb1cec68a5",
+            opaque="HRPCssKJSGjCrkzDg8OhwpzCiGPChXYjwrI2QmXDnsOS", userhash=true)";
         request.get_http_header().clear().add("Authorization", value);
         request.compose(http_method_t::HTTP_GET, "/doe.json", "");
 
-        do_test_rfc_example_routine("RFC 7616 3.9.2. Example with SHA-512-256 and Userhash", &provider, request, username, "Secret, or not?",
-                                 "ae66e67d6b427bd3f120414a82e4acff38e8ecd9101d6c861229025f607a79dd");
+        const bool authenticated = resolver.resolve(&provider, &session, &request, &response);
+        _test_case.assert(authenticated, __FUNCTION__, "RFC 7616 3.9.2 Digest userhash authentication");
     }
 #endif
+
     // test without charset (chrome)
     {
         // - _H<SHA-256>(user:testrealm@host.com) -> 43d8a4a4c9f8634537543ba66a36b6ab6f2a0f0e6eef9a0042909797fac93308

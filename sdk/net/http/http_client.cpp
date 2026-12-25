@@ -101,13 +101,46 @@ return_t http_client::send_all(client_socket* client, const char* data, size_t s
     return ret;
 }
 
+namespace {
+
+std::string make_http_request_target(const std::string& url, const std::string& parsed_uri) {
+    std::string target = parsed_uri;
+    const size_t scheme_separator = url.find("://");
+    if (std::string::npos != scheme_separator) {
+        const size_t authority_start = scheme_separator + 3;
+        const size_t target_start = url.find_first_of("/?#", authority_start);
+        if ((std::string::npos == target_start) || ('#' == url[target_start])) {
+            return "/";
+        }
+
+        // Preserve the original escaped path/query. split_url() decodes percent escapes
+        // before exposing uri, so it cannot distinguish %23 from a literal fragment.
+        const size_t fragment_start = url.find('#', target_start);
+        target = url.substr(target_start, (std::string::npos == fragment_start) ? std::string::npos : fragment_start - target_start);
+    } else {
+        const size_t fragment_start = target.find('#');
+        if (std::string::npos != fragment_start) {
+            target.erase(fragment_start);
+        }
+    }
+
+    // HTTP origin-form requires an absolute path, including for a query-only URL.
+    if (target.empty() || ('?' == target.front())) {
+        target.insert(0, "/");
+    }
+    return target;
+}
+
+}  // namespace
+
 http_client& http_client::request(const std::string& url, http_response** response) {
     url_info_t url_info;
     split_url(url.c_str(), &url_info);
 
+    const std::string request_target = make_http_request_target(url, url_info.uri);
     http_request request;
     request.get_http_header().add("Host", basic_stream("%s:%i", url_info.host.c_str(), url_info.port).c_str());
-    request.compose(http_method_t::HTTP_GET, url_info.uri, "");
+    request.compose(http_method_t::HTTP_GET, request_target, "");
 
     return do_request_and_response(url_info, request, response);
 }

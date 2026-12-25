@@ -18,9 +18,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <hotplace/test/testcase/net/sample.hpp>
-#include <list>
 #include <mutex>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -127,7 +125,8 @@ class http_protocol_concurrent_dispatch_test : public http_protocol {
     using http_protocol::read_stream;
 
     return_t read_stream(basic_stream* stream, network_protocol_parse_result_t* result) override {
-        std::unique_lock<std::mutex> guard(_lock);
+        critical_section_guard lock(_lock, false);
+        std::unique_lock<critical_section_guard> guard(lock);
         ++_entered;
         if (2 == _entered) {
             _released = true;
@@ -141,17 +140,34 @@ class http_protocol_concurrent_dispatch_test : public http_protocol {
     }
 
     bool concurrent_entry_reached() {
-        std::lock_guard<std::mutex> guard(_lock);
+        critical_section_guard guard(_lock);
         return (2 == _entered) && _released && (false == _timed_out);
     }
 
    private:
-    std::mutex _lock;
-    std::condition_variable _changed;
+    critical_section _lock;
+    std::condition_variable_any _changed;
     size_t _entered = 0;
     bool _released = false;
     bool _timed_out = false;
 };
+
+struct http_protocol_dispatch_worker_state {
+    http_protocol* protocol;
+    network_protocol_dispatcher* dispatcher;
+    network_stream* input;
+    protocol_stream* output;
+    return_t result;
+};
+
+static return_t http_protocol_dispatch_worker(void* parameter) {
+    http_protocol_dispatch_worker_state* state = static_cast<http_protocol_dispatch_worker_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->protocol) || (nullptr == state->dispatcher) || (nullptr == state->input) || (nullptr == state->output)) {
+        return errorcode_t::invalid_parameter;
+    }
+    state->result = state->dispatcher->read_protocol(state->protocol, state->input, state->output);
+    return state->result;
+}
 
 void test_http_gpt_stateless_dispatch_concurrent_streams() {
     _test_case.begin("HTTP/1.1 shared stateless Protocol is entered concurrently by independent streams");
@@ -171,10 +187,16 @@ void test_http_gpt_stateless_dispatch_concurrent_streams() {
     return_t second_ret = second_input.get_read_queue().produce(reinterpret_cast<byte_t*>(const_cast<char*>(second.data())), second.size());
 
     if (errorcode_t::success == first_ret && errorcode_t::success == second_ret) {
-        std::thread first_worker([&]() { first_ret = first_dispatcher.read_protocol(&shared_protocol, &first_input, &first_output); });
-        std::thread second_worker([&]() { second_ret = second_dispatcher.read_protocol(&shared_protocol, &second_input, &second_output); });
-        first_worker.join();
-        second_worker.join();
+        http_protocol_dispatch_worker_state first_state = {&shared_protocol, &first_dispatcher, &first_input, &first_output, errorcode_t::unexpected};
+        http_protocol_dispatch_worker_state second_state = {&shared_protocol, &second_dispatcher, &second_input, &second_output, errorcode_t::unexpected};
+        hotplace::thread first_worker(http_protocol_dispatch_worker, &first_state);
+        hotplace::thread second_worker(http_protocol_dispatch_worker, &second_state);
+        const return_t first_start = first_worker.start();
+        const return_t second_start = (errorcode_t::success == first_start) ? second_worker.start() : first_start;
+        const return_t first_join = (errorcode_t::success == first_start) ? first_worker.join() : first_start;
+        const return_t second_join = (errorcode_t::success == second_start) ? second_worker.join() : second_start;
+        first_ret = (errorcode_t::success == first_start && errorcode_t::success == first_join) ? first_state.result : first_start;
+        second_ret = (errorcode_t::success == second_start && errorcode_t::success == second_join) ? second_state.result : second_start;
     }
 
     _test_case.assert(shared_protocol.concurrent_entry_reached(), __FUNCTION__, "both independent stream parses enter the shared Protocol concurrently");
@@ -492,7 +514,14 @@ void test_http_gpt_expect_continue_header_ready() {
         "Expect: extension-token\r\n"
         "Content-Length: 8\r\n"
         "\r\n";
-    parse(unsupported, protocol_state_t::data, false, 0, "unsupported expectation does not emit a header-ready event");
+    parse(unsupported, protocol_state_t::header, true, 0, "unsupported expectation emits a header-ready event for an immediate 417 rejection");
+
+    const std::string malformed_expectation =
+        "POST /expect-malformed HTTP/1.1\r\n"
+        "Expect: 100-continue,\r\n"
+        "Content-Length: 8\r\n"
+        "\r\n";
+    parse(malformed_expectation, protocol_state_t::header, true, 0, "malformed expectation reaches HTTP callback for a 400 rejection");
 
     const std::string http10 =
         "POST /expect-http10 HTTP/1.0\r\n"
@@ -547,8 +576,7 @@ void test_http_gpt_expect_marker_cleared_after_rejected_complete_request() {
     framed << malformed;
     network_protocol_parse_result_t parse_result;
     return_t parse_ret = server.get_http_protocol().read_stream(&framed, &parse_result);
-    _test_case.assert(errorcode_t::success == parse_ret && protocol_state_t::complete == parse_result.state &&
-                          malformed.size() == parse_result.consumed_size,
+    _test_case.assert(errorcode_t::success == parse_ret && protocol_state_t::complete == parse_result.state && malformed.size() == parse_result.consumed_size,
                       __FUNCTION__, "unsupported transfer-coding request is framing-complete");
 
     static const char expect_marker[] = "http1.expect_continue.pending";
@@ -559,10 +587,146 @@ void test_http_gpt_expect_marker_cleared_after_rejected_complete_request() {
     return_t read_ret = server.dispatch(multiplexer_event_type_t::mux_read, RTL_NUMBER_OF(read_data), read_data);
     _test_case.assert(errorcode_t::not_supported == read_ret, __FUNCTION__, "completed request reaches semantic HTTP parsing and is rejected");
 
+    const std::string next_header =
+        "POST /next HTTP/1.1\r\n"
+        "Expect: 100-continue\r\n"
+        "Content-Length: 8\r\n"
+        "\r\n";
+    return_t produce_ret = session.getnetwork_stream()->produce(reinterpret_cast<byte_t*>(const_cast<char*>(next_header.data())), next_header.size());
+    _test_case.assert(errorcode_t::success == produce_ret, __FUNCTION__, "queue the next request header after clearing the prior marker");
+
     void* header_data[4] = {session.socket_info(), nullptr, nullptr, &session};
     return_t header_ret = server.dispatch(multiplexer_event_type_t::mux_protocol_header, RTL_NUMBER_OF(header_data), header_data);
     _test_case.assert(errorcode_t::invalid_context == header_ret, __FUNCTION__,
                       "next header-ready event is not suppressed by the completed request's stale Expect marker");
+}
+
+void test_http_gpt_response_stream_bytewise_fragments() {
+    _test_case.begin("HTTP/1.1 response framing is invariant when every input byte arrives separately");
+
+    auto verify = [&](const std::string& response, bool eof_delimited, const char* description) {
+        basic_stream stream;
+        network_protocol_parse_result_t result;
+        return_t ret = errorcode_t::success;
+        bool incomplete_prefixes_retained = true;
+
+        for (size_t offset = 0; offset < response.size(); ++offset) {
+            stream << response.substr(offset, 1);
+            ret = http_protocol::read_response_stream(&stream, "GET", false, &result);
+            if (offset + 1 < response.size()) {
+                incomplete_prefixes_retained = incomplete_prefixes_retained && (protocol_state_t::complete != result.state) && (0 == result.consumed_size);
+            }
+        }
+
+        bool complete = false;
+        if (eof_delimited) {
+            const bool waits_for_eof = (errorcode_t::success == ret) && (protocol_state_t::data == result.state) && (0 == result.consumed_size);
+            ret = http_protocol::read_response_stream(&stream, "GET", true, &result);
+            complete = waits_for_eof && (errorcode_t::success == ret) && (protocol_state_t::complete == result.state) && (response.size() == result.consumed_size);
+        } else {
+            complete = (errorcode_t::success == ret) && (protocol_state_t::complete == result.state) && (response.size() == result.consumed_size);
+        }
+
+        _test_case.assert(incomplete_prefixes_retained && complete, __FUNCTION__, description);
+    };
+
+    verify("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false, "bytewise status line, headers, separator, and Content-Length body complete exactly once");
+    verify("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4;name=value\r\nWiki\r\n0\r\nX-Trailer: done\r\n\r\n", false,
+           "bytewise chunk-size, extension, data, delimiters, final chunk, and trailer preserve the exact message boundary");
+    verify("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nclose-delimited", true, "bytewise close-delimited response remains incomplete until transport EOF");
+}
+
+void test_http_gpt_response_stream_every_split_point() {
+    _test_case.begin("HTTP/1.1 response framing preserves exact boundaries at every two-fragment split point");
+
+    auto verify_framed = [&](const std::string& response, const char* description) {
+        const std::string next_response = "HTTP/1.1 204 No Content\r\n\r\n";
+        const std::string wire = response + next_response;
+        bool valid = true;
+
+        for (size_t split = 1; split < wire.size(); ++split) {
+            basic_stream stream;
+            network_protocol_parse_result_t result;
+            const std::string prefix = wire.substr(0, split);
+            stream.write(prefix.data(), prefix.size());
+
+            return_t ret = http_protocol::read_response_stream(&stream, "GET", false, &result);
+            if (split < response.size()) {
+                valid = valid && (errorcode_t::success == ret) && (protocol_state_t::complete != result.state) && (0 == result.consumed_size);
+            } else {
+                valid = valid && (errorcode_t::success == ret) && (protocol_state_t::complete == result.state) && (response.size() == result.consumed_size);
+            }
+
+            const std::string suffix = wire.substr(split);
+            stream.write(suffix.data(), suffix.size());
+            ret = http_protocol::read_response_stream(&stream, "GET", false, &result);
+            valid = valid && (errorcode_t::success == ret) && (protocol_state_t::complete == result.state) && (response.size() == result.consumed_size);
+
+            basic_stream next_stream;
+            next_stream.write(next_response.data(), next_response.size());
+            ret = http_protocol::read_response_stream(&next_stream, "GET", false, &result);
+            valid = valid && (errorcode_t::success == ret) && (protocol_state_t::complete == result.state) && (next_response.size() == result.consumed_size);
+        }
+
+        _test_case.assert(valid, __FUNCTION__, description);
+    };
+
+    verify_framed("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "Content-Length response completes at every split and leaves the next response boundary intact");
+    verify_framed("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4;name=value\r\nWiki\r\n0\r\nX-Trailer: done\r\n\r\n",
+                  "chunked response completes at every split and leaves the next response boundary intact");
+
+    const std::string close_delimited = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nclose-delimited";
+    bool close_valid = true;
+    for (size_t split = 1; split < close_delimited.size(); ++split) {
+        basic_stream stream;
+        network_protocol_parse_result_t result;
+        const std::string prefix = close_delimited.substr(0, split);
+        stream.write(prefix.data(), prefix.size());
+        return_t ret = http_protocol::read_response_stream(&stream, "GET", false, &result);
+        close_valid = close_valid && (errorcode_t::success == ret) && (protocol_state_t::data == result.state) && (0 == result.consumed_size);
+
+        const std::string suffix = close_delimited.substr(split);
+        stream.write(suffix.data(), suffix.size());
+        ret = http_protocol::read_response_stream(&stream, "GET", false, &result);
+        close_valid = close_valid && (errorcode_t::success == ret) && (protocol_state_t::data == result.state) && (0 == result.consumed_size);
+        ret = http_protocol::read_response_stream(&stream, "GET", true, &result);
+        close_valid = close_valid && (errorcode_t::success == ret) && (protocol_state_t::complete == result.state) && (close_delimited.size() == result.consumed_size);
+    }
+    _test_case.assert(close_valid, __FUNCTION__, "close-delimited response completes only after EOF for every two-fragment split point");
+}
+
+void test_http_gpt_request_dispatch_bytewise_fragments() {
+    _test_case.begin("HTTP/1.1 request dispatch is invariant when every input byte arrives separately");
+
+    auto verify = [&](const std::string& request, const char* description) {
+        http_protocol& protocol = test_http_gpt_shared_protocol();
+        network_stream input;
+        protocol_stream output;
+        network_protocol_dispatcher dispatcher;
+        return_t ret = errorcode_t::success;
+        bool incomplete_prefixes_retained = true;
+
+        for (size_t offset = 0; offset < request.size(); ++offset) {
+            const std::string fragment(1, request[offset]);
+            ret = input.get_read_queue().produce(reinterpret_cast<byte_t*>(const_cast<char*>(fragment.data())), fragment.size());
+            if (errorcode_t::success == ret) {
+                ret = dispatcher.read_protocol(&protocol, &input, &output);
+            }
+            if (offset + 1 < request.size()) {
+                incomplete_prefixes_retained = incomplete_prefixes_retained && (errorcode_t::success == ret) &&
+                                               test_http_gpt_stateless_input_equals(input, request.substr(0, offset + 1)) &&
+                                               test_http_gpt_stateless_output_equals(output, {});
+            }
+        }
+
+        const bool complete =
+            (errorcode_t::success == ret) && test_http_gpt_stateless_output_equals(output, {request}) && test_http_gpt_stateless_input_equals(input, "");
+        _test_case.assert(incomplete_prefixes_retained && complete, __FUNCTION__, description);
+    };
+
+    verify("POST /bytewise HTTP/1.1\r\nContent-Length: 4\r\n\r\nDATA", "bytewise request line, headers, separator, and Content-Length body are retained until complete");
+    verify("POST /bytewise-chunked HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4;name=value\r\nWiki\r\n0\r\nX-Trailer: done\r\n\r\n",
+           "bytewise chunk-size, extension, data, delimiters, final chunk, and trailer emit one exact request");
 }
 
 void testcase_http1_message_framing() {
@@ -583,7 +747,8 @@ void testcase_http1_message_framing() {
 
     {
         const std::string request = "POST / HTTP/1.1\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWi";
-        test_http_gpt_stream("RFC 9112 §6.3 Transfer-Encoding framing takes precedence over Content-Length", request, protocol_state_t::data, 0);
+        test_http_gpt_stream("RFC 9112 §6.3 request with Transfer-Encoding and Content-Length surfaces a header-ready rejection event", request, protocol_state_t::header,
+                             0);
     }
 
     {
@@ -727,7 +892,7 @@ void testcase_http1_message_framing() {
         const std::string first = "POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\n\r\n";
         const std::string second = "GET /next HTTP/1.1\r\n\r\n";
         const std::string request = first + second;
-        test_http_gpt_stream("RFC 9112 §6.3 chunked framing overrides Content-Length at a pipelined boundary", request, protocol_state_t::complete, first.size());
+        test_http_gpt_stream("RFC 9112 §6.3 request with both framing fields is rejected before pipelined dispatch", request, protocol_state_t::header, 0);
     }
 
     {
@@ -759,6 +924,11 @@ void testcase_http1_message_framing() {
     }
 
     {
+        const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 8";
+        test_http_gpt_response_stream("RFC 9112 §6.3 EOF does not complete an incomplete response header", response, "GET", true, protocol_state_t::data, 0);
+    }
+
+    {
         const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\ndata";
         test_http_gpt_response_stream("RFC 9112 §6.3 EOF does not complete a truncated Content-Length response", response, "GET", true, protocol_state_t::data, 0);
     }
@@ -776,6 +946,21 @@ void testcase_http1_message_framing() {
     {
         const std::string response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\n\r\n";
         test_http_gpt_response_stream("RFC 9112 §6.3 chunked response completes without EOF", response, "GET", false, protocol_state_t::complete, response.size());
+    }
+
+    {
+        const std::string response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 999\r\n\r\n4\r\nWiki\r\n0\r\n\r\n";
+        test_http_gpt_response_stream("RFC 9112 §6.3 response Transfer-Encoding overrides Content-Length", response, "GET", false, protocol_state_t::complete,
+                                      response.size());
+    }
+
+    {
+        const std::string identical = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\nDATA";
+        const std::string conflicting = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\nDATA";
+        test_http_gpt_response_stream("RFC 9112 §6.2 identical repeated response Content-Length fields are accepted", identical, "GET", false, protocol_state_t::complete,
+                                      identical.size());
+        test_http_gpt_response_stream("RFC 9112 §6.2 conflicting repeated response Content-Length fields are rejected", conflicting, "GET", false,
+                                      protocol_state_t::forged, 0);
     }
 
     {
@@ -812,6 +997,14 @@ void testcase_http1_message_framing() {
         _test_case.assert(errorcode_t::success == header_ready_ret && protocol_state_t::header == header_ready_result.state && header_ready_result.header_ready &&
                               false == header_ready_result.stop_after_message && 0 == header_ready_result.consumed_size,
                           __FUNCTION__, "complete Expect headers surface a call-local header-ready event without Session parser state");
+
+        basic_stream ambiguous_stream;
+        ambiguous_stream << "POST /ambiguous HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        network_protocol_parse_result_t ambiguous_result;
+        return_t ambiguous_ret = header_ready_protocol.read_stream(&ambiguous_stream, &ambiguous_result);
+        _test_case.assert(errorcode_t::success == ambiguous_ret && protocol_state_t::header == ambiguous_result.state && ambiguous_result.header_ready &&
+                              0 == ambiguous_result.consumed_size,
+                          __FUNCTION__, "TE plus CL is surfaced before the server waits for the chunked body");
 
         basic_stream switching_stream;
         switching_stream << switching_response << "raw";
@@ -859,6 +1052,9 @@ void testcase_http1_message_framing() {
     test_http_gpt_stateless_dispatch_stream_isolation();
     test_http_gpt_stateless_dispatch_concurrent_streams();
     test_http_gpt_stateless_dispatch_every_split_point();
+    test_http_gpt_response_stream_bytewise_fragments();
+    test_http_gpt_response_stream_every_split_point();
+    test_http_gpt_request_dispatch_bytewise_fragments();
     test_http_gpt_expect_continue_header_ready();
     test_http_gpt_expect_marker_cleared_after_rejected_complete_request();
 }

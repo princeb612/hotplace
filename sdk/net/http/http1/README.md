@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -35,7 +35,7 @@ The generic `network_protocol` interface reports framing state and message size.
 
 HTTP/1.x runs over a TCP byte stream. One read may contain only part of the start line or headers, a header block without the full body, one complete message, or bytes from more than one persistent-connection message. The protocol layer therefore works against buffered bytes rather than treating each read as a complete request.
 
-The current framing path recognizes the header terminator and, when `Content-Length` is present, waits for the declared body bytes before treating the message as complete. In this path, absence of `Content-Length` means the current implementation completes at the header boundary; do not infer full support for chunked transfer coding or every RFC 9112 body-length rule from the generic framing adapter alone. The protocol layer then returns the framed message to the common request/response parser. It should not be confused with application routing or with the body content-encoding mechanism.
+The framing path recognizes the header terminator, unfolds legacy SP/HT continuation lines before evaluating framing fields, and then selects the message boundary. Requests with `Content-Length` wait for the declared body bytes; requests with `Transfer-Encoding: chunked` use the supported chunked decoder; requests with neither framing field complete at the header boundary. Responses with `Content-Length` or chunked transfer coding use the corresponding boundary, while responses without either are close-delimited and complete at EOF. Only the chunked transfer coding is decoded by this path; do not infer support for arbitrary transfer-coding chains or every RFC 9112 body-length rule. The protocol layer returns the framed message to the common request/response parser, which independently unfolds the same header representation before exposing fields and semantic body content.
 
 ### Protocol pipeline boundary
 
@@ -91,6 +91,28 @@ TCP read #3: remaining body + next message bytes
 ```
 
 This is a behavior example rather than a claim that every HTTP/1 body mode is implemented. The current framing path's supported length rules and limitations remain those documented above.
+
+## Legacy header continuation lines
+
+The HTTP/1.x framing parser and the semantic Request / Response parsers share the legacy RFC 1945 / 2068 / 2616 unfolding rule. A physical line beginning with SP or HT continues only the immediately preceding field occurrence. The parser holds that occurrence pending, removes trailing OWS before the continuation, removes continuation-leading SP/HT, and joins the text with one SP when the previous value is non-empty. An empty initial value receives the continuation text without an artificial leading SP.
+
+The framing path applies unfolding before Content-Length and Transfer-Encoding decisions; the semantic paths apply it before adding normalized occurrences to the common HTTP header collection. Thus a folded Content-Length is validated as one value, a folded Transfer-Encoding can select chunked framing, and the semantic body parser sees decoded body bytes rather than chunk syntax. Repeated same-name fields remain separate occurrences. An orphan continuation or malformed ordinary field line is rejected.
+
+The selected compatibility profile replaces obs-fold with one SP. The implementation does not emit folded fields or implement the role-specific 400 / 502 alternatives described by RFC 9112 §5.2. HTTP/2 and HTTP/3 are separate field representations and are not covered here.
+
+```mermaid
+sequenceDiagram
+    participant Wire as HTTP/1.x header bytes
+    participant Framing as HTTP framing parser
+    participant Semantic as Request / Response parser
+    participant Fields as HTTP header collection
+    Wire->>Framing: physical field and continuation lines
+    Framing->>Framing: unfold before CL / TE boundary decisions
+    Wire->>Semantic: complete framed message
+    Semantic->>Semantic: retain pending field occurrence
+    Semantic->>Fields: append normalized occurrence
+    Fields-->>Semantic: ordered field values
+```
 
 ## 4. Relationships
 - `http_protocol.hpp/.cpp` — HTTP/1.x implementation of the network protocol abstraction.

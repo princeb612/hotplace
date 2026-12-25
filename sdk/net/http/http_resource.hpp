@@ -20,6 +20,14 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief HTTP field occurrence policy.
+ */
+enum class http_header_multiplicity_t : uint8 {
+    singleton,
+    repeatable,
+};
+
+/**
  * internal data structure
  */
 struct http_static_table_entry {
@@ -53,6 +61,8 @@ class HOTPLACE_NET_API http_resource {
      * @brief   Return the textual name of an HTTP method.
      */
     std::string get_method(http_method_t method) const;
+    /** Return the duplicate-field policy; unlisted fields are repeatable by default. */
+    http_header_multiplicity_t get_header_multiplicity(const std::string& name) const;
     /**
      * @brief   Return the HTTP/2 frame name for a frame type.
      */
@@ -100,6 +110,7 @@ class HOTPLACE_NET_API http_resource {
     critical_section _lock;
     std::map<int, std::string> _status_codes;
     std::map<http_method_t, std::string> _methods;
+    std::map<std::string, http_header_multiplicity_t> _header_multiplicity;
     std::map<uint8, std::string> _h2_frame_names;
     std::map<uint8, std::string> _h2_frame_flags;
     std::map<uint8, std::string> _h2_frame_flags2;

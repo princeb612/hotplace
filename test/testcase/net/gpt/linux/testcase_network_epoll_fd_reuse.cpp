@@ -18,8 +18,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <hotplace/test/testcase/net/sample.hpp>
-#include <thread>
+#include <mutex>
 
 /*
  * Loopback regression sequence
@@ -114,6 +115,24 @@ struct network_epoll_fd_reuse_test_context {
     std::atomic<bool> replacement_event_seen;
     std::atomic<bool> failed;
     std::atomic<int> stale_dispatches;
+    critical_section event_lock;
+    std::condition_variable_any event_changed;
+
+    void mark_failed() {
+        {
+            critical_section_guard guard(event_lock);
+            failed.store(true);
+        }
+        event_changed.notify_all();
+    }
+
+    void mark_replacement_event_seen() {
+        {
+            critical_section_guard guard(event_lock);
+            replacement_event_seen.store(true);
+        }
+        event_changed.notify_all();
+    }
     return_t old_unbind_result;
     return_t replacement_bind_result;
     return_t stale_unbind_result;
@@ -149,7 +168,7 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
         return errorcode_t::invalid_parameter;
     }
     if (multiplexer_event_type_t::mux_read != type) {
-        context->failed.store(true);
+        context->mark_failed();
         return errorcode_t::success;
     }
 
@@ -158,13 +177,13 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
         char barrier = 0;
         ssize_t received = read(event_socket, &barrier, sizeof(barrier));
         if ((1 != received) || ('B' != barrier)) {
-            context->failed.store(true);
+            context->mark_failed();
         } else {
             context->batch_drained.store(true);
             const char replacement_payload = 'N';
             ssize_t sent = send(context->replacement_client, &replacement_payload, sizeof(replacement_payload), MSG_NOSIGNAL);
             if (1 != sent) {
-                context->failed.store(true);
+                context->mark_failed();
             }
         }
         return errorcode_t::success;
@@ -176,7 +195,7 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
     bool expected_first = false;
     if (context->first_event_seen.compare_exchange_strong(expected_first, true)) {
         if ((1 != received) || (('A' != payload) && ('B' != payload))) {
-            context->failed.store(true);
+            context->mark_failed();
             return errorcode_t::success;
         }
 
@@ -185,12 +204,12 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
 
         context->old_unbind_result = context->multiplexer->unbind(context->handle, retired_fd, retired_marker);
         if (errorcode_t::success != context->old_unbind_result) {
-            context->failed.store(true);
+            context->mark_failed();
             return errorcode_t::success;
         }
 
         if (0 != close(retired_fd)) {
-            context->failed.store(true);
+            context->mark_failed();
             return errorcode_t::success;
         }
         context->retired_fd = retired_fd;
@@ -198,7 +217,7 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
         int replacement_client = -1;
         int replacement_server = -1;
         if (false == create_network_epoll_loopback_pair(&replacement_client, &replacement_server)) {
-            context->failed.store(true);
+            context->mark_failed();
             return errorcode_t::success;
         }
 
@@ -206,7 +225,7 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
             if (retired_fd != dup2(replacement_server, retired_fd)) {
                 close(replacement_client);
                 close(replacement_server);
-                context->failed.store(true);
+                context->mark_failed();
                 return errorcode_t::success;
             }
             close(replacement_server);
@@ -216,7 +235,7 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
         context->replacement_client = replacement_client;
         context->replacement_bind_result = context->multiplexer->bind(context->handle, context->replacement_fd, &context->marker_replacement);
         if (errorcode_t::success != context->replacement_bind_result) {
-            context->failed.store(true);
+            context->mark_failed();
             return errorcode_t::success;
         }
 
@@ -227,29 +246,49 @@ static return_t network_epoll_fd_reuse_callback(uint32 type, uint32 data_count, 
          */
         context->stale_unbind_result = context->multiplexer->unbind(context->handle, context->replacement_fd, retired_marker);
         if (errorcode_t::invalid_context != context->stale_unbind_result) {
-            context->failed.store(true);
+            context->mark_failed();
             return errorcode_t::success;
         }
 
         const char batch_barrier = 'B';
         ssize_t signaled = write(context->barrier_write_fd, &batch_barrier, sizeof(batch_barrier));
         if (1 != signaled) {
-            context->failed.store(true);
+            context->mark_failed();
         }
     } else {
         if (event_socket != context->replacement_fd) {
-            context->failed.store(true);
+            context->mark_failed();
         } else if ((1 == received) && ('N' == payload)) {
-            context->replacement_event_seen.store(true);
+            context->mark_replacement_event_seen();
         } else if ((-1 == received) && ((EAGAIN == errno) || (EWOULDBLOCK == errno))) {
             /* The old batch entry was dispatched against the replacement fd. */
             context->stale_dispatches.fetch_add(1);
         } else {
-            context->failed.store(true);
+            context->mark_failed();
         }
     }
 
     return errorcode_t::success;
+}
+
+typedef return_t (*network_epoll_test_callback_t)(uint32, uint32, void*[], CALLBACK_CONTROL*, void*);
+
+struct network_epoll_loop_worker_state {
+    multiplexer_epoll* multiplexer;
+    multiplexer_context_t* handle;
+    int event_socket;
+    network_epoll_test_callback_t callback;
+    void* context;
+    return_t result;
+};
+
+static return_t network_epoll_loop_worker(void* parameter) {
+    network_epoll_loop_worker_state* state = static_cast<network_epoll_loop_worker_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->multiplexer) || (nullptr == state->handle) || (nullptr == state->callback)) {
+        return errorcode_t::invalid_parameter;
+    }
+    state->result = state->multiplexer->event_loop_run(state->handle, state->event_socket, state->callback, state->context);
+    return state->result;
 }
 
 static return_t test_network_epoll_fd_reuse() {
@@ -263,7 +302,6 @@ static return_t test_network_epoll_fd_reuse() {
     int server_b = -1;
     int barrier_pipe[2] = {-1, -1};
     return_t loop_result = errorcode_t::invalid_parameter;
-    std::thread event_loop;
     bool valid = create_network_epoll_loopback_pair(&client_a, &server_a) && create_network_epoll_loopback_pair(&client_b, &server_b) && (0 == pipe(barrier_pipe));
 
     context.multiplexer = &multiplexer;
@@ -321,14 +359,20 @@ static return_t test_network_epoll_fd_reuse() {
     }
 
     if (valid) {
-        event_loop = std::thread([&]() { loop_result = multiplexer.event_loop_run(handle, server_a, network_epoll_fd_reuse_callback, &context); });
-
-        for (int i = 0; (i < 500) && (false == context.replacement_event_seen.load()) && (false == context.failed.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        network_epoll_loop_worker_state loop_state = {&multiplexer, handle, server_a, network_epoll_fd_reuse_callback, &context, errorcode_t::invalid_parameter};
+        hotplace::thread event_loop(network_epoll_loop_worker, &loop_state);
+        return_t start_result = event_loop.start();
+        valid = (errorcode_t::success == start_result);
+        if (valid) {
+            {
+                critical_section_guard critical_guard(context.event_lock, false);
+                std::unique_lock<critical_section_guard> guard(critical_guard);
+                context.event_changed.wait_for(guard, std::chrono::seconds(5), [&]() { return context.replacement_event_seen.load() || context.failed.load(); });
+            }
+            multiplexer.event_loop_break_concurrent(handle, 1);
+            return_t join_result = event_loop.join();
+            loop_result = (errorcode_t::success == join_result) ? loop_state.result : join_result;
         }
-
-        multiplexer.event_loop_break_concurrent(handle, 1);
-        event_loop.join();
         valid = valid && (errorcode_t::success == loop_result) && context.first_event_seen.load() && context.batch_drained.load() &&
                 context.replacement_event_seen.load() && (0 == context.stale_dispatches.load()) && (false == context.failed.load()) &&
                 (errorcode_t::success == context.old_unbind_result) && (errorcode_t::success == context.replacement_bind_result) &&
@@ -381,6 +425,24 @@ struct network_epoll_write_interest_test_context {
     int identity;
     std::atomic<int> write_events;
     std::atomic<bool> failed;
+    critical_section event_lock;
+    std::condition_variable_any event_changed;
+
+    void mark_failed() {
+        {
+            critical_section_guard guard(event_lock);
+            failed.store(true);
+        }
+        event_changed.notify_all();
+    }
+
+    void mark_write_event() {
+        {
+            critical_section_guard guard(event_lock);
+            write_events.fetch_add(1);
+        }
+        event_changed.notify_all();
+    }
 
     network_epoll_write_interest_test_context() : multiplexer(nullptr), handle(nullptr), event_socket(-1), identity(0), write_events(0), failed(false) {}
 };
@@ -391,15 +453,15 @@ static return_t network_epoll_write_interest_callback(uint32 type, uint32 data_c
     if ((nullptr == context) || (nullptr == data_array) || (data_count < 2) || (multiplexer_event_type_t::mux_write != type) ||
         ((int)(arch_t)data_array[1] != context->event_socket)) {
         if (context) {
-            context->failed.store(true);
+            context->mark_failed();
         }
         return errorcode_t::success;
     }
 
-    context->write_events.fetch_add(1);
+    context->mark_write_event();
     return_t ret = context->multiplexer->set_write_interest(context->handle, context->event_socket, &context->identity, false);
     if (errorcode_t::success != ret) {
-        context->failed.store(true);
+        context->mark_failed();
     }
     return errorcode_t::success;
 }
@@ -410,7 +472,6 @@ static return_t test_network_epoll_write_interest() {
     multiplexer_context_t* handle = nullptr;
     int sockets[2] = {-1, -1};
     return_t loop_result = errorcode_t::invalid_parameter;
-    std::thread event_loop;
     bool valid = (0 == socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
 
     context.multiplexer = &multiplexer;
@@ -433,13 +494,23 @@ static return_t test_network_epoll_write_interest() {
     }
 
     if (valid) {
-        event_loop = std::thread([&]() { loop_result = multiplexer.event_loop_run(handle, sockets[0], network_epoll_write_interest_callback, &context); });
-        for (int i = 0; (i < 500) && (0 == context.write_events.load()) && (false == context.failed.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        network_epoll_loop_worker_state loop_state = {&multiplexer, handle, sockets[0], network_epoll_write_interest_callback, &context, errorcode_t::invalid_parameter};
+        hotplace::thread event_loop(network_epoll_loop_worker, &loop_state);
+        return_t start_result = event_loop.start();
+        valid = (errorcode_t::success == start_result);
+        if (valid) {
+            {
+                critical_section_guard critical_guard(context.event_lock, false);
+                std::unique_lock<critical_section_guard> guard(critical_guard);
+                context.event_changed.wait_for(guard, std::chrono::seconds(5), [&]() { return (0 < context.write_events.load()) || context.failed.load(); });
+                bool duplicate_event =
+                    context.event_changed.wait_for(guard, std::chrono::milliseconds(30), [&]() { return (1 < context.write_events.load()) || context.failed.load(); });
+                valid = valid && (false == duplicate_event);
+            }
+            multiplexer.event_loop_break_concurrent(handle, 1);
+            return_t join_result = event_loop.join();
+            loop_result = (errorcode_t::success == join_result) ? loop_state.result : join_result;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        multiplexer.event_loop_break_concurrent(handle, 1);
-        event_loop.join();
         valid = valid && (errorcode_t::success == loop_result) && (1 == context.write_events.load()) && (false == context.failed.load());
     }
 

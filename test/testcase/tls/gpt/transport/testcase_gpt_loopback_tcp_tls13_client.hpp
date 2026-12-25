@@ -5,7 +5,8 @@
  * @desc   Shared TLS 1.3 loopback client fixture for ticket, PHA, and fatal-alert observations.
  */
 
-#pragma once
+#ifndef __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTLOOPBACKTCPTLS13CLIENT__
+#define __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTLOOPBACKTCPTLS13CLIENT__
 
 #include "testcase_gpt_common.hpp"
 
@@ -40,3 +41,5 @@ class test_tls13_ticket_client_socket : public trial_tls_client_socket {
     semaphore _pha_request_received;
     semaphore _fatal_alert_received;
 };
+
+#endif

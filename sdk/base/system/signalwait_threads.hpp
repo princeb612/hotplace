@@ -99,7 +99,7 @@ class HOTPLACE_BASE_API signalwait_threads {
      */
     size_t running() const;
     /** @brief number of Workers that have not exited; excludes completed, unjoined Workers */
-     size_t active() const;
+    size_t active() const;
     /**
      * @brief dummy signal handler
      * @return error code (see error.hpp)

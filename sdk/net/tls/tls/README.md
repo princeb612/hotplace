@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 2 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -98,7 +98,7 @@ The TLS implementation has evolved beyond the basic record/handshake/extension p
 
 - **PSK, tickets, and early data:** ClientHello and ServerHello extensions carry the offer/selection data, while binder calculation, ticket eligibility, transcript handling, selected-identity validation, and early-data state span handshake, protection, and session logic. These are examples of cross-layer behavior, not properties of the extension parser alone.
 
-- **Authentication and signature negotiation:** signature-algorithm offers, certificate selection, CertificateRequest policy, and CertificateVerify processing involve extension values, handshake messages, and protection/session negotiation state. The relevant offer context depends on whether the algorithms came from ClientHello or CertificateRequest.
+- **Authentication and signature negotiation:** signature-algorithm offers, certificate selection, CertificateRequest policy, and CertificateVerify processing involve extension values, handshake messages, and protection/session negotiation state. The relevant offer context depends on whether the algorithms came from ClientHello or CertificateRequest. For TLS 1.3 server authentication, the advisor walks the peer's ClientHello `signature_algorithms` order, selects a compatible registered key and matching leaf certificate, and pins that identity to the Session. Certificate and CertificateVerify reuse the same key/certificate/scheme tuple; this is distinct from supported-group and cipher-suite selection.
 
 - **Transport-specific boundaries:** TLS records, DTLS fragmentation/publication, and QUIC CRYPTO frames carry handshake data differently. TLS 1.3 protection state can feed QUIC packet protection, but QUIC does not use the TLS record layer and does not reuse the TLS KeyUpdate message.
 

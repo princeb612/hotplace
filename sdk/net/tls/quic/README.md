@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -40,13 +40,13 @@ QUIC v1 and v2 also differ at the packet-version boundary. The session type sele
 
 ### TLS boundary
 
-TLS handshake messages, QUIC CRYPTO frames, QUIC packets, and UDP datagrams are separate representations. QUIC CRYPTO carries handshake bytes but is not a TLS record; QUIC owns packet and frame wire formats.
+TLS handshake messages, QUIC CRYPTO frames, QUIC packets, and UDP datagrams are separate representations. QUIC CRYPTO carries handshake bytes but is not a TLS record; QUIC owns packet and frame wire formats. The TLS 1.3 server identity is selected from the peer's `signature_algorithms` offer and pinned per Session for Certificate and CertificateVerify. After the main-handshake Server Finished, ephemeral key-share values and the shared secret are cleared while TLS-derived traffic secrets remain available to the QUIC packet-key derivation path.
 
 ## 3. Behavior Model
 
 ### Directional key selection and packet protection
 
-Initial protection is the exception to a simple “TLS secrets first” description: the Initial secret is derived from the version-specific salt and destination connection ID, so Initial packets can be protected before TLS handshake traffic secrets exist. TLS 1.3 handshake processing later derives Handshake and Application traffic secrets, from which QUIC-specific keys are expanded. The QUIC packet path selects keys by direction and packet-number space. Initial, Handshake, and Application Data protection do not use the TLS record key selector or TLS record counter. For each packet, QUIC packet processing applies header protection and packet AEAD using the packet header/sample, packet number, and the appropriate QUIC key/IV/HP secret. TLS's handshake Finished check remains a handshake-layer operation, not a QUIC packet authentication operation.
+Initial protection is the exception to a simple “TLS secrets first” description: the Initial secret is derived from the version-specific salt and destination connection ID, so Initial packets can be protected before TLS handshake traffic secrets exist. TLS 1.3 handshake processing later derives Handshake and Application traffic secrets, from which QUIC-specific keys are expanded. The QUIC packet path selects keys by direction and packet-number space. Initial, Handshake, and Application Data protection do not use the TLS record key selector or TLS record counter. For each packet, QUIC packet processing applies header protection and packet AEAD using the packet header/sample, packet number, and the appropriate QUIC key/IV/HP secret. TLS's handshake Finished check remains a handshake-layer operation, not a QUIC packet authentication operation. Lightweight Trial Session retention keeps the active QUIC packet-space keys and associated connection/packet state; it does not substitute TLS record keys for QUIC packet-protection material.
 
 
 ### TLS handshake bytes across QUIC
@@ -122,7 +122,7 @@ This is the correct example for the boundary between TLS handshake semantics and
 - [Packet implementation](packet/README.md) — packet variants, headers, number and protection boundaries.
 - [Frame implementation](frame/README.md) — CRYPTO, STREAM, ACK and control frames.
 - `quic_packet_publisher.hpp/.cpp`, `quic_session.cpp`, `quic_streams.cpp`.
-- [QUIC packet publisher](../quic_packet_publisher.md) and [TLS session support](../session/README.md).
+- [QUIC packet publisher](../session/quic_packet_publisher.md) and [TLS session support](../session/README.md).
 - [TLS protection](../protection/README.md) — TLS 1.3 secrets and cryptographic operations.
 - `sdk/net/http/http3/` — HTTP/3 above QUIC streams.
 
@@ -131,8 +131,7 @@ This is the correct example for the boundary between TLS handshake semantics and
 - [RFC 9001 — Using TLS to Secure QUIC](https://www.rfc-editor.org/rfc/rfc9001)
 - [RFC 9369 — QUIC Version 2](https://www.rfc-editor.org/rfc/rfc9369)
 
-## Developer Notes
-These notes retain the RFC handshake examples and TLS/QUIC interaction diagrams used while developing this area. They complement the implementation model above rather than defining another source-tree module.
+## RFC examples
 
 ### RFC summaries
 

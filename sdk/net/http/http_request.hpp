@@ -67,6 +67,8 @@ class HOTPLACE_NET_API http_request {
      * @brief   return the http_header object
      */
     http_header& get_http_header();
+    /** @brief Return the trailing field section decoded from HTTP/2 trailing HEADERS. */
+    http_header& get_trailer_header();
     /**
      * @brief   return the http_uri object
      */
@@ -82,6 +84,9 @@ class HOTPLACE_NET_API http_request {
 
     /**
      * @brief   Compose a request from its method, request target, and optional body.
+     * @details The supplied request-target spelling is preserved for serialization. An
+     *          implicit query-to-form-body migration applies to empty-body POST requests;
+     *          GET query parameters remain in the request-target.
      * @param[in] method - (http_method_t)
      * @param[in] uri - (const std::string&)
      * @param[in] body - (const std::string& optional)
@@ -144,6 +149,7 @@ class HOTPLACE_NET_API http_request {
     std::string _content;
 
     http_header _header;
+    http_header _trailer;
     http_uri _uri;
 
     http_router* _router;

@@ -26,6 +26,7 @@
 #include <hotplace/sdk/net/http/http_response.hpp>
 #include <hotplace/sdk/net/http/http_server.hpp>
 #include <hotplace/sdk/net/server/network_session.hpp>
+#include <vector>
 
 namespace hotplace {
 namespace net {
@@ -93,44 +94,89 @@ return_t http_response::open(const char* response, size_t size_response) {
         size_t transfer_encoding_fields = 0;
         std::string transfer_encoding;
         std::string token;
-        do {
+        std::string pending_header_name;
+        std::string pending_header_value;
+        auto flush_header = [&]() {
+            if (false == pending_header_name.empty()) {
+                if (0 == stricmp(pending_header_name.c_str(), "Transfer-Encoding")) {
+                    if (transfer_encoding_fields) {
+                        transfer_encoding += ", ";
+                    }
+                    transfer_encoding += pending_header_value;
+                    ++transfer_encoding_fields;
+                }
+                _header.append(pending_header_name, pending_header_value);
+                pending_header_name.clear();
+                pending_header_value.clear();
+            }
+        };
+
+        while (true) {
             ret_getline = getline(response, size_response, pos, &epos);
             if (errorcode_t::success != ret_getline) {
                 break;
             }
 
             std::string str(response + pos, epos - pos);
-            size_t tpos = 0;
-            token = tokenize(str, ": ", tpos);
-            token = rtrim(token);
+            if ((epos < size_response) && ('\n' == response[epos]) && (false == str.empty()) && ('\r' == str.back())) {
+                str.pop_back();
+            }
+            if (std::string::npos != str.find_first_of("\r\n")) {
+                ret = errorcode_t::bad_data;
+                break;
+            }
+            if (str.empty()) {
+                pos = epos + 1;
+                break;
+            }
 
-            if (false == token.empty()) {
-                if ((epos <= size_response) && (tpos < size_response)) { /* if token (space, colon) not found */
-                    while (isspace(str[tpos])) {
-                        tpos++; /* swallow trailing spaces */
-                    }
-                    if (1 == line) {
-                        size_t lpos = 0;
-                        tokenize(str, " ", lpos);
-                        std::string status = tokenize(str, " ", lpos);
-                        _statuscode = atoi(status.c_str());
-                    } else {
-                        std::string remain = tokenize(str, "\r\n", tpos);  // std::string remain = str.substr(tpos);
-                        if (0 == stricmp(token.c_str(), "Transfer-Encoding")) {
-                            if (transfer_encoding_fields) {
-                                transfer_encoding += ", ";
-                            }
-                            transfer_encoding += remain;
-                            ++transfer_encoding_fields;
-                        }
-                        _header.add(token, remain);
-                    }
+            if ((line > 1) && ((' ' == str[0]) || ('\t' == str[0]))) {
+                if (pending_header_name.empty()) {
+                    ret = errorcode_t::bad_data;
+                    break;
                 }
+
+                size_t fold_pos = 0;
+                while ((fold_pos < str.size()) && ((' ' == str[fold_pos]) || ('\t' == str[fold_pos]))) {
+                    ++fold_pos;
+                }
+                while ((false == pending_header_value.empty()) && ((' ' == pending_header_value.back()) || ('\t' == pending_header_value.back()))) {
+                    pending_header_value.pop_back();
+                }
+                if (false == pending_header_value.empty()) {
+                    pending_header_value += ' ';
+                }
+                pending_header_value.append(str, fold_pos, std::string::npos);
+            } else if (1 == line) {
+                size_t lpos = 0;
+                tokenize(str, " ", lpos);
+                std::string status = tokenize(str, " ", lpos);
+                _statuscode = atoi(status.c_str());
+            } else {
+                const size_t colon_pos = str.find(':');
+                const size_t whitespace_pos = str.find_first_of(" \t");
+                if ((std::string::npos == colon_pos) || (0 == colon_pos) || ((std::string::npos != whitespace_pos) && (whitespace_pos < colon_pos))) {
+                    ret = errorcode_t::bad_data;
+                    break;
+                }
+
+                flush_header();
+                pending_header_name = str.substr(0, colon_pos);
+                size_t value_pos = colon_pos + 1;
+                while ((value_pos < str.size()) && ((' ' == str[value_pos]) || ('\t' == str[value_pos]))) {
+                    ++value_pos;
+                }
+                pending_header_value = str.substr(value_pos);
             }
 
             pos = epos + 1;
             line++;
-        } while (false == token.empty());
+        }
+
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+        flush_header();
 
         const bool response_to_head = (_request && "HEAD" == _request->get_method());
         const bool informational = (100 <= _statuscode && _statuscode < 200);
@@ -163,28 +209,61 @@ return_t http_response::open(const char* response, size_t size_response) {
         }
 
         if (false == decoded_content.empty()) {
-            byte_t* content = reinterpret_cast<byte_t*>(&decoded_content[0]);
-            size_t content_size = decoded_content.size();
-
             // RFC 2616 3.5 Content Codings
             // RFC 2616 14.11 Content-Encoding
-            std::string encoding = get_http_header().get("Content-Encoding");
-            if ("deflate" == encoding) {
-                basic_stream inflated;
-                zlib_inflate(zlib_windowbits_t::windowbits_deflate, content, content_size, &inflated);
-                _content = inflated;
-            } else if ("gzip" == encoding) {
-                basic_stream inflated;
-                zlib_inflate(zlib_windowbits_t::windowbits_gzip, content, content_size, &inflated);
-                _content = inflated;
-            } else {
-                _content.write(content, content_size);
+            std::string encoded_content(decoded_content);
+            std::string encoding = get_http_header().get_list_value("Content-Encoding");
+            std::vector<std::string> codings;
+            size_t coding_pos = 0;
+            while (coding_pos <= encoding.size()) {
+                size_t comma = encoding.find(',', coding_pos);
+                std::string coding = encoding.substr(coding_pos, (std::string::npos == comma) ? std::string::npos : comma - coding_pos);
+                ltrim(rtrim(coding));
+                if (false == coding.empty()) {
+                    codings.push_back(coding);
+                }
+                if (std::string::npos == comma) {
+                    break;
+                }
+                coding_pos = comma + 1;
             }
+
+            bool supported_codings = true;
+            for (const auto& coding : codings) {
+                if ((0 != stricmp(coding.c_str(), "deflate")) && (0 != stricmp(coding.c_str(), "gzip")) && (0 != stricmp(coding.c_str(), "identity"))) {
+                    supported_codings = false;
+                    break;
+                }
+            }
+            if (supported_codings) {
+                for (auto iter = codings.rbegin(); iter != codings.rend(); ++iter) {
+                    basic_stream inflated;
+                    return_t inflate_result = errorcode_t::success;
+                    if (0 == stricmp(iter->c_str(), "deflate")) {
+                        inflate_result = zlib_inflate(zlib_windowbits_t::windowbits_deflate, reinterpret_cast<const byte_t*>(encoded_content.data()),
+                                                      encoded_content.size(), &inflated);
+                    } else if (0 == stricmp(iter->c_str(), "gzip")) {
+                        inflate_result =
+                            zlib_inflate(zlib_windowbits_t::windowbits_gzip, reinterpret_cast<const byte_t*>(encoded_content.data()), encoded_content.size(), &inflated);
+                    }
+                    if (errorcode_t::success != inflate_result) {
+                        encoded_content = decoded_content;
+                        break;
+                    }
+                    if (0 != stricmp(iter->c_str(), "identity")) {
+                        encoded_content.assign(reinterpret_cast<const char*>(inflated.data()), inflated.size());
+                    }
+                }
+            }
+            _content.write(encoded_content.data(), encoded_content.size());
         }
 
         // RFC 2616 3.7 Media Types
         // RFC 2616 14.17 Content-Type
-        _header.get("Content-Type", _content_type);
+        const auto content_types = _header.get_all("Content-Type");
+        if (1 == content_types.size()) {
+            _content_type = content_types.front();
+        }
     }
     __finally2 {}
 
@@ -274,11 +353,11 @@ return_t http_response::respond(network_session* session) {
         if (1 == _version) {
             basic_stream bs;
             get_response(bs);
-            session->send(bs.data(), bs.size());
+            ret = session->send(bs.data(), bs.size());
         } else if (2 == _version) {
             binary_t bin;
             get_response_h2(bin);
-            session->send(bin.data(), bin.size());
+            ret = session->send(bin.data(), bin.size());
         }
     }
     __finally2 {}
@@ -312,7 +391,7 @@ http_response& http_response::get_response(basic_stream& bs) {
         if (_request) {
             // RFC 2616 3.5 Content Codings
             // RFC 2616 14.3 Accept-Encoding
-            _request->get_http_header().get("Accept-Encoding", accept_encoding);
+            accept_encoding = _request->get_http_header().get_list_value("Accept-Encoding");
             method = _request->get_method();
         }
 
@@ -380,7 +459,7 @@ http_response& http_response::get_response_h2(binary_t& bin) {
         std::string accept_encoding;
         std::string method;
         if (_request) {
-            _request->get_http_header().get("accept-encoding", accept_encoding);
+            accept_encoding = _request->get_http_header().get_list_value("accept-encoding");
             _request->get_http_header().get(":method", method);
         }
 

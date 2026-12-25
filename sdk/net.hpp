@@ -145,6 +145,7 @@
 /* server */
 #include <hotplace/sdk/net/server/network_protocol.hpp>
 #include <hotplace/sdk/net/server/network_protocol_group.hpp>
+#include <hotplace/sdk/net/server/network_protocol_session.hpp>
 #include <hotplace/sdk/net/server/network_server.hpp>
 #include <hotplace/sdk/net/server/network_session.hpp>
 #include <hotplace/sdk/net/server/network_session_manager.hpp>

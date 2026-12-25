@@ -1,106 +1,116 @@
 # HTTP Server
 
-> Edition 1 · Revision 1149  
-> Source base : Revision 1149  
-> Documented with GPT-6 — concepts, learning & examples
+```text
+┌──────────────────────────────────────────────┐
+│ hotplace study                               │
+│ Edition 2 · Revision 1156                    │
+│ Source base : Revision 1156                  │
+│ Documented with GPT-6                        │
+│ — concepts, learning & examples              │
+└──────────────────────────────────────────────┘
+```
 
 ## Context
 
-The HTTP server is best understood as an application-facing orchestration
-layer. It connects a selected socket backend and the common `network_server`
-execution model to HTTP request processing and the application's handler.
-
-It is not itself a replacement for the network/session layer, nor is it only
-an HTTP parser:
+The HTTP server is the application-facing layer above the common Network Server. It connects the selected socket adapter and transport/session path to HTTP request processing, routing, and the application handler.
 
 ```text
 application handler
        ▲
-       │ request / response
+       │ http_request / http_response
        │
    HTTP server
        │
-       ├── HTTP/1.1
-       ├── HTTP/2
-       └── HTTP/3 boundary
+       ├── HTTP/1.1 message framing
+       ├── HTTP/2 frame + stream assembly
+       └── HTTP/3 / QUIC setup boundary
        │
- network_server
+   network_server
        │
- session / stream / event
+   network_session
        │
- selected socket adapter
+   network_wire_stream
        │
- TCP / TLS or QUIC / UDP
+   Plain / TLS Adapter
+       │
+   network_stream
+       │
+   network_protocol → protocol_stream
+       │
+   TCP / TLS or QUIC / UDP
 ```
 
-The first learning step is to keep three responsibilities distinct:
-transport execution, HTTP framing, and application routing.
+Keep three responsibilities distinct: transport execution, HTTP framing, and application routing.
 
-## Learning Path
+## Learning path
 
 Follow a request from the network event toward application meaning:
 
 ```text
-network event
-     ↓
-network_session / network_stream
-     ↓
-HTTP protocol recognition
-     ↓
-HTTP message or HTTP/2 stream state
-     ↓
-http_request
-     ↓
-http_router
-     ↓
-application handler
-     ↓
-http_response
+network event / completion
+          │
+          ▼
+network_session::produce()
+          │
+          ▼
+network_wire_stream → Adapter → network_stream
+                                      │
+                                      ▼
+                              HTTP Protocol framing
+                                      │
+                                      ▼
+                                protocol_stream
+                                      │
+                                      ▼
+                               http_server callback
+                                      │
+                       ┌──────────────┴──────────────┐
+                       ▼                             ▼
+                HTTP/1.x message              HTTP/2 frame
+                       │                             │
+                       ▼                             ▼
+                http_request::open()          http2_session
+                       │                       request assembly
+                       └──────────────┬──────────────┘
+                                      ▼
+                                  http_request
+                                      │
+                                      ▼
+                                  http_router
+                                      │
+                                      ▼
+                              application handler
+                                      │
+                                      ▼
+                                 http_response
 ```
 
-A socket read is not an HTTP message boundary. TCP may split one request over
-several reads or deliver several requests in one read. The network stream
-preserves bytes until the HTTP protocol can identify a complete message and
-consume only that portion.
+A socket read is not an HTTP message boundary. TCP may split one request over several reads or deliver multiple messages in one read. HTTP/2 adds frame boundaries and per-stream request assembly.
 
-HTTP/2 adds another layer: a connection carries frames for multiple streams,
-and a request may be assembled from HEADERS and DATA frames. The HTTP/2 session
-owns that protocol state; the router receives the resulting request object.
+## HTTP server and Network Server
 
-## Conceptual Model
-
-### HTTP server and network server
-
-`http_server` owns HTTP-facing configuration, protocol objects, routing, and
-the application consumer. `network_server` owns listening sockets, event
-processing, sessions, stream accumulation, and protocol dispatch.
+`http_server` owns HTTP-facing configuration, protocol registration, routing, and the application consumer. `network_server` owns listeners, event processing, Sessions, stream queues, and transport lifecycle.
 
 ```text
 http_server
-   │
    ├── HTTP/1.1 protocol
-   ├── HTTP/2 protocol
+   ├── HTTP/2 protocol (when enabled)
    ├── router / ACL
    └── application consumer
-   │
-   ▼
+             │
+             ▼
 network_server
-   │
-   ├── multiplexer
-   ├── network_session
-   ├── network_stream
-   └── server_socket
+   ├── Multiplexer
+   ├── network_session_manager
+   ├── network_protocol_group
+   └── Plain / TLS Adapter
 ```
 
-This separation lets HTTP interpret transport data without owning socket
-lifecycle or event scheduling.
+The shared `network_protocol` definitions are registered in the server's Protocol group. The Session supplies accumulated input; it does not retain a selected Protocol parser or a per-connection parser cursor. `http_server::start()` starts the prepared consumer/event loops. `stop()` delegates to `network_server::close()` and clears the active handles, so it is terminal for those prepared services rather than a pause that can resume the same handles.
 
-### Socket adapter selection
+## Socket adapter selection
 
-The HTTP builder receives a `server_socket_adapter` explicitly through
-`set(adapter)`. It does not make an implicit global choice between providers.
-The adapter is a backend boundary that creates and manages concrete sockets
-for the requested scheme.
+The HTTP builder receives a `server_socket_adapter` explicitly through `set(adapter)`. The adapter creates and manages concrete sockets for the requested scheme.
 
 ```text
 http_server_builder.set(adapter)
@@ -115,95 +125,107 @@ http_server_builder.set(adapter)
            network_server
 ```
 
-OpenSSL and Trial are sibling adapters under the common Net abstractions.
-The Trial adapter is not the entire Net implementation. The OpenSSL adapter
-delegates TLS/DTLS protocol handling to OpenSSL; the Trial adapter selects
-hotplace's in-tree TLS/DTLS/QUIC protocol path. QUIC socket construction is
-available through the Trial provider, not the OpenSSL provider.
+OpenSSL and Trial are sibling adapters under the common Network abstractions. The OpenSSL adapter delegates TLS/DTLS handling to OpenSSL; the Trial adapter uses hotplace's in-tree TLS/DTLS/QUIC path. QUIC socket construction is provided by the Trial adapter.
 
-### HTTP protocol families
-
-HTTPS over TCP and HTTP/3 over QUIC have different framing boundaries:
+## HTTP protocol families
 
 ```text
 HTTP/1.1 or HTTP/2
-        ↓
+        │
+        ▼
     TLS records
-        ↓
+        │
+        ▼
      TCP stream
 
 HTTP/3
-        ↓
+        │
+        ▼
    HTTP/3 frames
-        ↓
+        │
+        ▼
     QUIC streams
-        ↓
+        │
+        ▼
    QUIC packets
-        ↓
+        │
+        ▼
        UDP
 ```
 
-HTTP/2 uses HPACK for header compression. HTTP/3 uses QPACK. HTTP/3 frames
-are carried on QUIC streams; they are not carried in TLS records.
+HTTP/2 uses HPACK for header compression. HTTP/3 uses QPACK. HTTP/3 frames are carried on QUIC streams, not in TLS records.
 
-## Structural Model
+## Builder configuration
 
-### Builder configuration
+`http_server_builder` configures the socket adapter, address families, listener ports, HTTP versions, TLS credentials and peer verification, content encoding, and the application callback.
 
-`http_server_builder` is the configuration boundary for:
+- Listener creation requires at least one address family to be enabled.
+- Plain HTTP uses the configured HTTP port.
+- HTTPS uses TLS over TCP; ALPN selects `h2` when HTTP/2 is enabled, otherwise `http/1.1`.
+- The HTTP/3 setup is nested under HTTPS configuration. Both HTTPS and HTTP/3 must be enabled; the builder requests `socket_scheme_quic` and selects `h3` ALPN.
 
-- explicit socket adapter;
-- IPv4 / IPv6 listeners;
-- plain HTTP and HTTPS listeners and their ports;
-- HTTP/1.1, HTTP/2, and HTTP/3 options;
-- TLS certificate, private key, cipher list, and peer verification;
-- content encoding and application callback.
+ALPN describes the configured secure endpoint. It does not prove that a corresponding application request handler is connected end to end.
 
-The builder starts listeners only when at least one address family is enabled.
-Plain HTTP uses the configured HTTP port. HTTPS and the HTTP/3 listener use
-the configured HTTPS port.
+## Protocol registration and dispatch
 
-The HTTP/3 listener setup is nested under HTTPS configuration: both
-`enable_https(true)` and `enable_h3(true)` are needed to enter that path.
-The builder requests `socket_scheme_quic` for the HTTP/3 service and selects
-`h3` ALPN. For HTTPS, it selects `h2` when HTTP/2 is enabled, otherwise
-`http/1.1`.
-
-ALPN selection describes the configured secure endpoint. It does not prove
-that a matching application protocol handler is registered or that requests
-can be consumed end to end.
-
-### Protocol registration and dispatch
-
-The current server path registers the HTTP/1.1 protocol with
-`network_server` and adds HTTP/2 when its configuration is enabled.
-Incoming data is first checked as HTTP/1.1; otherwise, the HTTP/2 session
-handles it when HTTP/2 is enabled.
+`http_server::startup_server()` registers the HTTP/1.1 Protocol and adds the HTTP/2 Protocol when enabled. The consumer receives completed protocol units and selects the corresponding HTTP path:
 
 ```text
-network event
-     │
-     ▼
-HTTP/1.1 recognition
-     │
-     ├── recognized ──► http_request::open()
-     │
-     └── not recognized
-               │
-               ▼
-         HTTP/2 session
-               │
-               ▼
-          http_request
+completed protocol unit
+          │
+          ▼
+http_server::consume()
+          │
+          ├─ HTTP/1.1
+          │      └─ http_request::open()
+          │
+          └─ HTTP/2
+                 └─ http2_session::consume()
+                         │
+                         ▼
+                    http_request
 ```
 
-The application callback runs only when a request object is available. HTTP/2
-may need more than one frame or event before a complete request can be
-delivered.
+For HTTP/1.1, the parser can report a header-ready boundary before the body is complete. The HTTP server checks framing and expectation semantics at that boundary:
 
-### Router as the application boundary
+```text
+HTTP/1.1 header-ready
+          |
+          v
+Content-Length + Transfer-Encoding?
+    +-- yes --> 400 / close [stop]
+    |
+    +-- no
+          |
+          v
+       parse Expect
+          |
+    +-----+----------------------+----------------------+
+    |                            |                      |
+ malformed                  unsupported             supported
+    |                            |                      |
+    v                            v                      v
+400 / close [stop]         417 / close [stop]      100-continue?
+                                                     /       \
+                                                   yes        no
+                                                    |          |
+                                                    v          |
+                                             send 100 once     |
+                                                    |          |
+                                                    +-----+----+
+                                                          |
+                                                          v
+                                                continue body framing
+                                                          |
+                                                          v
+                                               complete request -> router
+```
 
-`http_router` maps a request to an application response:
+A malformed expectation receives 400; an unsupported expectation receives 417. A valid `100-continue` request receives one interim response while the body is pending; the marker is retired when the complete request reaches the application boundary. Ambiguous Content-Length plus Transfer-Encoding framing is rejected with 400 before body dispatch. The completed request is passed to application routing only after its framing boundary is reached.
+
+HTTP/2 may need several frames or events before a request can be delivered. Its session owns per-stream assembly and shared HPACK dynamic-table context.
+
+## Router as the application boundary
 
 ```text
 http_request
@@ -211,59 +233,52 @@ http_request
      ▼
 authentication lookup
      │
-     ├── required → resolver
-     │                ├── accepted → continue
-     │                └── rejected → authentication response
+     ├─ required → resolver
+     │                ├─ accepted → continue
+     │                └─ rejected → authentication response
      │
      ▼
 URI handler lookup
      │
-     ├── explicit handler
-     ├── HTML document fallback
-     └── 404 handler
+     ├─ explicit handler
+     ├─ HTML document fallback
+     └─ 404 handler
      │
      ▼
 http_response
 ```
 
-The router connects URI handlers, status handlers, and authentication
-providers. Static HTML is a fallback after an explicit URI handler is not
-found. HTTP/2 server push is associated with the document-serving path when
-the session and configuration permit it.
+The router connects URI handlers, status handlers, and authentication providers. Static HTML is a fallback after an explicit URI handler is not found. HTTP/2 server push is associated with the document-serving path when the session and configuration permit it.
 
-`http_resource` is different from application content storage. It provides
-protocol-oriented names and predefined data such as status text, methods,
-frame information, and HPACK/QPACK static tables. Application documents are
-handled by `html_documents` and the router.
+`http_resource` provides protocol-oriented names and predefined data such as status text, methods, frame information, and HPACK/QPACK static tables. Application documents are handled by `html_documents` and the router.
 
-## Protocol Flows
+## Protocol flows
 
 ### HTTP/1.1 over HTTPS
 
 ```text
 client
   │
-  │ TCP + TLS
   ▼
-server_socket / network_server
+TCP + TLS
   │
   ▼
-network_session / network_stream
+Network Session queues / Adapter
   │
   ▼
-HTTP/1.1 recognition and request parsing
+HTTP/1.1 message framing
   │
   ▼
-http_router
+http_request
   │
   ▼
-application handler
+http_router → application handler
   │
   ▼
 http_response
   │
   ▼
-network_session → TLS → TCP
+Network Session → TLS Adapter → TCP
 ```
 
 ### HTTP/2 over HTTPS
@@ -271,26 +286,24 @@ network_session → TLS → TCP
 ```text
 client
   │
-  │ TCP + TLS, ALPN h2
   ▼
-network_server
+TCP + TLS, ALPN h2
   │
   ▼
-network_session
+Network Session queues / Adapter
+  │
+  ▼
+HTTP/2 frame framing
   │
   ▼
 http2_session
-  │
   ├── frame processing
   ├── HPACK
   └── stream/request assembly
-  │
-  ▼
+          │
+          ▼
 http_request → http_router → application
 ```
-
-The HTTP/2 session owns frame and stream state. A single TCP read may contain
-multiple HTTP/2 frames, and a request can span multiple frames.
 
 ### HTTP/3 and QUIC boundary
 
@@ -303,45 +316,26 @@ http_server_builder
           │
           ▼
       QUIC listener
-          │
-          X  no HTTP/3 request-consumption path
+          X
+   no HTTP/3 request-consumption path
 ```
 
-The builder can configure an HTTP/3/QUIC listener and `h3` ALPN, and the
-source contains HTTP/3 frame and QPACK components. However,
-`http_server::startup_server()` registers HTTP/1.1 and optional HTTP/2
-protocol handlers, while `http_server::consume()` dispatches HTTP/1.1 and
-HTTP/2 only. The HTTP/3 frame model is therefore not yet connected to the
-same application request/response flow.
+The builder can configure an HTTP/3/QUIC listener and `h3` ALPN, and the source contains HTTP/3 frame and QPACK components. However, `http_server::startup_server()` registers HTTP/1.1 and optional HTTP/2 Protocol handlers, while `http_server::consume()` dispatches HTTP/1.1 and HTTP/2 only. The HTTP/3 frame model is therefore not connected to the same application request/response flow.
 
-## Study Path
+## Study path
 
-Use the examples in a progression from HTTP objects to the server boundary:
+1. `testcase_http.cpp` — URI, request/response objects, authentication, and HTML document handling.
+2. HTTP/2 frame examples — SETTINGS, HEADERS, CONTINUATION, DATA, GOAWAY, and ALTSVC.
+3. `testvector_http2.cpp` — encoded frames entering a Network Session and being consumed by `http2_session`.
+4. `test/applet/httpserver1` and `httpserver2` — application integration with the common Network Server and selected socket adapter.
 
-1. `testcase_http.cpp` — URI, request/response objects, authentication, and
-   HTML document handling.
-2. HTTP/2 frame examples — how SETTINGS, HEADERS, CONTINUATION, DATA, GOAWAY,
-   and ALTSVC are represented.
-3. `testvector_http2.cpp` — how encoded frames enter a network session and
-   are consumed by `http2_session`.
-4. `test/applet/httpserver1` and `httpserver2` — how the HTTP application
-   is connected to the common network server with the selected socket
-   adapter.
+For packet-level study, follow the corresponding PCAPNG and SSLKEYLOG material. Each capture documents one concrete exchange; it does not prove that every HTTP protocol family has complete server integration.
 
-For packet-level study, follow the corresponding PCAPNG and SSLKEYLOG
-material. Treat each capture as an example of one concrete exchange, not as
-proof that every HTTP protocol family has a complete server integration.
+## Related topics
 
-## Related Topics
-
-- [Network Server](../network_server/README.md) — session, event, and stream
-  processing.
+- [Network Server](../network_server/README.md) — Session, event, and stream processing.
 - [TLS](../tls/README.md) — HTTPS protection and TLS handshake semantics.
-- [HTTP/2](../http2/README.md) and [HPACK](../hpack/README.md) — HTTP/2
-  framing and header compression.
-- [QUIC](../quic/README.md) and [HTTP/3](../http3/README.md) — the separate
-  HTTP/3 transport and framing model.
-- Source details: `sdk/net/http/`, `sdk/net/basic/`, and
-  `sdk/net/server/`.
-- [HTTP Server Integration Review](../../review/http-server-integration.md) —
-  caller-selected adapters, listener configuration, and protocol dispatch.
+- [HTTP/2](../http2/README.md) and [HPACK](../hpack/README.md) — HTTP/2 framing and header compression.
+- [QUIC](../quic/README.md) and [HTTP/3](../http3/README.md) — HTTP/3 transport and framing.
+- [HTTP protocol stack](../../sdk/net/http/http-protocol-stack.md) — parser and request assembly boundaries.
+- Source details: `sdk/net/http/`, `sdk/net/basic/`, and `sdk/net/server/`.

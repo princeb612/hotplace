@@ -259,8 +259,7 @@ return_t network_server::submit_session_read(network_multiplexer_context_t* cont
         /* network_server owns native Receive submission; Session owns buffers, lease, and lifetime pin. */
         critical_section_guard session_guard(session_object->_lock);
         socket_context_t* socket_handle = session_object->_session.netsock.event_handle;
-        if (session_object->_retiring || (nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd) ||
-            session_object->_receive_operation_lease.valid()) {
+        if (session_object->_retiring || (nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd) || session_object->_receive_operation_lease.valid()) {
             ret = errorcode_t::invalid_context;
         } else {
             session_object->addref();
@@ -332,11 +331,13 @@ return_t network_server::submit_session_read(network_multiplexer_context_t* cont
 
 static void wait_for_io_completions(network_multiplexer_context_t* context) {
     for (;;) {
+        size_t pending_count = 0;
         {
             critical_section_guard guard(context->io_completion_lock);
-            if (0 == context->io_pending_count) {
-                break;
-            }
+            pending_count = context->io_pending_count;
+        }
+        if (0 == pending_count) {
+            break;
         }
 
         /*
@@ -411,8 +412,7 @@ return_t network_server::submit_session_send(void* opaque_context, network_sessi
             ret = errorcode_t::invalid_context;
         } else if (errorcode_t::success == ret) {
             socket_handle = session_object->_session.netsock.event_handle;
-            if ((nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd) || socket_handle->send_inflight ||
-                session_object->_send_operation_lease.valid()) {
+            if ((nullptr == socket_handle) || (INVALID_SOCKET == socket_handle->fd) || socket_handle->send_inflight || session_object->_send_operation_lease.valid()) {
                 ret = errorcode_t::invalid_context;
             } else {
                 session_object->_send_operation_lease = std::move(acquired_operation_lease);
@@ -463,8 +463,8 @@ return_t network_server::submit_session_send(void* opaque_context, network_sessi
             critical_section_guard admission_guard(context->admission_lock);
             critical_section_guard session_guard(session_object->_lock);
             if ((reservation_generation != session_object->_send_reservation_generation) || (false == session_object->_send_kick_pending) ||
-                (false == session_object->_send_operation_lease.valid()) ||
-                (session_object->_session.netsock.event_handle != socket_handle) || (INVALID_SOCKET == socket_handle->fd) || socket_handle->send_inflight) {
+                (false == session_object->_send_operation_lease.valid()) || (session_object->_session.netsock.event_handle != socket_handle) ||
+                (INVALID_SOCKET == socket_handle->fd) || socket_handle->send_inflight) {
                 ret = errorcode_t::invalid_context;
                 if (reservation_generation == session_object->_send_reservation_generation) {
                     session_object->_send_kick_pending = false;
@@ -685,8 +685,27 @@ return_t network_server::complete_session_send(void* opaque_context, network_ses
     /* Keep the completed Lease and Session pin until the replacement reservation has acquired its Lease. */
     if (schedule_next) {
         return_t next_ret = submit_session_send(context, session_object, next_reservation_generation);
-        if ((errorcode_t::success != next_ret) && (errorcode_t::success == ret)) {
-            ret = next_ret;
+        if (errorcode_t::success != next_ret) {
+            bool session_retiring = false;
+            {
+                critical_section_guard session_guard(session_object->_lock);
+                session_retiring = session_object->_retiring;
+            }
+            /*
+             * A later FIFO item can fail during Adapter preparation after the
+             * previous partial Send completed. No application callback remains
+             * on that stack to handle the error, so retire the Session here.
+             * submit_session_send already retires native WSASend submission
+             * failures; the retiring check prevents a duplicate close.
+             */
+            if (false == session_retiring) {
+                session_object->notify_wire_send_failed(next_ret);
+                network_server server;
+                server.session_closed(context, session_object->get_event_socket());
+            }
+            if (errorcode_t::success == ret) {
+                ret = next_ret;
+            }
         }
     }
 
@@ -1537,6 +1556,17 @@ return_t network_server::close(network_multiplexer_context_t* handle) {
             __leave2;
         }
 #endif
+        /*
+         * The Listener and Accept Worker are now quiescent. Retire the admitted
+         * Sessions before waiting for TLS-Accept Workers, so established
+         * Sessions cannot admit new work while a TLS handshake is being stopped.
+         * Keep the batch as the independent owner across close retries; callback
+         * delivery and Adapter/socket-context teardown remain deferred until
+         * TLS-Accept quiescence.
+         */
+        handle->session_manager.take_all_for_retirement(handle->retirement_container);
+        handle->session_manager.begin_retirement(handle->retirement_container);
+
         ret = cleanup_tls_accept(handle);
         if (errorcode_t::success != ret) {
             __leave2;
@@ -1568,18 +1598,10 @@ return_t network_server::close(network_multiplexer_context_t* handle) {
 #endif
 
         /*
-         * Session Retirement starts only after Listener/Accept/TLS-Accept
-         * quiescence and the Multiplexer admission gate. Transfer the active
-         * manager references into the persistent container, then mark Sessions
-         * retiring and request socket/context cancellation.
-         */
-        handle->session_manager.take_all_for_retirement(handle->retirement_container);
-        handle->session_manager.begin_retirement(handle->retirement_container);
-
-        /*
-         * Deliver disconnect callbacks and retire adapter contexts after the
-         * retirement transition. The shared UDP listener and peer-keyed DTLS
-         * Sessions have no per-peer disconnect event.
+         * Accept and TLS-Accept are now quiescent. Deliver disconnect callbacks
+         * and retire Adapter/socket contexts only after that boundary, while the
+         * retirement batch continues to own every Session. The shared UDP
+         * listener and peer-keyed DTLS Sessions have no per-peer disconnect event.
          */
         if (false == handle->retirement_batch_processed) {
             for (auto& item : handle->retirement_container.sessions) {
@@ -2196,8 +2218,7 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
          * IOCP reports completion status and byte count only. The Network
          * Server knows whether this completion belongs to its UDP listener.
          */
-        if ((multiplexer_event_type_t::mux_read == event_type) &&
-            ((handle_t)session_object->get_event_socket() == (handle_t)context->listen_socket)) {
+        if ((multiplexer_event_type_t::mux_read == event_type) && ((handle_t)session_object->get_event_socket() == (handle_t)context->listen_socket)) {
             if (SOCK_DGRAM == context->svr_socket->socket_type()) {
                 event_type = multiplexer_event_type_t::mux_dgram;
             } else if (0 == transferred) {
@@ -2300,7 +2321,8 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
                                 sockaddr_storage_t* addr = &dgram_session->socket_info()->cli_addr;
                                 if (context->svr_socket->support_tls()) {
                                     network_session* dtls_session = nullptr;
-                                    context->session_manager.get_dgram_cookie_session(&dtls_session, (handle_t)context->listen_socket, addr, context->svr_socket, nullptr);
+                                    context->session_manager.get_dgram_cookie_session(&dtls_session, (handle_t)context->listen_socket, addr, context->svr_socket,
+                                                                                      nullptr);
                                     if (dtls_session) {
                                         dtls_session->produce(&context->event_queue, buffer, transferred, addr);
                                         dtls_session->release();
@@ -2379,7 +2401,6 @@ return_t network_server::producer_signal(void* user_context) {
     return ret;
 }
 
-
 return_t network_server::consumer_thread(void* user_context) {
     return_t ret = errorcode_t::success;
     network_multiplexer_context_t* handle = reinterpret_cast<network_multiplexer_context_t*>(user_context);
@@ -2446,8 +2467,7 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
                         if (false == handle->shutdown_started) {
                             critical_section_guard session_guard(session_object->_lock);
                             server_socket* session_server_socket = session_object->get_server_socket();
-                            if ((false == session_object->_retiring) && (nullptr != session_server_socket) &&
-                                (SOCK_STREAM == session_server_socket->socket_type())) {
+                            if ((false == session_object->_retiring) && (nullptr != session_server_socket) && (SOCK_STREAM == session_server_socket->socket_type())) {
                                 ret = handle->event_queue.push(session_object->get_priority(), session_object);
                             }
                         }
@@ -2489,7 +2509,7 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
                  * dispatch behind the Consumer's parser/Adapter work.
                  */
                 critical_section_guard callback_dispatch_guard(session_object->_callback_dispatch_lock,
-                                                                 SOCK_STREAM == session_object->get_server_socket()->socket_type());
+                                                               SOCK_STREAM == session_object->get_server_socket()->socket_type());
                 bool session_retiring = false;
                 {
                     critical_section_guard session_guard(session_object->_lock);
@@ -2502,77 +2522,102 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
                         temp->release();
                     }
                 } else {
+                    sockaddr_storage_t addr;
+                    bool abort_send = false;
                     if (parse_result.header_ready) {
                         void* header_event_data[6] = {};
                         header_event_data[0] = session_object->socket_info();
                         header_event_data[3] = session_object;
-                        handle->callback_routine(multiplexer_event_type_t::mux_protocol_header, RTL_NUMBER_OF(header_event_data), header_event_data, nullptr,
-                                                 handle->callback_param);
+                        return_t header_ret = handle->callback_routine(multiplexer_event_type_t::mux_protocol_header, RTL_NUMBER_OF(header_event_data), header_event_data,
+                                                                       nullptr, handle->callback_param);
+
+                        /*
+                         * Header callbacks own protocol-specific interim/control output.
+                         * A returned error is fatal to this incomplete request because
+                         * there is no completed-message callback to report the failure.
+                         * Also observe an explicit Session Abort queued by the callback.
+                         */
+                        abort_send = (errorcode_t::success != header_ret);
+                        if ((false == abort_send) && (SOCK_STREAM == session_object->get_server_socket()->socket_type())) {
+                            critical_section_guard session_guard(session_object->_lock);
+                            network_protocol_send_kind_t disposition = protocol_send_data;
+                            abort_send = (false == session_object->_retiring) &&
+                                         (errorcode_t::success == session_object->_network_stream.peek_disposition(&disposition)) && (protocol_send_abort == disposition);
+                        }
+                        if (abort_send) {
+                            network_server server;
+                            server.session_closed(handle, session_object->get_event_socket());
+                        }
                     }
 
-                    sockaddr_storage_t addr;
-                    bool abort_send = false;
                     const bool completed_message_dispatched = (nullptr != buffer_object);
-                while (buffer_object) {
-                    buffer_object->get_sockaddr(&addr);
+                    while (buffer_object && (false == abort_send)) {
+                        buffer_object->get_sockaddr(&addr);
 
-                    void* dispatch_data[6] = {
-                        nullptr,
-                    };
-                    dispatch_data[0] = session_object->socket_info(); /* netserver_cb_type_t::netserver_cb_netsocket */
-                    dispatch_data[1] = buffer_object->content();      /* netserver_cb_type_t::netserver_cb_dataptr */
-                    dispatch_data[2] = (void*)buffer_object->size();  /* netserver_cb_type_t::netserver_cb_datasize */
-                    dispatch_data[3] = session_object;                /* netserver_cb_type_t::netserver_cb_session */
-                    dispatch_data[5] = &addr;                         /* netserver_cb_type_t::netserver_cb_sockaddr */
+                        void* dispatch_data[6] = {
+                            nullptr,
+                        };
+                        dispatch_data[0] = session_object->socket_info(); /* netserver_cb_type_t::netserver_cb_netsocket */
+                        dispatch_data[1] = buffer_object->content();      /* netserver_cb_type_t::netserver_cb_dataptr */
+                        dispatch_data[2] = (void*)buffer_object->size();  /* netserver_cb_type_t::netserver_cb_datasize */
+                        dispatch_data[3] = session_object;                /* netserver_cb_type_t::netserver_cb_session */
+                        dispatch_data[5] = &addr;                         /* netserver_cb_type_t::netserver_cb_sockaddr */
 
-                    int socktype = session_object->get_server_socket()->socket_type();
-                    auto muxtype = (SOCK_STREAM == socktype) ? multiplexer_event_type_t::mux_read : multiplexer_event_type_t::mux_dgram;
-                    handle->callback_routine(muxtype, RTL_NUMBER_OF(dispatch_data), dispatch_data, nullptr, handle->callback_param);
+                        int socktype = session_object->get_server_socket()->socket_type();
+                        auto muxtype = (SOCK_STREAM == socktype) ? multiplexer_event_type_t::mux_read : multiplexer_event_type_t::mux_dgram;
+                        handle->callback_routine(muxtype, RTL_NUMBER_OF(dispatch_data), dispatch_data, nullptr, handle->callback_param);
 
-                    /*
-                     * A synchronous abort marker must not wait for the socket to
-                     * become writable. An outstanding IOCP plaintext lease hides
-                     * the marker until its completion; that path retires from the
-                     * Send completion pump instead.
-                     */
-                    abort_send = false;
-                    if (SOCK_STREAM == socktype) {
-                        critical_section_guard session_guard(session_object->_lock);
-                        network_protocol_send_kind_t disposition = protocol_send_data;
-                        abort_send = (false == session_object->_retiring) && (errorcode_t::success == session_object->_network_stream.peek_disposition(&disposition)) &&
-                                     (protocol_send_abort == disposition);
+                        /*
+                         * A synchronous abort marker must not wait for the socket to
+                         * become writable. An outstanding IOCP plaintext lease hides
+                         * the marker until its completion; that path retires from the
+                         * Send completion pump instead.
+                         */
+                        abort_send = false;
+                        if (SOCK_STREAM == socktype) {
+                            critical_section_guard session_guard(session_object->_lock);
+                            network_protocol_send_kind_t disposition = protocol_send_data;
+                            abort_send = (false == session_object->_retiring) &&
+                                         (errorcode_t::success == session_object->_network_stream.peek_disposition(&disposition)) && (protocol_send_abort == disposition);
+                        }
+                        if (abort_send) {
+                            network_server server;
+                            server.session_closed(handle, session_object->get_event_socket());
+
+                            /* Do not dispatch later messages from the same read after abort. */
+                            while (buffer_object) {
+                                netstream_data* temp = buffer_object;
+                                buffer_object = buffer_object->next();
+                                temp->release();
+                            }
+                            break;
+                        }
+
+                        netstream_data* temp = buffer_object;
+                        buffer_object = buffer_object->next();
+                        temp->release();
                     }
-                    if (abort_send) {
-                        network_server server;
-                        server.session_closed(handle, session_object->get_event_socket());
 
-                        /* Do not dispatch later messages from the same read after abort. */
+                    if (abort_send) {
                         while (buffer_object) {
                             netstream_data* temp = buffer_object;
                             buffer_object = buffer_object->next();
                             temp->release();
                         }
-                        break;
                     }
 
-                    netstream_data* temp = buffer_object;
-                    buffer_object = buffer_object->next();
-                    temp->release();
-                }
-
-                /*
-                 * One Protocol dispatch may emit one complete message while
-                 * retaining a pipelined successor in Network Read Queue. Requeue
-                 * this Session only after the current callback has handled the
-                 * completed message, preserving application response ordering.
-                 */
+                    /*
+                     * One Protocol dispatch may emit one complete message while
+                     * retaining a pipelined successor in Network Read Queue. Requeue
+                     * this Session only after the current callback has handled the
+                     * completed message, preserving application response ordering.
+                     */
                     if ((errorcode_t::more_data == ret) && completed_message_dispatched && (false == abort_send)) {
                         critical_section_guard admission_guard(handle->admission_lock);
                         if (false == handle->shutdown_started) {
                             critical_section_guard session_guard(session_object->_lock);
                             server_socket* session_server_socket = session_object->get_server_socket();
-                            if ((false == session_object->_retiring) && (nullptr != session_server_socket) &&
-                                (SOCK_STREAM == session_server_socket->socket_type())) {
+                            if ((false == session_object->_retiring) && (nullptr != session_server_socket) && (SOCK_STREAM == session_server_socket->socket_type())) {
                                 network_protocol_send_kind_t disposition = protocol_send_data;
                                 return_t disposition_ret = session_object->_network_stream.peek_disposition(&disposition);
                                 const bool send_allows_requeue =
@@ -2762,7 +2807,7 @@ return_t network_server::session_closed(network_multiplexer_context_t* handle, h
                  * work needed by an in-flight TLS Adapter operation.
                  */
                 critical_section_guard callback_dispatch_guard(session_object->_callback_dispatch_lock,
-                                                                 SOCK_STREAM == session_object->get_server_socket()->socket_type());
+                                                               SOCK_STREAM == session_object->get_server_socket()->socket_type());
 
                 /* no more associated, control_delete */
                 mplexer.unbind(handle->mplexer_handle, session_object->get_event_socket(), session_object);

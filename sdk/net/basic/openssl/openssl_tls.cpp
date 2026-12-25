@@ -645,9 +645,6 @@ return_t openssl_tls::read(socket_context_t* handle, int mode, void* buffer, siz
             }
 
             size_read = rc;
-            if (nullptr != cbread) {
-                *cbread = rc;
-            }
         }
 
         auto ssl = handle->handle.ssl;
@@ -690,6 +687,13 @@ return_t openssl_tls::read(socket_context_t* handle, int mode, void* buffer, siz
                     *cbread = rc;
                 }
             }
+        } else if ((tls_io_flag_t::read_socket_recv & mode) && (nullptr != cbread)) {
+            /*
+             * Without SSL_read, the caller requested the raw receive stage.
+             * When SSL_read is enabled, cbread is set only to decrypted
+             * application bytes below.
+             */
+            *cbread = size_read;
         }
     }
     __finally2 {}

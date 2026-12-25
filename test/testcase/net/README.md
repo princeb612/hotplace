@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1155                    │
-│ Source base : Revision 1155                  │
+│ Edition 2 · Revision 1156                    │
+│ Source Basis Revision: 1156                  │
 │ Documented with GPT-6                        │
 │ — testcase inputs, procedures & verification │
 └──────────────────────────────────────────────┘
@@ -14,14 +14,14 @@
 
 ## 1. What
 
-`test/testcase/net/` is the network testcase group. Its entry point, `sample.cpp`, registers separate tests for IP address ACLs, network Session reference lifetime, HPACK/Huffman and RFC 7541 behavior, RFC 9112 HTTP/1.1 message framing, HTTP/2 parsing and frame handling, and QPACK/RFC 9204 behavior. The directory is not one end-to-end network interoperability test: each child test exercises a narrower API or vector path.
+`test/testcase/net/` is the network testcase group. Its entry point, `sample.cpp`, registers separate tests for IP address ACLs, network Session reference lifetime, HPACK/Huffman and RFC 7541 behavior, RFC 9112 HTTP/1.1 message framing, HTTP/2 parsing, frame handling, inbound request message assembly, and QPACK/RFC 9204 behavior. The directory is not one end-to-end network interoperability test: each child test exercises a narrower API or vector path.
 
 The YAML-backed paths use two distinct models:
 
 - **HPACK:** a compressed header block is input; the decoded header name/value multimap is compared with the vector's expected `keyvalue` map. A shared dynamic table carries state across items.
 - **HTTP/2:** a serialized frame byte sequence is input to a stream/protocol/session consumption path; the testcase checks the returned processing status. This path does not compare a generated response frame or decoded request fields against a YAML expected-value map.
 
-The group also includes tests that do not use these YAML schemas, such as the explicit RFC 7541 known-answer examples, HTTP/2 frame compose/read checks, ACL decisions, and QPACK examples.
+The group also includes tests that do not use these YAML schemas, such as the explicit RFC 7541 known-answer examples, HTTP/2 frame compose/read checks, inbound HTTP/2 request Content-Length/trailer regressions, repeated HTTP field-occurrence and field-specific-consumption regressions, ACL decisions, and QPACK examples.
 
 ## 2. How
 
@@ -40,7 +40,6 @@ The group also includes tests that do not use these YAML schemas, such as the ex
    - Linux: `testcase_network_epoll_fd_reuse()`
 3. The remaining Network target groups include ACL, Huffman/RFC 7541, HPACK vectors, HTTP/1.1 framing, HTTP/2 frames/vectors, and QPACK/RFC 9204. HTTP/1.1 client/server loopback is kept separate from message framing and semantic body processing.
 4. The Network GPT study guide at [`gpt/README.md`](gpt/README.md) documents each lifecycle group, its scenario order, ownership boundaries, and the Network Server flow diagram. TLS Adapter and TLS-Accept tests are owned by the TLS testcase target and documented in [TLS testcases](../tls/README.md).
-5. The Network testcase CMake configuration collects common sources and selects `gpt/linux/*.cpp` on Unix or `gpt/windows/*.cpp` on Windows, copies YAML data into the test build directory, and registers the `net` test target. Its GPT source globs do not use `CONFIGURE_DEPENDS`; rerun the existing CMake configure step after adding or renaming a GPT translation unit.
 6. YAML-driven tests depend on the relevant vector files being available in the build's testcase data location. Their actual data interpretation and assertions are described in the owning subdirectory README.
 
 ### 2.2 YAML vector formats
@@ -62,6 +61,11 @@ The remaining tests use inputs constructed directly in C++ rather than these two
 
 - **HPACK Huffman:** each RFC sample is encoded and compared with fixed hexadecimal bytes; the result is decoded and checked for success and equality with the original sample.
 - **RFC 7541:** integer and header representations are checked against selected fixed encodings, decoded values, and dynamic-table state. The exact assertions vary by example.
+- **OAuth authorization-code lifecycle:** six isolated GPT scenarios exercise client/redirect binding, expiry, single-use redemption, replay rejection, mismatch retry preservation, and rejection of legacy unbound codes.
+- **OAuth successful token response:** three isolated GPT scenarios check the Authorization Code, Password, and Client Credentials success schemas, including Bearer token type, `expires_in`, cache headers, and grant-specific refresh-token presence.
+- **HTTP authentication scheme matching:** six isolated GPT scenarios verify case-insensitive complete-token dispatch for Basic, Digest, and Bearer; the default Bearer resolver preserves case-sensitive token lookup and rejects a longer `BearerExtra` scheme.
+- **RFC 6750 Bearer syntax and challenge policy:** sixteen isolated GPT scenarios validate the complete `b64token` grammar before resolver dispatch, reject repeated Authorization fields, distinguish `invalid_request` from `invalid_token`, and preserve application-owned `insufficient_scope` / mixed-scheme challenges.
+- **HTTP client request-target:** the URL-based client loopback regression verifies that a literal URI fragment is omitted, escaped `%23` path octets and GET query parameters are preserved, and the callback sees the decoded path/query without the fragment.
 - **HTTP/2 frame compose/read:** constructed frames are serialized and compared with expected hexadecimal vectors; the expected bytes are parsed into a second frame and reserialized for a byte-equality check. Examples include SETTINGS, HEADERS, CONTINUATION, DATA, GOAWAY, and ALTSVC.
 - **ACL:** address, CIDR, and range rules are evaluated in whitelist and blacklist modes against expected booleans. IPv6 execution depends on `SUPPORT_IPV6`.
 - **QPACK:** RFC 9204 examples and capacity/stream tests check selected encoded bytes, decoded fields, dynamic-table state, eviction events, and stream-processing status. These are codec-layer checks, not a live QUIC/HTTP/3 transaction.
@@ -192,34 +196,38 @@ capacity / RFC 9204 test input
 
 **Assertion strength:** QPACK sources include concrete encoded-byte and state assertions in the capacity/RFC paths; stream cases should be described according to their individual checks. These tests do not establish full QUIC transport or HTTP/3 interoperability.
 
-### 3.2 Documentation and verification status
-
-The latest available aggregate report is indexed in [Test Report Snapshot](../test-report-status.md): **Revision 1104 · MinGW64/GCC · CTest (conversation-supplied run context)**, with 268 pass, 1 expt, 0 fail, 0 skip and 0 triv entries for the entire `net` group. The report does not independently identify the tested source commit or exact build configuration, and it does not provide separate HPACK, HTTP, ACL or QPACK totals. Do not attribute the parent-group count to an individual path.
-
-This documentation update did not execute tests. The source-level diagrams describe inspected assertions, not a new runtime result.
-
 ## 4. Relationships
 
 - `test/testcase/net/sample.cpp` — shared entry point and testcase dispatch only.
 - `test/testcase/net/gpt/session/testcase_network_session_lifetime.cpp` — manager/queue/callback/retirement assertions, the Protocol Session output-staging FIFO regression, and lifecycle/output-ownership diagrams.
 - `test/testcase/net/gpt/windows/testcase_network_iocp_lifetime.cpp` — Windows TCP/UDP IOCP completion and cancellation lifetime regressions.
 - `test/testcase/net/gpt/linux/testcase_network_epoll_fd_reuse.cpp` — Linux loopback epoll stale-event/FD-reuse regression, including the batch-barrier diagram and callback sequence.
-- `test/testcase/net/gpt/testcase_http_gpt.cpp` — RFC 9112 HTTP/1.1 message-framing regression cases, named by RFC section or behavior rather than internal tracking IDs.
+- `test/testcase/net/gpt/testcase_http1_message_framing.cpp`, `testcase_http1_message_semantics.cpp`, and `testcase_http1_client_server_loopback.cpp` — RFC 9112 message framing, semantic decoding, and client/server connection integration.
+- `test/testcase/net/gpt/testcase_gpt_http_header_fields.cpp` — ten HTTP field-occurrence/consumption scenarios, including HTTP/2 HEADERS/CONTINUATION, Cookie combination, PUSH_PROMISE field-block roundtrip, and response Set-Cookie serialization; also two adjacent malformed-HPACK checks.
 - `test/testcase/net/hpack/testvector_hpack.cpp` and `testvector_hpack.yml` — HPACK YAML consumer and vectors.
 - `test/testcase/net/hpack/testcase_huffman.cpp` — Huffman known-answer and round-trip checks.
 - `test/testcase/net/hpack/testcase_rfc7541.cpp` — RFC 7541 integer/header and dynamic-table assertions.
 - `test/testcase/net/http/testvector_http2.cpp` and `testvector_http2.yml` — HTTP/2 YAML protocol-consumption path.
 - `test/testcase/net/http/testcase_http2_frame.cpp` — frame compose/read byte comparisons.
 - `test/testcase/net/qpack/` — RFC 9204, capacity, and stream test sources.
-- [Test Report Snapshot](../test-report-status.md) — aggregate runtime report and provenance limits.
 
 ## 5. References
 
 
-The Network Server shutdown/admission translation unit, `gpt/session/testcase_network_server_shutdown.cpp`, contains the following loopback regressions:
+The Network Server shutdown/admission translation unit, `gpt/session/testcase_network_server_lifecycle.cpp`, contains the following loopback regressions:
 
 - `test_network_server_concurrent_connection_admission` releases eight client threads from a shared start barrier and holds the first accept-control callback while all client-side loopback TCP connect calls complete. After releasing the callback, it verifies that every connection is admitted exactly once with a distinct Session key, then checks one matching disconnect callback and one accepted-context close per Session.
 - `test_network_server_shutdown_rejects_late_session_admission` pauses the accept-control callback and verifies the shutdown admission boundary rejects late Session registration and worker startup.
-- `test_network_server_tls_accept_shutdown_quiescence` holds one accepted socket inside a blocking TLS-accept test adapter, queues a second accepted socket, then closes the server. It verifies that shutdown interrupts the active adapter call, closes the queued peer, invokes adapter failure cleanup once for each of the active and queued sockets, calls the worker stop hook once, and returns only after the TLS worker has exited. A bounded fallback unblocks the test adapter if cancellation regresses, so the testcase reports failure rather than hanging indefinitely.
+- The source documents TLS-accept shutdown ownership: queued sockets are closed through the TLS-accept failure path, the active socket is interrupted but not closed by the close caller, and the TLS-accept worker closes it after the adapter call returns. The worker is then stopped and joined before context teardown. This is an implementation ownership sequence, not a separately named testcase.
 - `test_network_server_consumer_queue_shutdown_settlement` blocks the first read callback, waits until a second Session work item is queued, and starts server shutdown. It verifies that close waits for the active consumer, the pending item is not dispatched, the queued Session reference is released by shutdown, and the protocol registration remains held until the consumer has joined and is then released exactly once.
 - Windows-only `test_network_server_iocp_completion_drain` starts one IOCP producer for three accepted loopback Sessions, blocks the first delayed adapter-context close, and verifies that shutdown waits for the remaining cancellation completions before signaling and joining the producer. It asserts all three adapter contexts close exactly once and each Session receives exactly one shutdown disconnect callback.
+
+
+### HTTP/1.x legacy header continuation unfolding
+
+The GPT dispatcher includes 34 independent cases: twelve semantic request cases, twelve semantic response cases, and ten framing-boundary cases. The suite verifies SP/HT continuation normalization, repeated-field occurrence ownership, malformed/orphan rejection, folded Content-Length and Transfer-Encoding framing, chunked body decoding, and HTTP/1.0 compatibility. See the GPT testcase guide.
+
+
+### HTTP/2 inbound request assembly
+
+The GPT group `testcase_http2_request_message()` exercises request-level semantics after individual frames have been decoded. It covers Content-Length: 0, matching DATA lengths across multiple frames, identical and conflicting repeated Content-Length values, absent and malformed Content-Length, padded DATA accounting, separate trailing HEADERS, short and overlong bodies, and stream-local reset behavior. The expected failure is a stream-scoped RST_STREAM / PROTOCOL_ERROR; malformed requests are not returned to the application. A follow-on stream verifies that a request-length failure does not invalidate unrelated stream assembly. HTTP/2 response status/method framing is tracked separately.

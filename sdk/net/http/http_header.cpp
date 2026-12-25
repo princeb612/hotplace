@@ -31,12 +31,42 @@ http_header& http_header::add(const std::string& name, const std::string& value)
 
         std::string key = (1 == get_version()) ? name : lowername(name);
 
-        auto pib = _headers.emplace(key, value);
-        if (true == pib.second) {
+        auto iter = _headers.find(key);
+        if (_headers.end() == iter) {
+            _headers.emplace(key, std::vector<std::string>{value});
             _names.push_back(key);
         } else {
-            // pib.first->second = value;
+            iter->second.assign(1, value);
+
+            bool found = false;
+            for (auto name_iter = _names.begin(); name_iter != _names.end();) {
+                if (key == *name_iter) {
+                    if (false == found) {
+                        found = true;
+                        ++name_iter;
+                    } else {
+                        name_iter = _names.erase(name_iter);
+                    }
+                } else {
+                    ++name_iter;
+                }
+            }
+            if (false == found) {
+                _names.push_back(key);
+            }
         }
+    }
+    __finally2 {}
+    return *this;
+}
+
+http_header& http_header::append(const std::string& name, const std::string& value) {
+    __try2 {
+        critical_section_guard guard(_lock);
+
+        std::string key = (1 == get_version()) ? name : lowername(name);
+        _headers[key].push_back(value);
+        _names.push_back(key);
     }
     __finally2 {}
     return *this;
@@ -58,8 +88,21 @@ std::string http_header::get(const std::string& name, std::string& value) const 
 
     auto iter = _headers.find(key);
     if (_headers.end() != iter) {
-        value = iter->second;
-        ret_value = value.c_str();
+        if (false == iter->second.empty()) {
+            if ((2 == get_version()) && ("cookie" == key)) {
+                bool first = true;
+                for (const auto& item : iter->second) {
+                    if (false == first) {
+                        value += "; ";
+                    }
+                    value += item;
+                    first = false;
+                }
+            } else {
+                value = iter->second.front();
+            }
+            ret_value = value.c_str();
+        }
     }
 
     return ret_value;
@@ -72,7 +115,46 @@ std::string http_header::get(const std::string& name) const {
 
     auto iter = _headers.find(key);
     if (_headers.end() != iter) {
+        if (false == iter->second.empty()) {
+            if ((2 == get_version()) && ("cookie" == key)) {
+                bool first = true;
+                for (const auto& item : iter->second) {
+                    if (false == first) {
+                        ret_value += "; ";
+                    }
+                    ret_value += item;
+                    first = false;
+                }
+            } else {
+                ret_value = iter->second.front();
+            }
+        }
+    }
+    return ret_value;
+}
+
+std::vector<std::string> http_header::get_all(const std::string& name) const {
+    std::vector<std::string> ret_value;
+
+    std::string key = (1 == get_version()) ? name : lowername(name);
+
+    auto iter = _headers.find(key);
+    if (_headers.end() != iter) {
         ret_value = iter->second;
+    }
+    return ret_value;
+}
+
+std::string http_header::get_list_value(const std::string& name) const {
+    std::string ret_value;
+    const auto values = get_all(name);
+    bool first = true;
+    for (const auto& value : values) {
+        if (false == first) {
+            ret_value += ", ";
+        }
+        ret_value += value;
+        first = false;
     }
     return ret_value;
 }
@@ -84,10 +166,12 @@ bool http_header::contains(const std::string& name, const std::string& value) co
 
     auto iter = _headers.find(key);
     if (_headers.end() != iter) {
-        std::string body = iter->second;
-        size_t pos = body.find(value);
-        if (std::string::npos != pos) {
-            ret_value = true;
+        for (const auto& body : iter->second) {
+            size_t pos = body.find(value);
+            if (std::string::npos != pos) {
+                ret_value = true;
+                break;
+            }
         }
     }
     return ret_value;
@@ -105,7 +189,9 @@ const char* http_header::get_token(const std::string& name, unsigned index, std:
 
     auto iter = _headers.find(key);
     if (_headers.end() != iter) {
-        content = iter->second;
+        if (false == iter->second.empty()) {
+            content = iter->second.front();
+        }
 
         size_t pos = 0;
         size_t current = 0;
@@ -144,11 +230,13 @@ return_t http_header::get_headers(std::function<void(const std::string&, const s
         }
 
         critical_section_guard guard(_lock);
-        t_maphint_const<std::string, std::string> hint(_headers);
+        std::map<std::string, size_t> occurrence;
         for (const auto& key : _names) {
-            std::string value;
-            hint.find(key, &value);
-            f(key, value);
+            auto iter = _headers.find(key);
+            if (_headers.end() != iter && occurrence[key] < iter->second.size()) {
+                f(key, iter->second[occurrence[key]]);
+                ++occurrence[key];
+            }
         }
     }
     __finally2 {}

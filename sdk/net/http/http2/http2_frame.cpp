@@ -253,23 +253,42 @@ void http2_frame::dump(stream_t* s) {
     }
 }
 
-void http2_frame::read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v) {
-    if (buf && v && get_hpack_dyntable()) {
+return_t http2_frame::read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v) {
+    return_t ret = errorcode_t::success;
+    __try2 {
+        auto dyntable = get_hpack_dyntable();
+        if ((nullptr == buf && size) || nullptr == v || nullptr == dyntable) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
         size_t pos = 0;
         std::string name;
         std::string value;
-
         hpack_encoder encoder;
         while (pos < size) {
-            encoder.decode_header(get_hpack_dyntable(), buf, size, pos, name, value);
+            const size_t cursor = pos;
+            ret = encoder.decode(dyntable, buf, size, pos, name, value);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            if (pos <= cursor) {
+                ret = errorcode_t::bad_data;
+                __leave2;
+            }
             v(name, value);
+
+            // HPACK indices change after every insertion. Commit this field before
+            // decoding the next one so both peers observe the same table state.
+            dyntable->commit();
         }
-        get_hpack_dyntable()->commit();
     }
+    __finally2 {}
+    return ret;
 }
 
-void http2_frame::read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v) {
-    read_compressed_header(b.data(), b.size(), v);
+return_t http2_frame::read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v) {
+    return read_compressed_header(b.data(), b.size(), v);
 }
 
 return_t http2_frame::write_compressed_header(binary_t& frag, const std::string& name, const std::string& value, uint32 flags) {

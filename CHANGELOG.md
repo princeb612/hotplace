@@ -40,7 +40,7 @@
     * CBOR
 
 * details
-  * Revision 1155
+  * Revision 1156
   * Revision 1147
     * Reduce unnecessary delays during TLS connection shutdown
   * Revision 1145

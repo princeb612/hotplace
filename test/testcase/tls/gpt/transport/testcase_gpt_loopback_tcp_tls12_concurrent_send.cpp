@@ -5,16 +5,59 @@
  * @desc   TLS 1.2 live loopback TCP concurrent application-data send integration tests.
  */
 
-#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 
 #include "testcase_gpt_loopback_tcp_common.hpp"
 #include "testcase_gpt_loopback_tcp_tls12_helpers.hpp"
+
+struct test_tls12_concurrent_send_gate {
+    critical_section lock;
+    std::condition_variable_any changed;
+    unsigned ready;
+    bool start;
+
+    test_tls12_concurrent_send_gate() : ready(0), start(false) {}
+};
+
+struct test_tls12_concurrent_send_worker_state {
+    trial_tls_server_socket* server_socket;
+    socket_context_t* server_transport;
+    const binary_t* payload;
+    test_tls12_concurrent_send_gate* gate;
+    return_t send_result;
+    size_t sent;
+
+    test_tls12_concurrent_send_worker_state(trial_tls_server_socket* socket, socket_context_t* transport, const binary_t* data,
+                                            test_tls12_concurrent_send_gate* shared_gate)
+        : server_socket(socket), server_transport(transport), payload(data), gate(shared_gate), send_result(errorcode_t::internal_error), sent(99) {}
+};
+
+static return_t test_tls12_concurrent_send_worker(void* parameter) {
+    test_tls12_concurrent_send_worker_state* state = static_cast<test_tls12_concurrent_send_worker_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->server_socket) || (nullptr == state->server_transport) || (nullptr == state->payload) || (nullptr == state->gate)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    {
+        critical_section_guard lock(state->gate->lock, false);
+        std::unique_lock<critical_section_guard> guard(lock);
+        ++state->gate->ready;
+        state->gate->changed.notify_all();
+        const bool released = state->gate->changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state->gate->start; });
+        if (false == released) {
+            return errorcode_t::timeout;
+        }
+    }
+
+    state->send_result = state->server_socket->send(state->server_transport, (const char*)state->payload->data(), state->payload->size(), &state->sent);
+    return state->send_result;
+}
 
 static void test_tls12_server_concurrent_application_sends_loopback_tcp() {
     // Scenario: an established TLS 1.2 server sends application data to a
@@ -86,35 +129,42 @@ static void test_tls12_server_concurrent_application_sends_loopback_tcp() {
 
     const binary_t payload_a{'s', 'e', 'n', 'd', 'e', 'r', '-', 'a'};
     const binary_t payload_b{'s', 'e', 'n', 'd', 'e', 'r', '-', 'b'};
-    return_t send_ret_a = errorcode_t::internal_error;
-    return_t send_ret_b = errorcode_t::internal_error;
-    size_t sent_a = 99;
-    size_t sent_b = 99;
-    std::atomic<unsigned> ready(0);
-    std::atomic<bool> start(false);
+    test_tls12_concurrent_send_gate gate;
+    test_tls12_concurrent_send_worker_state sender_a_state(&server_socket, &server_transport, &payload_a, &gate);
+    test_tls12_concurrent_send_worker_state sender_b_state(&server_socket, &server_transport, &payload_b, &gate);
+    hotplace::thread sender_a(test_tls12_concurrent_send_worker, &sender_a_state);
+    hotplace::thread sender_b(test_tls12_concurrent_send_worker, &sender_b_state);
 
-    std::thread sender_a([&]() {
-        ready.fetch_add(1, std::memory_order_release);
-        while (false == start.load(std::memory_order_acquire)) {
-            std::this_thread::yield();
-        }
-        send_ret_a = server_socket.send(&server_transport, (const char*)payload_a.data(), payload_a.size(), &sent_a);
-    });
-    std::thread sender_b([&]() {
-        ready.fetch_add(1, std::memory_order_release);
-        while (false == start.load(std::memory_order_acquire)) {
-            std::this_thread::yield();
-        }
-        send_ret_b = server_socket.send(&server_transport, (const char*)payload_b.data(), payload_b.size(), &sent_b);
-    });
-
-    while (2 != ready.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
+    const return_t sender_a_start = sender_a.start();
+    const return_t sender_b_start = (errorcode_t::success == sender_a_start) ? sender_b.start() : static_cast<return_t>(errorcode_t::invalid_context);
+    const unsigned expected_senders = (errorcode_t::success == sender_a_start ? 1U : 0U) + (errorcode_t::success == sender_b_start ? 1U : 0U);
+    bool senders_ready = false;
+    {
+        critical_section_guard lock(gate.lock, false);
+        std::unique_lock<critical_section_guard> guard(lock);
+        senders_ready = gate.changed.wait_for(guard, std::chrono::seconds(3), [&]() { return gate.ready == expected_senders; });
+        gate.start = true;
     }
-    start.store(true, std::memory_order_release);
-    sender_a.join();
-    sender_b.join();
+    gate.changed.notify_all();
 
+    return_t sender_a_join = errorcode_t::success;
+    return_t sender_b_join = errorcode_t::success;
+    if (errorcode_t::success == sender_a_start) {
+        sender_a_join = sender_a.join();
+    }
+    if (errorcode_t::success == sender_b_start) {
+        sender_b_join = sender_b.join();
+    }
+
+    const return_t send_ret_a = sender_a_state.send_result;
+    const return_t send_ret_b = sender_b_state.send_result;
+    const size_t sent_a = sender_a_state.sent;
+    const size_t sent_b = sender_b_state.sent;
+    _test_case.assert((errorcode_t::success == sender_a_start) && (errorcode_t::success == sender_a_join), function_name,
+                      "start and join concurrent sender A (start 0x%08x, join 0x%08x)", static_cast<uint32>(sender_a_start), static_cast<uint32>(sender_a_join));
+    _test_case.assert((errorcode_t::success == sender_b_start) && (errorcode_t::success == sender_b_join), function_name,
+                      "start and join concurrent sender B (start 0x%08x, join 0x%08x)", static_cast<uint32>(sender_b_start), static_cast<uint32>(sender_b_join));
+    _test_case.assert(senders_ready && (2 == expected_senders), function_name, "release both senders after the concurrent-entry barrier");
     _test_case.assert(errorcode_t::success == send_ret_a, function_name, "complete concurrent sender A (actual return 0x%08x)", static_cast<uint32>(send_ret_a));
     _test_case.assert(errorcode_t::success == send_ret_b, function_name, "complete concurrent sender B (actual return 0x%08x)", static_cast<uint32>(send_ret_b));
     _test_case.assert(payload_a.size() == sent_a, function_name, "report the full sender A plaintext length");

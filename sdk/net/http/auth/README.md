@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Edition 2 · Revision 1156                    │
+│ Source Basis Revision: 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -29,7 +29,7 @@ Credential classes hold the data used by a verification path; provider classes r
 | `oauth2_credentials` | OAuth-related credential data used by the OAuth helper path |
 | `custom_credentials` | Application-defined credential extension point |
 
-The providers include `basic_authentication_provider`, `digest_access_authentication_provider`, and `bearer_authentication_provider`; OAuth-related support is grouped under `oauth2`. The shared `http_authentication_provider` defines the provider contract: `try_auth()`, `request_auth()`, and `get_challenge()`.
+The providers include `basic_authentication_provider`, `digest_access_authentication_provider`, and `bearer_authentication_provider`; OAuth-related support is grouped under `oauth2`. The shared `http_authentication_provider` defines the provider contract: `try_auth()`, `request_auth()`, and `get_challenge()`. The common challenge accessor accepts exactly one `Authorization` field occurrence; repeated Authorization lines are not silently reduced to the first credential.
 
 The `http_authentication_resolver` dispatches a provider to scheme-specific verification. It supports application callbacks through `basic_resolver`, `digest_resolver`, `bearer_resolver`, and custom resolver registration. When a callback is not configured, the current implementation can use the built-in credential containers.
 
@@ -60,17 +60,31 @@ http_router::route(session, request, response)
         │ success        │ failure
         ▼                ▼
  continue route     provider::request_auth(...)
- to URI handler     challenge / 401 response
+ to URI handler     400 / 401 / application-owned 4xx challenge
 ```
 
-The router owns the high-level decision to resolve the provider before invoking the URI handler. If authentication fails, it calls the provider's `request_auth()` and stops that route dispatch. On success, it proceeds to the matching URI handler or the normal fallback path. Authentication success is not the same as application authorization.
+The router owns the high-level decision to resolve the provider before invoking the URI handler. If authentication fails, it calls the provider's `request_auth()` and stops that route dispatch. On success, it proceeds to the matching URI handler or the normal fallback path. Authentication success is not the same as application authorization. Bearer syntax failures produce HTTP 400 / `invalid_request`; missing or rejected credentials produce HTTP 401, with `invalid_token` for a presented but rejected token and no error attribute when credentials are absent. An application callback may instead prepare an HTTP 403 / `insufficient_scope` challenge; the provider preserves application-owned 4xx status/challenge data and appends a Bearer realm challenge when only another authentication scheme is present.
 
 ### Scheme-specific details
 
 - **Basic:** the provider checks that the Authorization scheme is `Basic`, then passes the credential to the resolver. The default credential container stores Base64 of `username:password`; Base64 is an encoding, not encryption or password hashing. Use transport protection when credentials cross an untrusted network.
 - **Digest:** the provider recognizes `Digest` and delegates challenge/request parsing and verification to the resolver. The default resolver prepares Digest parameters, obtains the configured username/password (or resolves userhash), and calls the provider's Digest calculation. The provider maintains nonce/opaque challenge state in the session and returns a challenge response when needed.
-- **Bearer:** the provider recognizes `Bearer` and asks the resolver to validate the token. The built-in `bearer_credentials` implementation checks whether the token exists in its configured map; it does not itself validate a JWT signature, issuer, expiry, audience, or scope.
+- **Bearer:** before resolver dispatch, the provider validates exactly one Authorization field using RFC 6750 §2.1: a case-insensitive `Bearer` scheme, one or more SP octets, and a non-empty `b64token` with the defined alphabet and optional trailing `=` padding. Malformed syntax and repeated Authorization fields are rejected as HTTP 400 / `invalid_request` without invoking the resolver. The built-in `bearer_credentials` implementation checks whether the exact token exists in its configured map; an unknown token produces HTTP 401 / `invalid_token`. A callback rejection without a specific challenge receives the same fallback. Explicit application Bearer challenges and application-owned 4xx responses are preserved; an application 403 with a different scheme's challenge also receives a Bearer realm challenge without an inferred error. The provider does not validate JWT signatures, issuer, expiry, audience, cryptographic token integrity, or scope.
 - **OAuth/custom:** grant/provider classes and custom resolver hooks are extension points. Their presence does not by itself imply a complete OAuth authorization server, secure token lifecycle, or a configured authorization policy.
+
+### Authorization-code lifecycle
+
+The built-in Authorization Code provider retains the initiating `client_id`, registered `redirect_uri`, and `state` in the Network Session during the authorization request. After successful sign-in it issues a short-lived code bound to the client and redirect URI. The credential store records these values with an expiry time.
+
+At token exchange, `consume_grant_code(code, client_id, redirect_uri)` validates the stored binding, expiry, and current client registration under the credentials lock. A mismatch is rejected without consuming the valid code; a successful match removes the code before token issuance, preventing a second successful redemption. The legacy unbound `grant_code(code, expire)` overload remains available for custom flows, but the built-in authorization-code redemption path rejects such a code.
+
+This is a bounded authorization-code lifecycle helper, not a complete OAuth authorization server. PKCE, token endpoint client authentication and HTTP method/routing policy, duplicate parameter rejection, standardized token error/status mapping, and broader authorization policy are separate responsibilities.
+
+### Successful token response
+
+The built-in Authorization Code, Password, and Client Credentials token handlers share the same successful-response field builder. It emits a non-empty `access_token`, `token_type: "Bearer"`, and `expires_in` using the issued token lifetime. Authorization Code and Password responses include the non-empty refresh token returned by the credential store. The Client Credentials response omits the `refresh_token` field, consistent with RFC 6749 §4.4.3. Successful responses retain `Cache-Control: no-store` and `Pragma: no-cache`.
+
+This describes successful response serialization only. OAuth error values and HTTP status mapping, token-endpoint client authentication, request parameter parsing, and refresh-token storage/rotation remain separate behaviors.
 
 Credential containers use locks around their in-memory maps/sets. This protects those container operations; it does not define credential rotation, persistence, rate limiting, lockout, or revocation policy for an application.
 

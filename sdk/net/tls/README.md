@@ -3,9 +3,9 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
+│ Edition 3 · Revision 1156                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1149                  │
+│ Source base : Revision 1156                  │
 │ Documentation scope: protocol layers         │
 └──────────────────────────────────────────────┘
 ```
@@ -87,8 +87,9 @@ The TLS/DTLS tree groups session-associated record, handshake, and extension rep
 ### Principal state and data ownership
 
 - **Negotiation context:** offered and selected cipher suites, signature schemes, supported groups and versions, EC point formats, and key-share groups. CertificateRequest has its own signature-scheme offer state, separate from the ClientHello `signature_algorithms` offer. The `protection_context` represents negotiation parameters; it is not the cryptographic key store.
-- **PSK credentials and offers:** `tls_session` owns separate TLS 1.3 stores for raw external PSKs, RFC 9258 imported PSKs, and NewSessionTicket-backed resumption tickets. Their identities and metadata remain distinct; the offered-identity snapshot records the actual ClientHello order and credential kind used to interpret ServerHello `selected_identity`.
+- **PSK credentials and offers:** `tls_session` holds separate stores for raw external PSKs, RFC 9258 imported PSKs, and TLS 1.2/1.3 resumption tickets. Their identities and metadata remain distinct; the offered-identity snapshot records the actual ClientHello order and credential kind used to interpret ServerHello `selected_identity`. Trial server sockets can share the resumption-ticket stores across accepted Sessions, while external and imported PSK stores remain independently provisioned unless explicitly replaced.
 - **Transcript state:** protocol-defined handshake input and its digest/checkpoints. This state is distinct from transport bytes, record headers, and the serialized message objects that supplied the handshake input.
+- **Server signing identity:** TLS 1.3 pins a per-session signature scheme, private key, and matching leaf certificate selected from the peer's `signature_algorithms` offer. The same identity is used for the server Certificate and CertificateVerify messages and is cleared when the session handshake state is reset.
 - **Protection material:** master secret and key-block fields for TLS 1.2; staged secrets and directional traffic key/IV material for TLS 1.3; QUIC Initial and TLS-derived QUIC key/IV/header-protection material. These are different state classes with different derivation inputs.
 - **Independent sequence state:** TLS record sequence numbers, DTLS epoch/record-sequence pairs, and QUIC packet numbers grouped by packet-number space. They are not one shared connection counter.
 - **Pending output:** DTLS record fragments and QUIC queued handshake/frame/stream content are intermediate representations owned by their publication paths, not yet serialized wire units.
@@ -162,9 +163,9 @@ This flow describes data dependencies, not a single shared wire format. TLS and 
 
 1. **Build or parse message objects.** Record classes frame content; handshake classes encode/decode typed messages; extension classes hold typed extension payloads. A message collection can contain multiple handshakes, and record framing is distinct from the handshake message header.
 2. **Resolve identifiers.** Handshake/session code reads cipher-suite, extension, group, signature-scheme, version, or QUIC identifiers. tls_advisor returns metadata from its resource tables; crypto_advisor supplies lower-level algorithm/key metadata. A known hint is not proof that the full algorithm path is usable in every build.
-3. **Negotiate and retain state.** `protection_context` collects offered parameters and chooses a compatible version/cipher suite/group according to the session negotiation path. TLS and DTLS version selection is limited to TLS specification level 1.2 or later, including when a caller supplies an explicit lower range. DTLS wire versions are classified through advisor metadata rather than numeric wire-value ordering. CertificateRequest signature schemes are retained independently from the initial ClientHello offer so the client CertificateVerify can be selected against the request that elicited it. The result is retained by `tls_protection` and session status/configuration; message objects alone do not represent handshake progress. See the [version-hint table](advisor/README.md) and [protection-context selection](protection/README.md).
+3. **Negotiate and retain state.** `protection_context` collects offered parameters and chooses a compatible version/cipher suite/group according to the session negotiation path. TLS and DTLS version selection is limited to TLS specification level 1.2 or later, including when a caller supplies an explicit lower range. DTLS wire versions are classified through advisor metadata rather than numeric wire-value ordering. CertificateRequest signature schemes are retained independently from the initial ClientHello offer so the client CertificateVerify can be selected against the request that elicited it. For TLS 1.3 server authentication, the server walks the peer's offered schemes in order, finds a compatible registered private key and matching leaf certificate, then pins that identity for both Certificate and CertificateVerify. The negotiated result is retained by `tls_protection` and session state; message objects alone do not represent handshake progress. See the [version-hint table](advisor/README.md) and [protection-context selection](protection/README.md).
 4. **Advance transcript and derive material.** As the handshake advances, protocol-defined handshake bytes feed the transcript hash. TLS 1.2 calculation paths derive the master secret/key block; TLS 1.3 paths derive stage-specific secrets and traffic key/IV values. PSK binders use the hash associated with the PSK and distinguish the `ext binder` label for external PSKs from `res binder` for resumption PSKs. HelloRetryRequest and PSK/early-data branches change which transcript checkpoint and derivation inputs apply.
-5. **Protect the correct wire unit.** TLS/DTLS record paths construct the appropriate record context and encrypt/authenticate content. QUIC Initial protection derives from its version-specific salt and destination connection ID, while Handshake/Application protection uses TLS-derived secrets; packet-number-space-specific AEAD and header protection are applied to QUIC packets. The cryptographic material is shared by purpose, not by wire format.
+5. **Protect the correct wire unit.** TLS/DTLS record paths construct the appropriate record context and encrypt/authenticate content. QUIC Initial protection derives from its version-specific salt and destination connection ID, while Handshake/Application protection uses TLS-derived secrets; packet-number-space-specific AEAD and header protection are applied to QUIC packets. After the main-handshake TLS 1.3 Server Finished, the ephemeral key-share key pairs, shared secret, and selected key-share group list are cleared; derived traffic protection material remains. The cryptographic material is shared by purpose, not by wire format.
 6. **Adapt to transport boundaries.** DTLS publication fragments oversized handshake bodies and segments records for datagram output; the receive arranger validates datagram records and buffers them by peer and epoch/sequence until the next expected record is available. QUIC publication maps TLS handshakes to CRYPTO frames and application/HTTP/3/QPACK content to STREAM frames, then packs frames into packets within a payload target.
 7. **Return output to the caller.** Publisher callbacks or output containers receive serialized protocol units. Socket transmission, retransmission/loss recovery, and full peer interoperability are separate responsibilities and should not be inferred merely from a successful serialization path.
 
@@ -197,6 +198,38 @@ wire message / local message construction
 ~~~
 
 The reviewed paths include pre-ServerHello message rejection, TLS 1.2 full/abbreviated-flight ordering, DTLS 1.2 CertificateRequest and HelloVerifyRequest boundaries, TLS 1.3 EncryptedExtensions/CertificateVerify/Finished prerequisites, and duplicate or premature Finished handling. These checks are version- and role-specific; they should not be reduced to one universal handshake sequence.
+
+### TLS 1.3 server identity selection
+
+The server does not choose a TLS 1.3 certificate independently from the key used to sign CertificateVerify. It selects and pins one identity using the peer's ClientHello `signature_algorithms` order:
+
+```text
+ClientHello.signature_algorithms (peer preference order)
+                    |
+                    v
+ tls_advisor::select_tls13_server_signature_identity()
+                    |
+        +-----------+------------+
+        |                        |
+ session keys             advisor-registered keys
+        +-----------+------------+
+                    |
+                    v
+     scheme / key compatibility check
+                    |
+                    v
+       matching leaf certificate
+                    |
+                    v
+      tls_session pinned identity
+          |                  |
+          v                  v
+     Certificate       CertificateVerify
+      same leaf          same private key
+                         same SignatureScheme
+```
+
+The first usable offered scheme wins. A matching leaf certificate must belong to the selected private key. The selected key, certificate, and scheme are retained by that Session, so later credential registration or another Session's selection does not replace the identity already published for the handshake. A session reset clears the pin; configured credentials remain registered. TLS 1.2 follows its separate server-signature selection path.
 
 ### Record boundaries and DTLS ordering are separate concerns
 
@@ -311,6 +344,7 @@ The current source has focused PSK-resumption and early-data test groups in addi
 - `testcase_gpt_psk_offer.cpp` covers ticket-age eligibility, expired-ticket full-handshake fallback, ServerHello `selected_identity` encoding/range checks, PSK mode/key_share compatibility, selected-suite hash compatibility, and the prohibition on PSK selection in HRR.
 - `testcase_gpt_early_data.cpp` covers EndOfEarlyData prerequisites, early-data offer/accept/reject conditions, identity-zero selection, ticket permission and negotiated ALPN/version checks, HRR filtering, duplicate/invalid extension cases, and the trial `secure_prosumer` pending-ciphertext buffer's default/configured limits, hard 64-record ceiling, overflow/reset, and deferred-record release after EncryptedExtensions.
 - `testcase_gpt_certificate_request.cpp` covers keeping CertificateRequest `signature_algorithms` separate from the ClientHello offer, selecting client CertificateVerify schemes from the request-specific list, and rejecting missing or malformed request extensions.
+- The certificate dispatcher (`testcase_gpt_certificate.cpp`) invokes `test_tls13_server_identity_selects_registered_credential_variants()` in `testcase_gpt_certificate_verify.cpp`; it checks peer-offer ordering across registered ECDSA, RSA, RSA-PSS, ML-DSA, and SLH-DSA credentials, then verifies that the emitted CertificateVerify uses the pinned identity's key and scheme.
 - `testcase_gpt_negotiation_groups_pqc.cpp`, `testcase_gpt_negotiation_pqc.cpp`, and `testcase_gpt_negotiation_key_share.cpp` cover supported-group filtering, PQC preference/classical fallback, key-share validation, and HRR retry-group behavior.
 - `testcase_gpt_key_update_codec.cpp`, `testcase_gpt_key_update_record.cpp`, `testcase_gpt_key_update_traffic.cpp`, and `testcase_gpt_key_update_flow.cpp` cover KeyUpdate encoding, record boundaries, directional traffic-secret rotation, and request/response coordination.
 - `testcase_gpt_post_handshake_auth_request.cpp` and `testcase_gpt_post_handshake_auth_composer.cpp` cover request-context handling and the client authentication/decline response.
@@ -428,12 +462,12 @@ Use the testcase when reasoning about cryptographic inputs and outputs; use the 
 ## 5. References
 ### Protocol specifications
 
-- [RFC 5246 — TLS 1.2](https://www.rfc-editor.org/rfc/rfc5246)
-- [RFC 6347 — Datagram Transport Layer Security 1.2](https://www.rfc-editor.org/rfc/rfc6347)
-- [RFC 8446 — TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446)
-- [RFC 9147 — Datagram Transport Layer Security 1.3](https://www.rfc-editor.org/rfc/rfc9147)
-- [RFC 9000 — QUIC](https://www.rfc-editor.org/rfc/rfc9000)
-- [RFC 9001 — Using TLS to Secure QUIC](https://www.rfc-editor.org/rfc/rfc9001)
+- [RFC 5246 — TLS 1.2](https://www.rfc-editor.org/rfc/rfc5246) — [local summary](rfc5246.md)
+- [RFC 6347 — Datagram Transport Layer Security 1.2](https://www.rfc-editor.org/rfc/rfc6347) — [local summary](rfc6347.md)
+- [RFC 8446 — TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) — [local summary](rfc8446.md)
+- [RFC 9147 — Datagram Transport Layer Security 1.3](https://www.rfc-editor.org/rfc/rfc9147) — [local summary](rfc9147.md)
+- [RFC 9000 — QUIC](https://www.rfc-editor.org/rfc/rfc9000) — [local summary](quic/rfc9000.md)
+- [RFC 9001 — Using TLS to Secure QUIC](https://www.rfc-editor.org/rfc/rfc9001) — [local summary](quic/rfc9001.md)
 
 ### Online resources
 
@@ -444,7 +478,7 @@ Use the testcase when reasoning about cryptographic inputs and outputs; use the 
 - [Cipher suite information](https://ciphersuite.info/cs/)
 - [Wireshark sample captures](https://wiki.wireshark.org/SampleCaptures)
 
-## 6. Developer Notes
+## 6. Additional study notes
 
 ### RFC figures transcribed as plain text
 

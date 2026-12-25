@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 2 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -159,6 +159,29 @@ The implementation has focused guards for messages that arrive before ServerHell
 
 Version selection is a separate gate. TLS and DTLS 1.0/1.1 identifiers remain recognizable metadata but are not eligible for ordinary negotiation. The selector enforces a TLS-specification 1.2 floor, and the client rejects a deprecated selected ServerHello version with fatal protocol_version, including the legacy-version fallback when supported_versions is absent.
 
+### TLS 1.3 server signing identity
+
+Certificate and CertificateVerify do not independently search the configured credential set. The server selects an identity using the peer's ClientHello `signature_algorithms` order, checks key/scheme compatibility, finds a matching leaf certificate, and pins the tuple to `tls_session`.
+
+```text
+ClientHello.signature_algorithms (peer order)
+                    |
+                    v
+ tls_advisor selects first usable scheme
+                    |
+                    v
+ matching private key + leaf certificate
+                    |
+                    v
+       tls_session pins identity
+              |             |
+              v             v
+         Certificate   CertificateVerify
+          same leaf      same key + scheme
+```
+
+The first usable offered scheme wins. Later credential registration or another Session's selection does not replace the identity already pinned for this handshake. The certificate test dispatcher invokes `test_tls13_server_identity_selects_registered_credential_variants()` in `testcase_gpt_certificate_verify.cpp`, which checks the emitted Certificate and CertificateVerify against the selected credential variants.
+
 ### TLS 1.3 PSK, HelloRetryRequest, and early-data boundaries
 
 The PSK handshake path has state that cannot be inferred from the extension object alone:
@@ -247,6 +270,8 @@ Finished is not just another parsed message: it authenticates the transcript and
 - In TLS 1.2, full and abbreviated ticket-resumption handshakes have different Finished ordering. The implementation handles the abbreviated order separately.
 - For PHA, the client Finished is validated against the PHA transcript context and does not replace the initial handshake's Finished state.
 
+After the main-handshake TLS 1.3 Server Finished succeeds, the implementation clears the ephemeral ClientHello/ServerHello key-share key pairs, the derived shared secret, and the selected group list. The handshake and application traffic secrets derived from that exchange remain available. PHA Finished follows its own response-completion path and does not trigger this main-handshake key-share cleanup.
+
 ### NewSessionTicket and resumption state
 
 NewSessionTicket has version-specific behavior and timing:
@@ -314,7 +339,7 @@ continue offered-version / parameter checks
 - [TLS protection](../../protection/README.md) — transcript processing, Finished verification, and key derivation.
 - [TLS protection/session flow](../../tls-protection-and-session.md) — source-level ordering of Finished verification, transcript update, key derivation, and deferred session-state work.
 - [TLS session support](../../session/README.md) — session lifecycle and handshake status.
-- [Trial TLS composer](../../../basic/trial-socket-composer.md) — source example for constructing and publishing handshake flights.
+- [Trial TLS composer](../../../basic/trial/trial-socket-composer.md) — source example for constructing and publishing handshake flights.
 - [QUIC](../../quic/README.md) — TLS handshake bytes carried by CRYPTO frames.
 
 ## 7. References

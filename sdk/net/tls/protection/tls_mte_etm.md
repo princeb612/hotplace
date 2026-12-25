@@ -1,5 +1,13 @@
-## Developer Notes — MtE vs. EtM
+```text
+┌──────────────────────────────────────────────┐
+│ hotplace protocol study                      │
+│ Source base : RFC 5246 / RFC 7366            │
+│ Documented with GPT-6                        │
+│ — TLS record authentication order            │
+└──────────────────────────────────────────────┘
+```
 
+# TLS MAC-then-Encrypt and Encrypt-then-MAC
 ### 1. MtE vs. EtM Architectural Diagrams
 
 MtE (MAC-then-Encrypt) Protocol Processing

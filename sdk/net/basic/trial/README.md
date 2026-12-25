@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -43,7 +43,22 @@ server_socket_builder
 network_server
   │ accept / multiplexer / TLS-accept and event loops
   ▼
-network_session / network_stream / protocol
+network_session
+        |
+        v
+network_wire_stream (socket-side bytes)
+        |
+        v
+Plain / TLS Adapter
+        |
+        v
+network_stream (cleartext)
+        |
+        v
+network_protocol (shared, stateless detector)
+        |
+        v
+protocol_stream
 ```
 
 The adapter and builder create the concrete socket. `network_server` remains responsible for the server lifecycle, event/multiplexer coordination, and session hand-off. The trial socket and session/composer code implement the transport-specific I/O and handshake behavior below that orchestration layer.
@@ -51,7 +66,7 @@ The adapter and builder create the concrete socket. `network_server` remains res
 ### 3.2 Distinguishing TCP/TLS, UDP/DTLS, and QUIC
 
 - **TCP trial socket:** `trial_tcp_*_socket` uses stream socket operations through `client_socket_prosumer`. Reads are byte-stream reads; they do not preserve application message boundaries.
-- **TLS trial socket:** `trial_tls_*_socket` uses a stream socket and a TLS session. Application data is represented as TLS records before it is sent over the stream.
+- **TLS trial socket:** `trial_tls_*_socket` uses a stream socket and a TLS session. Application data is represented as TLS records before it is sent over the stream. When attached to a server-managed Network Session, serialized output is handed to the Session's Wire queue for Network Server progression.
 - **UDP trial socket:** `trial_udp_*_socket` uses datagram operations and peer addresses.
 - **DTLS trial socket:** `trial_dtls_*_socket` uses a datagram socket and DTLS session state. It serializes application data into DTLS records and sends via `sendto`; the composer delegates DTLS record publication/fragmentation to `dtls_record_publisher`.
 - **QUIC trial socket:** QUIC uses UDP datagrams but is neither TLS-over-UDP nor DTLS. The QUIC packet publisher carries TLS 1.3 handshake data in QUIC CRYPTO frames and owns QUIC packet construction.
@@ -228,6 +243,41 @@ tls_composer publication
 
 Keep the credential classes separate: TLS 1.3 resumption tickets, ordinary external PSKs, and RFC 9258 imported PSKs have different identities, metadata, and binder derivation. Imported PSKs are currently admitted for TLS 1.3 and DTLS 1.3; this does not enable imported-PSK runtime negotiation for QUIC, nor does it add 0-RTT support. The composer serializes the handshake path; it does not own the credential stores or replace the importer/key-schedule responsibilities.
 
+
+
+### 3.3.8 Server-side TLS output and Wire ownership
+
+The server-side Trial TLS adapter separates record construction from socket progression. Once a socket context is attached to a server-managed Network Session, it hands serialized handshake/control output to the Session's Wire path; Network Server owns the asynchronous send and completion lifetime. Application-data records are also queued on the attached `network_wire_stream`. The adapter does not bypass the event loop with a direct socket write in this managed path.
+
+```text
+TLS composer / application send
+              |
+              v
+       TLS record bytes
+              |
+              v
+     trial_tls_server_socket
+              |
+       +------+--------------------+
+       |                           |
+ Session attached             Standalone / pre-Session
+ and server-managed                 |
+       |                           v
+       v                     adapter Wire queue
+ network_session                   |
+       |                           v
+       v                     synchronous flush
+ network_wire_stream
+       |
+       v
+ Network Server send progression
+       |
+       v
+ async completion / partial-send continuation
+```
+
+Before Session attachment, the adapter retains a synchronous Wire flush path for bootstrap or standalone use. The two paths share the serialized TLS bytes, but differ in who owns native socket progression and completion.
+
 ### Real-code entry point: the trial TLS server path
 
 `test/applet/tlsserver/run_server.cpp` is the easiest caller to follow from the public socket scheme into the trial implementation. With the trial option selected, the applet adds `socket_scheme_trial`; otherwise it selects `socket_scheme_openssl`. Both are passed through the server socket builder and then opened by `network_server`.
@@ -255,6 +305,3 @@ The applet callback echoes application bytes with `session->send(...)`; it does 
 
 ## 5. References
 No external references are currently listed.
-
-## Developer Notes
-The trial adapter maps TLS/DTLS/QUIC/QUIC2 to the trial backend, while the OpenSSL adapter maps only TLS/DTLS to OpenSSL. Keep this backend-selection difference visible when documenting server configuration; the two adapters share an interface but not the same scheme support.

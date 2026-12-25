@@ -144,10 +144,8 @@ void test_crypto_key() {
     bool removed = replacement_key.remove_nid("same-kid", NID_X9_62_prime256v1, crypto_use_t::use_sig);
     _test_case.assert(removed, __FUNCTION__, "remove matching P-256 signature entries");
     _test_case.assert(2 == replacement_key.size(), __FUNCTION__, "remove every duplicate matching the selected usage");
-    _test_case.assert(nullptr == replacement_key.find_nid("same-kid", NID_X9_62_prime256v1, crypto_use_t::use_sig), __FUNCTION__,
-                      "remove both P-256 signature entries");
-    _test_case.assert(nullptr != replacement_key.find_nid("same-kid", NID_X9_62_prime256v1, crypto_use_t::use_enc), __FUNCTION__,
-                      "preserve same-NID encryption entry");
+    _test_case.assert(nullptr == replacement_key.find_nid("same-kid", NID_X9_62_prime256v1, crypto_use_t::use_sig), __FUNCTION__, "remove both P-256 signature entries");
+    _test_case.assert(nullptr != replacement_key.find_nid("same-kid", NID_X9_62_prime256v1, crypto_use_t::use_enc), __FUNCTION__, "preserve same-NID encryption entry");
     _test_case.assert(nullptr != replacement_key.find_nid("same-kid", NID_secp384r1, crypto_use_t::use_sig), __FUNCTION__,
                       "preserve a different algorithm type under the same KID");
 

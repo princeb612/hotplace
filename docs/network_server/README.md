@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1155            │
-│ Source base : Revision 1155          │
+│ Edition 2 · Revision 1156            │
+│ Source base : Revision 1156          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
@@ -19,28 +19,32 @@ The important subject is therefore the **processing model** rather than any indi
 ```text
                     network_server
                            │
-             ┌─────────────┼─────────────┐
-             │             │             │
-        server socket   multiplexer   session manager
-             │             │             │
-             │        I/O events         │
-             │             ↓             │
-             │          producer         │
-             │             ↓             │
-             └────── network_session ────┘
+             ┌─────────────┼──────────────┐
+             │             │              │
+        server socket  multiplexer   session manager
+             │             │              │
+             │       readiness /          │
+             │       completion           │
+             │             ▼              │
+             └─────── network_session ────┘
                            │
-                 ┌─────────┴─────────┐
-                 ↓                   ↓
-          network_stream          datagram
-                 │                   │
-                 ↓                   ↓
-              consume             protocol
-                 │
-                 ↓
-          protocol group
-                 │
-                 ↓
-             application
+                           ▼
+                  network_wire_stream
+                           │
+                           ▼
+                     TLS Adapter
+                           │
+                           ▼
+                    network_stream
+                           │
+                           ▼
+                   network_protocol
+                           │
+                           ▼
+                    protocol_stream
+                           │
+                           ▼
+                   application callback
 ```
 
 This layer is where hotplace's common server machinery becomes reusable across plain TCP/UDP and secure TLS/DTLS paths.
@@ -87,16 +91,27 @@ session creation, event scheduling, byte accumulation, and protocol dispatch.
 The network server is organized around a session-oriented processing model. I/O multiplexing determines **when a session should be processed**, the stream layer preserves **what bytes have arrived**, and the protocol layer determines **how those bytes form meaningful units**.
 
 ```text
-I/O readiness
-      ↓
+I/O readiness / completion
+      |
+      v
 network_session
-      ↓
-network_stream
-      ↓
-protocol recognition
-      ↓
-protocol framing / state
-      ↓
+      |
+      v
+network_wire_stream
+      |
+      v
+Plain / TLS Adapter
+      |
+      v
+network_stream (cleartext)
+      |
+      v
+network_protocol
+      |
+      v
+protocol_stream
+      |
+      v
 application callback
 ```
 
@@ -104,13 +119,23 @@ The important boundary is therefore not the socket read itself, but the transiti
 
 ```text
 transport delivery
-      ↓
-session scheduling
-      ↓
-byte accumulation
-      ↓
+      |
+      v
+Session scheduling
+      |
+      v
+wire-byte accumulation
+      |
+      v
+transport adapter
+      |
+      v
+cleartext accumulation
+      |
+      v
 protocol interpretation
-      ↓
+      |
+      v
 application meaning
 ```
 
@@ -118,13 +143,16 @@ application meaning
 
 | Layer | Responsibility |
 |---|---|
-| socket / multiplexer | detect transport readiness and deliver I/O events |
-| network_session | represent the ongoing connection as a schedulable unit |
-| event_queue | schedule session work |
-| network_stream | accumulate and preserve received bytes |
-| network_protocol_group | recognize which protocol can interpret the bytes |
-| network_protocol | establish protocol-specific boundaries and state |
-| application callback | consume the interpreted result |
+| socket / Multiplexer | detect readiness and deliver I/O events or completions |
+| network_session | own per-connection queues and coordinate lifecycle |
+| network_wire_stream | accumulate raw socket bytes |
+| Plain / TLS Adapter | forward or transform wire bytes to/from cleartext |
+| network_stream | accumulate cleartext input and ordered cleartext output |
+| network_protocol_group | identify a registered Protocol for accumulated input |
+| network_protocol | statelessly classify and frame the supplied bytes |
+| protocol_stream | hold complete logical input units and typed protocol output |
+| event_queue | schedule Session work |
+| application callback | consume complete protocol units |
 
 This separation allows transport-specific behavior, stream accumulation, protocol framing, and application dispatch to evolve independently.
 
@@ -188,7 +216,8 @@ The current server context combines:
 - listening/server socket
 - TLS accept synchronization
 - producer / accept / TLS / consumer activity
-- session manager
+- session manager and Context-owned retirement batch
+- server / Session operation admission
 - session event queue
 - accept control
 
@@ -223,33 +252,47 @@ Conceptually:
 It owns or coordinates:
 
 ```text
-server_socket
+socket context / peer / priority
+network_wire_stream
 network_stream
-request / protocol state
+protocol_stream
+application session data
 optional higher-level session state
 ```
 
-For stream transport it can perform TLS/plain reads and push resulting data into the stream/event processing path. For datagrams it handles DTLS/plain datagram processing.
+For stream transport, raw socket bytes enter the Wire Queue and pass through the Plain or TLS Adapter before cleartext reaches the Network Stream. For datagrams, peer identity and datagram processing remain associated with the listener Session and peer-specific state. In-flight transport operations hold Session/context references until their completion path settles; retirement first closes admission for new operations, then waits for the already-admitted work before releasing the socket context.
 
 ### Session manager
 
-The manager maintains active stream sessions by transport identity and datagram/DTLS sessions using peer/address information.
+The manager maintains stream Sessions by event-socket identity, a shared listener Session for plain UDP, and peer-keyed Sessions for DTLS. While registered, the manager owns the initial Session reference; lookup operations return a caller-owned reference. During server shutdown, manager references move into a Context-owned retirement batch that remains alive across close retries.
 
-Session close is a lifecycle operation rather than merely deleting an object:
+For a stream Session, close is a lifecycle transition rather than merely deleting a map entry:
 
 ```text
-session close
-    ↓
-remove from manager
-    ↓
-unbind from multiplexer
-    ↓
-application callback
-    ↓
-release
+close Session operation admission
+              |
+              v
+       begin retirement
+              |
+              v
+ remove from manager / transfer reference
+              |
+              v
+    unbind from multiplexer
+              |
+              v
+ serialize disconnect callback against
+      active Consumer callback
+              |
+              v
+ retire socket context after in-flight
+          I/O operations settle
+              |
+              v
+       release Session reference
 ```
 
-The ordering is part of the architectural concern because the session participates in both the I/O system and the application-visible server state.
+The Session rejects new work at the retirement boundary. Already-admitted I/O retains its operation reference until completion, so the socket context cannot be released while a backend operation still uses it. For DTLS peers, the manager additionally verifies the expected Session generation when detaching a peer entry, so a stale failure cannot remove a replacement Session.
 
 ### Socket abstraction and construction
 
@@ -329,26 +372,62 @@ The two queues have different responsibilities:
                   session_accepted()
 ```
 
-The current source also gives the queue an explicit lifecycle. During shutdown, TLS accept workers are stopped and pending entries are drained/closed rather than being left outside the server lifecycle.
+The current source gives the accept and retirement queues an explicit lifecycle. Shutdown first closes server and Session operation admission. On Linux, stream Sessions are snapshotted and unbound from epoll before the listener is closed, preventing further readiness delivery while callbacks are winding down. The listener is then closed and the Accept Worker is stopped.
 
-The shutdown path preserves ownership across each asynchronous boundary. On Linux, stream Sessions are first snapshotted and unbound from epoll after operation admission closes, preventing repeated level-triggered HUP delivery against the manager map while callbacks are winding down. The listener is then closed, Accept/TLS-Accept work is stopped, and queued TLS sockets are cleaned up. A failed raw-socket close remains in a Context-owned retry queue; active handshake sockets are interrupted, but the handshake Worker remains their sole raw-socket owner. After TLS-Accept Workers join, a second cleanup pass retries sockets published by those Workers.
+Once the listener and Accept Worker are quiescent, the manager transfers its references into a Context-owned retirement batch and each Session enters retirement. This happens before TLS-Accept Workers are joined, so established Sessions cannot admit new work while a handshake is being stopped. The first TLS-accept cleanup pass closes queued sockets; active handshake sockets are interrupted, but their Worker remains the raw-socket owner. After TLS-Accept Workers join, a second cleanup pass handles sockets published by those Workers.
 
-Only after Listener and Accept/TLS-Accept quiescence does shutdown close Multiplexer operation admission and transfer Manager references into the persistent Retirement Container. Sessions enter retirement, disconnect callbacks are serialized against active Consumer callbacks, and Adapter contexts are retired. IOCP completions and Producer/Consumer Workers are drained before queue-owned references and Protocol registrations are released. The Multiplexer is the final backend lifetime gate; if its close fails, the Context and Server Socket/Adapter reference remain available for a later close retry.
+Only after listener and Accept/TLS-Accept quiescence does the Multiplexer close admission for new backend binds and operation leases. Existing Producer dispatch and I/O completions remain available to drain. Disconnect callbacks and Adapter/socket-context retirement then run while the Context-owned retirement batch still holds every Session; callback dispatch is serialized against active Consumer callbacks. IOCP completions, Producer/Consumer Workers, and Linux Session operation pins are drained before the retirement references are released. The event queue and Protocol registry are cleared only after no Producer can enqueue new work and every Consumer has returned.
 
-```mermaid
-flowchart TD
-    START["Close admission and Session operations"] --> EPOLL["Linux: unbind stream epoll registrations"]
-    EPOLL --> LISTENER["Close listener; stop Accept / TLS-Accept"]
-    LISTENER --> CLEAN1["Cleanup queued TLS sockets"]
-    CLEAN1 --> JOIN["Join TLS-Accept Workers"]
-    JOIN --> CLEAN2["Retry sockets published by Workers"]
-    CLEAN2 --> MUX["Close Multiplexer operation admission"]
-    MUX --> RETIRE["Transfer Manager refs; begin Session retirement"]
-    RETIRE --> CALLBACK["Disconnect callbacks / Adapter retirement"]
-    CALLBACK --> DRAIN["Drain IOCP completions and Producer / Consumer Workers"]
-    DRAIN --> RELEASE["Release queues and Protocol registrations"]
-    RELEASE --> CLOSE["Final Multiplexer close"]
-    CLOSE -->|failure| KEEP["Retain Context for close retry"]
+The retirement batch and its one-time callback disposition survive a failed close attempt, so a retry resumes draining without transferring the manager references back or redelivering disconnect callbacks. The Multiplexer is the final backend lifetime gate; if its close fails, the Context and Server Socket/Adapter reference remain available for a later close retry.
+
+```text
+Shutdown
+  close server + Session operation admission
+                |
+                v
+      Linux: snapshot / unbind streams
+                |
+                v
+           close listener
+                |
+                v
+       stop Accept Worker(s)
+                |
+                v
+ transfer manager refs to retirement batch
+                |
+                v
+         begin Session retirement
+                |
+                v
+       TLS-accept cleanup pass 1
+                |
+                v
+       join TLS-Accept Workers
+                |
+                v
+       TLS-accept cleanup pass 2
+                |
+                v
+ request Multiplexer shutdown admission
+                |
+                v
+ disconnect callbacks / retire contexts
+                |
+                v
+ drain I/O completions and operation pins
+                |
+                v
+       drain Producer / Consumer
+                |
+                v
+       release retirement references
+                |
+                v
+       clear event queue + Protocol registry
+                |
+                v
+       close Multiplexer / release Context
 ```
 
 
@@ -384,16 +463,22 @@ This is different from the ordinary session consumer path. The first queue cross
 A network stream only supplies an ordered byte sequence. The protocol layer decides what those bytes mean and where a complete message ends.
 
 ```text
-TCP stream
-   │
-   ▼
-network_stream
-   │
-   ├── queued `network_stream_data` nodes
-   ├── `t_chain` handoff when consuming queued nodes
-   └── temporary `basic_stream` aggregation for protocol detection/framing
-   │
-   ▼
+TCP socket bytes
+   |
+   v
+network_wire_stream
+   |
+   v
+Plain / TLS Adapter
+   |
+   v
+network_stream (cleartext)
+   |
+   +-- queued `network_stream_data` nodes
+   +-- `t_chain` handoff when consuming queued nodes
+   +-- temporary `basic_stream` aggregation for protocol detection/framing
+   |
+   v
 protocol detection / framing
    │
    ├── incomplete
@@ -417,28 +502,43 @@ If `network_stream` is viewed only as a payload assembler, it looks like a gener
 Different protocols impose different boundaries on the byte sequence:
 
 ```text
-                    ordered / packetized input
-                              │
-             ┌────────────────┼────────────────┐
-             │                │                │
-             ▼                ▼                ▼
-          TCP stream       TLS record       UDP datagram
-             │                │                │
-             ▼                ▼                ▼
-       network_stream    TLS parser       QUIC packet
-             │                │                │
-             │          ┌─────┴─────┐          │
-             │          │           │          │
-             │       record      handshake     │
-             │          │           │          │
-             │          │      extensions      │
-             │          │                      │
-             ▼          ▼                      ▼
-        HTTP/1.x     TLS-protected         QUIC frames
-        message      application data          │
-             │                                 │
-             ▼                                 ▼
-        HTTP/2 frame                        HTTP/3 data
+ordered / packetized input
+        |
+        +-- TCP + Plain
+        |      |
+        |      v
+        |  network_wire_stream
+        |      |
+        |      v
+        |  Plain Adapter
+        |      |
+        |      v
+        |  network_stream (cleartext)
+        |      |
+        |      v
+        |  HTTP/1.x message or HTTP/2 frame
+        |
+        +-- TCP + TLS
+        |      |
+        |      v
+        |  network_wire_stream
+        |      |
+        |      v
+        |  TLS Adapter
+        |      +-- TLS records / handshake / extensions
+        |      +-- decrypt application data
+        |                |
+        |                v
+        |         network_stream (cleartext)
+        |                |
+        |                v
+        |         HTTP/1.x message or HTTP/2 frame
+        |
+        +-- UDP
+               |
+               +-- DTLS record / peer state
+               |
+               +-- QUIC packet -> QUIC frames -> HTTP/3 stream data
 ```
 
 The important point is that **payload and framing are relative to a layer**.
@@ -453,29 +553,41 @@ Thus the same byte-oriented infrastructure participates in several distinct fram
 HTTP/2 over TCP + TLS
 
 HTTP/2 frame
-      │
-      ▼
+      |
+      v
 TLS application-data record
-      │
-      ▼
+      |
+      v
 TCP byte stream
-      │
-      ▼
-network_stream
+      |
+      v
+network_wire_stream
+      |
+      v
+TLS Adapter
+      |
+      v
+network_stream (cleartext)
 
 
 TLS handshake over TCP
 
 TLS handshake message
-      │
-      ▼
+      |
+      v
 TLS record
-      │
-      ▼
+      |
+      v
 TCP byte stream
-      │
-      ▼
-network_stream
+      |
+      v
+network_wire_stream
+      |
+      v
+TLS Adapter handshake processing
+
+TLS handshake records are consumed by the Adapter;
+they are not application bytes in network_stream.
 
 
 HTTP/3 / QUIC
@@ -611,17 +723,31 @@ The common processing unit across the I/O and protocol layers is `network_sessio
 OS / transport
       ↓
 socket + multiplexer
-      ↓
+      |
+      v
 network_session
-      ├── accept path → TLS accept
-      └── event path  → event_queue
-      ↓
+      +-- accept path -> TLS accept
+      +-- event path  -> event_queue
+      |
+      v
+network_wire_stream
+      |
+      v
+Plain / TLS Adapter
+      |
+      v
 network_stream
-      ↓
+      |
+      v
 network_protocol_group
-      ↓
+      |
+      v
 network_protocol
-      ↓
+      |
+      v
+protocol_stream
+      |
+      v
 application callback
 ```
 
@@ -641,31 +767,34 @@ event_queue
 protocol processing
 ```
 
-#### Raw Stream and Composed Request
+#### Session stream queues
 
-`network_session` keeps two `network_stream` objects with different roles:
+`network_session` owns three queues with distinct boundaries:
 
 ```text
 network_session
- ├── _stream   raw received stream
- └── _request  composed/processed request stream
+  ├─ network_wire_stream  raw transport bytes
+  ├─ network_stream       cleartext input / output
+  └─ protocol_stream      completed logical messages
 ```
 
-`produce()` places newly received data into `_stream`. `consume()` reads `_stream` through the protocol-aware stream path and produces the data that reaches the callback.
-
 ```text
-socket read
+socket Receive
     ↓
-_stream
+network_wire_stream
     ↓
-network_stream::read(protocol_group, ...)
+Plain / TLS Adapter
     ↓
-_request
+network_stream
+    ↓
+network_protocol
+    ↓
+protocol_stream
     ↓
 callback
 ```
 
-This separates **arrival** from **protocol consumption**. A transport read is therefore not assumed to be an application message.
+The Session does not retain a selected Protocol or parser cursor. A shared stateless Protocol classifies the accumulated cleartext input for each parse operation. A transport read is not assumed to be an application message.
 
 #### Event Queue Schedules Sessions
 
@@ -804,11 +933,20 @@ The detection boundary sits between generic session handling and protocol-specif
 
 ```text
 TCP / TLS / UDP input
-        ↓
+        |
+        v
 network_session
-        ↓
-network_stream
-        ↓
+        |
+        v
+network_wire_stream
+        |
+        v
+Plain / TLS Adapter
+        |
+        v
+network_stream (cleartext)
+        |
+        v
 protocol_group
         │
         ├── detect
@@ -847,39 +985,64 @@ application/protocol message
 
 ```text
 multiplexer
-    ↓
+    |
+    v
 read event
-    ↓
+    |
+    v
 network_server
-    ↓
+    |
+    v
 network_session::produce()
-    ↓
-plain/TLS read
-    ↓
-network_stream
-    ↓
-event queue
-    ↓
+    |
+    v
+network_wire_stream Read Queue
+    |
+    v
+Plain / TLS Adapter
+    |
+    v
+network_stream Read Queue (cleartext)
+    |
+    v
+event_queue
+    |
+    v
 network_session::consume()
-    ↓
-protocol group
-    ↓
-application
+    |
+    v
+network_protocol_group / network_protocol
+    |
+    v
+protocol_stream Read Queue
+    |
+    v
+application callback
 ```
 
 ### UDP / DTLS
 
 ```text
 UDP event
-    ↓
-session lookup / creation
-    ↓
-plain/DTLS datagram processing
-    ↓
-protocol processing
-    ↓
-application
+    |
+    v
+listener Session lookup
+    |
+    +-- Plain UDP -> peer-address state / ordered datagram FIFO
+    |
+    +-- DTLS -> peer-keyed Session / DTLS handshake and records
+    |
+    v
+protocol detection / framing
+    |
+    v
+protocol_stream
+    |
+    v
+application callback
 ```
+
+A successful zero-length UDP receive is still a datagram: the peer address causes it to be retained as a message node. A zero-byte stream append has no corresponding message and contributes no input.
 
 ### Multiple protocol messages in one read
 
@@ -1081,13 +1244,13 @@ The reverse direction is a separate sequence of output queues and
 transformations:
 
 ```text
-application output
+application / protocol output (already encoded)
     |
     v
 protocol_stream.get_send_queue()
     |
     v
-network_protocol serializes / frames
+network_protocol_dispatcher transfers queued output
     |
     v
 network_stream.get_send_queue()
@@ -1109,6 +1272,8 @@ dispositions. Protocol output carries typed logical output units. Preserve
 FIFO order, partial progress, ownership, and completion/retirement rules
 when following an item across these boundaries.
 
+`network_session::send()` returning success means the bytes were accepted into the ordered Session/Adapter Send path; it does not mean the peer has received them. Native delivery is a later Wire Queue progression and completion boundary.
+
 ### Queue ownership and inspection guide
 
 - `network_wire_stream`, `network_stream`, and `protocol_stream` expose
@@ -1119,10 +1284,7 @@ when following an item across these boundaries.
 - Send-side inspection should follow `get_send_queue()` and then the
   stage-specific preparation/flush or async lease API. The typed Send queues
   are not one interchangeable untyped list.
-- The shared `network_protocol` describes protocol behavior and may be
-  shared across Sessions. Mutable per-connection protocol state belongs to
-  `network_protocol_session`; do not infer that the shared protocol object
-  owns a per-connection queue.
+- The shared `network_protocol` is a stateless detector/parser used across Sessions. It does not retain per-connection parser progress. The standalone `network_protocol_session` collection owns subordinate `network_session_data` objects; it is not a Protocol binding stored on each Network Session.
 - `network_session` coordinates the per-connection handoffs and lifetime.
   It is not a seventh byte-processing stage.
 

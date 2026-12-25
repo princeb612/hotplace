@@ -1,7 +1,13 @@
-## Developer Notes — TLS key schedule
+```text
+┌──────────────────────────────────────────────┐
+│ hotplace protocol study                      │
+│ Source base : RFC 5246 / RFC 8446            │
+│ Documented with GPT-6                        │
+│ — TLS 1.2 and TLS 1.3 key derivation         │
+└──────────────────────────────────────────────┘
+```
 
-The following additions refine the TLS Key Schedule documentation by incorporating missing cryptographic steps, secret derivations, and protocol details.
-
+# TLS key schedule
 ### 1. TLS 1.2 vs TLS 1.3
 
 - TLS 1.2:

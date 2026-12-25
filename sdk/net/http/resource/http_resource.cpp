@@ -26,6 +26,12 @@ http_resource* http_resource::get_instance() {
 
 http_resource::http_resource() {}
 
+http_header_multiplicity_t http_resource::get_header_multiplicity(const std::string& name) const {
+    const std::string key = lowername(name);
+    auto iter = _header_multiplicity.find(key);
+    return (_header_multiplicity.end() != iter) ? iter->second : http_header_multiplicity_t::repeatable;
+}
+
 void http_resource::load_resources() {
     if (_status_codes.empty()) {
         critical_section_guard guard(_lock);

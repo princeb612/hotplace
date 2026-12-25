@@ -32,6 +32,7 @@ http_request::http_request(const http_request& object) {
     _method = object._method;
     _content = object._content;
     _header = object._header;
+    _trailer = object._trailer;
     _uri = object._uri;
 
     get_http_header().set_version(_version);
@@ -92,45 +93,98 @@ return_t http_request::open_h1(const char* request, size_t size_request, uint32 
         size_t line = 1;
         size_t epos = 0;
         std::string token;
-        do {
+        std::string pending_header_name;
+        std::string pending_header_value;
+        auto flush_header = [&]() {
+            if (false == pending_header_name.empty()) {
+                if (0 == stricmp(pending_header_name.c_str(), "Transfer-Encoding")) {
+                    if (transfer_encoding_fields) {
+                        transfer_encoding += ", ";
+                    }
+                    transfer_encoding += pending_header_value;
+                    ++transfer_encoding_fields;
+                }
+                _header.append(pending_header_name, pending_header_value);
+                pending_header_name.clear();
+                pending_header_value.clear();
+            }
+        };
+
+        while (true) {
             ret_getline = getline(request, size_request, pos, &epos);
             if (errorcode_t::success != ret_getline) {
                 break;
             }
 
             std::string str(request + pos, epos - pos);
-            size_t tpos = 0;
-            token = tokenize(str, ": ", tpos);
-            token = rtrim(token);
+            if ((epos < size_request) && ('\n' == request[epos]) && (false == str.empty()) && ('\r' == str.back())) {
+                str.pop_back();
+            }
+            if (std::string::npos != str.find_first_of("\r\n")) {
+                ret = errorcode_t::bad_data;
+                break;
+            }
+            if (str.empty()) {
+                pos = epos + 1;
+                break;
+            }
 
-            if (false == token.empty()) {
-                if ((epos <= size_request) && (tpos < size_request)) { /* if token (space, colon) not found */
-                    while (isspace(str[tpos])) {
-                        tpos++; /* swallow trailing spaces */
-                    }
-                    if (1 == line) {
-                        _method = token; /* first token aka GET, POST, ... */
-
-                        size_t zpos = tpos;
-                        uri = tokenize(str, " ", zpos);
-                        _uri.open(uri);
-                    } else {
-                        std::string remain = tokenize(str, "\r\n", tpos);  // std::string remain = str.substr(tpos);
-                        if (0 == stricmp(token.c_str(), "Transfer-Encoding")) {
-                            if (transfer_encoding_fields) {
-                                transfer_encoding += ", ";
-                            }
-                            transfer_encoding += remain;
-                            ++transfer_encoding_fields;
-                        }
-                        _header.add(token, remain);
-                    }
+            if ((line > 1) && ((' ' == str[0]) || ('\t' == str[0]))) {
+                if (pending_header_name.empty()) {
+                    ret = errorcode_t::bad_data;
+                    break;
                 }
+
+                size_t fold_pos = 0;
+                while ((fold_pos < str.size()) && ((' ' == str[fold_pos]) || ('\t' == str[fold_pos]))) {
+                    ++fold_pos;
+                }
+                while ((false == pending_header_value.empty()) && ((' ' == pending_header_value.back()) || ('\t' == pending_header_value.back()))) {
+                    pending_header_value.pop_back();
+                }
+                if (false == pending_header_value.empty()) {
+                    pending_header_value += ' ';
+                }
+                pending_header_value.append(str, fold_pos, std::string::npos);
+            } else if (1 == line) {
+                size_t tpos = 0;
+                token = tokenize(str, " ", tpos);
+                token = rtrim(token);
+                if (false == token.empty()) {
+                    while ((tpos < str.size()) && isspace(str[tpos])) {
+                        tpos++;
+                    }
+                    _method = token;
+
+                    size_t zpos = tpos;
+                    uri = tokenize(str, " ", zpos);
+                    _uri.open(uri);
+                }
+            } else {
+                const size_t colon_pos = str.find(':');
+                const size_t whitespace_pos = str.find_first_of(" \t");
+                if ((std::string::npos == colon_pos) || (0 == colon_pos) || ((std::string::npos != whitespace_pos) && (whitespace_pos < colon_pos))) {
+                    ret = errorcode_t::bad_data;
+                    break;
+                }
+
+                flush_header();
+                pending_header_name = str.substr(0, colon_pos);
+                size_t value_pos = colon_pos + 1;
+                while ((value_pos < str.size()) && ((' ' == str[value_pos]) || ('\t' == str[value_pos]))) {
+                    ++value_pos;
+                }
+                pending_header_value = str.substr(value_pos);
             }
 
             pos = epos + 1;
             line++;
-        } while (false == token.empty());
+        }
+
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+        flush_header();
 
         if (transfer_encoding_fields) {
             size_t begin = 0;
@@ -179,6 +233,8 @@ return_t http_request::open_uri(const std::string& uri, uint32 flags) {
     return_t ret = errorcode_t::success;
     // RFC 2616 3.7 Media Types
     // RFC 2616 14.17 Content-Type
+    const auto content_types = _header.get_all("Content-Type");
+    const bool single_form_content_type = (1 == content_types.size()) && (std::string::npos != content_types.front().find("application/x-www-form-urlencoded"));
     if (_content.empty()) {
         if (http_request_flag_t::http_request_compose & flags) {
             if ((std::string::npos != uri.find("?")) && (false == _header.contains("Content-Type", "application/x-www-form-urlencoded"))) {
@@ -192,7 +248,7 @@ return_t http_request::open_uri(const std::string& uri, uint32 flags) {
             }
         }
     } else {
-        if (_header.contains("Content-Type", "application/x-www-form-urlencoded")) {
+        if (single_form_content_type) {
             _uri.set_query(_content);
         }
     }
@@ -223,12 +279,15 @@ return_t http_request::close() {
     _method.clear();
     _content.clear();
     _uri.close();
+    _trailer.clear();
     return ret;
 }
 
 void http_request::set_http_router(http_router* router) { _router = router; }
 
 http_header& http_request::get_http_header() { return _header; }
+
+http_header& http_request::get_trailer_header() { return _trailer; }
 
 http_uri& http_request::get_http_uri() { return _uri; }
 
@@ -262,7 +321,19 @@ http_request& http_request::compose(http_method_t method, const std::string& uri
         }
         stream << "\r\n" << body;
 
-        open(stream, http_request_flag_t::http_request_compose);  // reform if body is empty
+        // Determine whether open_uri() moves an implicit query into a form body.
+        // Capture the caller's header state before open() adds Content-Type.
+        const size_t query_pos = uri.find('?');
+        const bool move_query_to_form_body =
+            (http_method_t::HTTP_POST == method) && body.empty() && (std::string::npos != query_pos) && get_http_header().get_all("Content-Type").empty();
+
+        // RFC 6750 form-body parameters are a POST mechanism; a GET query remains in the request-target.
+        const uint32 compose_flags = (http_method_t::HTTP_POST == method) ? http_request_flag_t::http_request_compose : 0;
+        open(stream, compose_flags);  // reform if body is empty
+
+        // Preserve escaped reserved octets in the serialized request-target.
+        // Keep a query out of the request-target when it was moved into the form body.
+        _uri._uri = move_query_to_form_body ? uri.substr(0, query_pos) : uri;
     } else {
         // TODO
     }
@@ -295,6 +366,7 @@ http_request& http_request::operator=(const http_request& other) {
     _content = other._content;
 
     _header = other._header;
+    _trailer = other._trailer;
     _uri = other._uri;
 
     return *this;

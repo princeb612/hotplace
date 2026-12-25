@@ -30,10 +30,9 @@
 #include <ws2tcpip.h>
 #endif
 
+#include "../network_server_lifecycle_test_support.hpp"
 #include "../network_server_loopback.hpp"
 #include "../network_session_test_support.hpp"
-
-#include "../network_server_lifecycle_test_support.hpp"
 
 /*
  * Scenario: Producer or Consumer startup is paused inside the native-start test hook.
@@ -54,8 +53,7 @@ struct network_server_close_start_race_state {
     std::atomic<bool> close_waited_for_start;
     std::atomic<int32_t> close_result;
 
-    network_server_close_start_race_state(network_server_shutdown_test_state* state, network_server* server_object,
-                                          network_multiplexer_context_t** context_handle)
+    network_server_close_start_race_state(network_server_shutdown_test_state* state, network_server* server_object, network_multiplexer_context_t** context_handle)
         : server_state(state),
           server(server_object),
           handle(context_handle),
@@ -142,6 +140,7 @@ static return_t test_network_server_close_retries_after_producer_signal_failure(
     network_server server;
     network_server_shutdown_test_socket* server_socket = new network_server_shutdown_test_socket(&state);
     network_multiplexer_context_t* handle = nullptr;
+    socket_t client_socket = INVALID_SOCKET;
     bool caller_reference = true;
     bool valid = true;
 
@@ -149,27 +148,43 @@ static return_t test_network_server_close_retries_after_producer_signal_failure(
     valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
 
     if (valid) {
+        ret = network_server_test_access::set_producer_signal_test_hook(handle, network_server_producer_signal_fail_once, &signal_state);
+        valid = valid && (errorcode_t::success == ret);
+    }
+    if (valid) {
         ret = server.event_loop_run(handle, 1);
         valid = valid && (errorcode_t::success == ret);
     }
     if (valid) {
-        ret = network_server_test_access::set_producer_signal_test_hook(handle, network_server_producer_signal_fail_once, &signal_state);
-        valid = valid && (errorcode_t::success == ret);
+        client_socket = hotplace::net::network_server_shutdown_connect(state.port.load());
+        valid = valid && (INVALID_SOCKET != client_socket);
     }
-
+    if (valid) {
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
+        bool producer_dispatched = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 1 == state.connect_callback_count.load(); });
+        valid = valid && producer_dispatched;
+    }
     if (valid) {
         ret = server.close(handle);
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == signal_state.calls.load()) &&
-                (1 == state.listener_close_count.load()) && (0 == state.server_socket_destroy_count.load());
+        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == signal_state.calls.load()) && (1 == state.listener_close_count.load()) &&
+                (0 == state.server_socket_destroy_count.load());
     }
 
     if (caller_reference) {
+        /*
+         * The loopback connection has been accepted and its Session is retained
+         * by the shutdown retirement batch after the first close attempt. The
+         * caller release therefore leaves both the Server Context and the
+         * retiring Session references alive; only premature destruction is
+         * forbidden at this boundary.
+         */
         int remaining = server_socket->release();
         caller_reference = false;
-        valid = valid && (1 == remaining) && (0 == state.server_socket_destroy_count.load());
+        valid = valid && (remaining >= 1) && (0 == state.server_socket_destroy_count.load());
         if (0 == remaining) {
             handle = nullptr;
         }
@@ -190,8 +205,8 @@ static return_t test_network_server_close_retries_after_producer_signal_failure(
         }
     }
 
-    valid = valid && (nullptr == handle) && (false == caller_reference) && (1 == state.listener_close_count.load()) &&
-            (1 == state.server_socket_destroy_count.load());
+    valid = valid && (nullptr == handle) && (false == caller_reference) && (1 == state.listener_close_count.load()) && (1 == state.server_socket_destroy_count.load());
+    hotplace::net::network_server_shutdown_close_client(client_socket);
 
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "a failed Producer stop request retains the event-loop Worker and Server Context; a later close retry breaks, joins, and completes teardown");
@@ -228,8 +243,8 @@ static return_t test_network_server_close_retries_after_consumer_signal_failure(
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == signal_state.calls.load()) &&
-                (1 == state.listener_close_count.load()) && (0 == state.server_socket_destroy_count.load());
+        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == signal_state.calls.load()) && (1 == state.listener_close_count.load()) &&
+                (0 == state.server_socket_destroy_count.load());
     }
 
     if (caller_reference) {
@@ -256,8 +271,7 @@ static return_t test_network_server_close_retries_after_consumer_signal_failure(
         }
     }
 
-    valid = valid && (nullptr == handle) && (false == caller_reference) && (1 == state.listener_close_count.load()) &&
-            (1 == state.server_socket_destroy_count.load());
+    valid = valid && (nullptr == handle) && (false == caller_reference) && (1 == state.listener_close_count.load()) && (1 == state.server_socket_destroy_count.load());
 
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "a Consumer stop-signal failure leaves its Worker and Server Context owned; a later close retry signals, joins, and completes teardown");
@@ -301,14 +315,12 @@ static return_t test_network_server_event_loop_partial_worker_start_is_retryable
         valid = valid && (errorcode_t::success == close_ret);
     }
     int socket_release = server_socket->release();
-    valid = valid && (0 == socket_release) && (1 == state.server_socket_destroy_count.load()) &&
-            (1 == state.listener_close_count.load());
+    valid = valid && (0 == socket_release) && (1 == state.server_socket_destroy_count.load()) && (1 == state.listener_close_count.load());
 
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "a failed second Producer start preserves the first Worker; a later Event Loop start fills the remaining capacity and both Workers can be joined");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
-
 
 static return_t test_network_server_consumer_partial_worker_start_is_retryable() {
     network_server_shutdown_test_state state;
@@ -347,8 +359,7 @@ static return_t test_network_server_consumer_partial_worker_start_is_retryable()
         valid = valid && (errorcode_t::success == close_ret);
     }
     int socket_release = server_socket->release();
-    valid = valid && (0 == socket_release) && (1 == state.server_socket_destroy_count.load()) &&
-            (1 == state.listener_close_count.load());
+    valid = valid && (0 == socket_release) && (1 == state.server_socket_destroy_count.load()) && (1 == state.listener_close_count.load());
 
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "a failed second Consumer start preserves the first Worker; a later Consumer start fills the remaining capacity and both Workers can be joined");
@@ -384,8 +395,8 @@ static return_t test_network_server_close_races_producer_start() {
         if (race_state.close_completed.load() && (errorcode_t::success == (return_t)race_state.close_result.load())) {
             handle = nullptr;
         }
-        valid = valid && race_state.close_waited_for_start.load() && race_state.close_completed.load() &&
-                (errorcode_t::success == (return_t)race_state.close_result.load());
+        valid =
+            valid && race_state.close_waited_for_start.load() && race_state.close_completed.load() && (errorcode_t::success == (return_t)race_state.close_result.load());
     }
 
     if (nullptr != handle) {
@@ -431,8 +442,8 @@ static return_t test_network_server_close_races_consumer_start() {
         if (race_state.close_completed.load() && (errorcode_t::success == (return_t)race_state.close_result.load())) {
             handle = nullptr;
         }
-        valid = valid && race_state.close_waited_for_start.load() && race_state.close_completed.load() &&
-                (errorcode_t::success == (return_t)race_state.close_result.load());
+        valid =
+            valid && race_state.close_waited_for_start.load() && race_state.close_completed.load() && (errorcode_t::success == (return_t)race_state.close_result.load());
     }
 
     if (nullptr != handle) {
@@ -585,12 +596,10 @@ static return_t test_signalwait_threads_prefers_ready_worker_before_signaling() 
     valid = valid && (errorcode_t::success == workers.create());
     valid = valid && (1 == workers.active()) && (2 == workers.running());
     return_t reap_ret = workers.join();
-    valid = valid && (errorcode_t::success == reap_ret) && (1 == workers.active()) && (1 == workers.running()) &&
-            (0 == state.stop_signals.load());
+    valid = valid && (errorcode_t::success == reap_ret) && (1 == workers.active()) && (1 == workers.running()) && (0 == state.stop_signals.load());
 
     return_t shutdown = workers.signal_and_wait_all();
-    valid = valid && (errorcode_t::success == shutdown) && (0 == workers.active()) && (0 == workers.running()) &&
-            (1 == state.stop_signals.load());
+    valid = valid && (errorcode_t::success == shutdown) && (0 == workers.active()) && (0 == workers.running()) && (1 == state.stop_signals.load());
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "signalwait_threads reaps ready Workers before sending a termination signal to a still-active Worker");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
@@ -642,8 +651,8 @@ static return_t test_signalwait_threads_fail_fast() {
     }
     return_t join_ret = workers.join();
     return_t replacement_ret = workers.create();
-    valid = valid && (errorcode_t::unexpected == join_ret) && (errorcode_t::invalid_context == replacement_ret) &&
-            (0 == workers.running()) && (0 == state.stop_signals.load());
+    valid = valid && (errorcode_t::unexpected == join_ret) && (errorcode_t::invalid_context == replacement_ret) && (0 == workers.running()) &&
+            (0 == state.stop_signals.load());
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "signalwait_threads reports a failed Worker and refuses automatic replacement");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
@@ -666,7 +675,6 @@ static return_t test_critical_section_guard_try_lock() {
                     "critical_section_guard supports deferred try-enter, explicit unlock, and subsequent blocking reacquisition");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
-
 
 void testcase_network_server_worker_lifecycle() {
     _test_case.begin("network server worker lifecycle");

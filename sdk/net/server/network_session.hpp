@@ -254,30 +254,30 @@ class HOTPLACE_NET_API network_session {
 
     t_shared_reference<network_session> _shared;
     critical_section _lock;
-    critical_section _stream_consume_lock;  // serialize same-Session TCP parse and callback dispatch across Consumer threads
+    critical_section _stream_consume_lock;     // serialize same-Session TCP parse and callback dispatch across Consumer threads
     critical_section _callback_dispatch_lock;  // keep application and disconnect callbacks ordered before Adapter retirement
-    critical_section _wire_transfer_lock;  // serialize detached Wire batches while adapter I/O runs outside the Session lock
-    critical_section _dgram_routing_lock;        // serialize Network Read batch detachment and peer-FIFO admission, never parser execution
-    critical_section _dgram_handshake_lock;      // serialize DTLS peer handshake and retirement
+    critical_section _wire_transfer_lock;      // serialize detached Wire batches while adapter I/O runs outside the Session lock
+    critical_section _dgram_routing_lock;      // serialize Network Read batch detachment and peer-FIFO admission, never parser execution
+    critical_section _dgram_handshake_lock;    // serialize DTLS peer handshake and retirement
     bool _dgram_handshake_failed{false};
     return_t _dgram_handshake_error{errorcode_t::success};
     bool _retiring;
-    bool _operation_admission_closed;  // protected by _lock; closes new work before final Session retirement
+    bool _operation_admission_closed;                  // protected by _lock; closes new work before final Session retirement
     bool _socket_context_retirement_requested{false};  // protected by _lock; set after callback-ordered retirement reaches the context boundary
-    bool _send_close_requested{false};  // protected by _lock
-    bool _send_abort_requested{false};  // protected by _lock
-    bool _server_managed{false};        // remains true after retirement to prevent adapter fallback writes
+    bool _send_close_requested{false};                 // protected by _lock
+    bool _send_abort_requested{false};                 // protected by _lock
+    bool _server_managed{false};                       // remains true after retirement to prevent adapter fallback writes
 #if defined _WIN32 || defined _WIN64
-    void* _server_context;    // non-owning; valid while this Session is admitted by its server
+    void* _server_context;                                     // non-owning; valid while this Session is admitted by its server
     io::multiplexer_operation_lease _receive_operation_lease;  // held from WSARecv submission through completion dispatch
     io::multiplexer_operation_lease _send_operation_lease;     // held from Adapter preparation through Send completion
-    bool _send_kick_pending;  // protected by _lock; one thread owns the next IOCP Send submission
-    bool _send_kick_again;    // a producer appended a Send item while the reserved Send was preparing
-    uint64 _send_reservation_generation{0};  // identifies the unique producer reservation across lock-free preparation
+    bool _send_kick_pending;                                   // protected by _lock; one thread owns the next IOCP Send submission
+    bool _send_kick_again;                                     // a producer appended a Send item while the reserved Send was preparing
+    uint64 _send_reservation_generation{0};                    // identifies the unique producer reservation across lock-free preparation
 #endif
 #if defined __linux__
     io::multiplexer_context_t* _mplexer_handle;
-    void* _server_context;  // non-owning; protected by a Session operation pin until Server close drains it
+    void* _server_context;                 // non-owning; protected by a Session operation pin until Server close drains it
     critical_section _send_transfer_lock;  // serialize Adapter preparation and Wire flush outside _lock
 #endif
     uint32 _io_pending_count;

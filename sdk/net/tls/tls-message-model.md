@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -64,10 +64,11 @@ Logical message representation
 | Serialized handshake bytes | Handshake writer / collection | Encoded message representation that can be carried by TLS records, DTLS fragments, or QUIC CRYPTO data |
 | Transcript bytes/digest | Protection layer | Protocol-defined handshake input and digest/checkpoint state |
 | Negotiated version/cipher suite/group | `protection_context` and `tls_protection` | Selected protocol parameters, distinct from the original offers |
+| TLS 1.3 server signing identity | `tls_session` | Pinned SignatureScheme, private key, and matching leaf certificate reused by Certificate and CertificateVerify |
 | Record/fragment layout | Record builder or DTLS publisher | Record or fragment representation, distinct from transport delivery |
 | QUIC frame layout | QUIC frame objects / packet publisher | Encoded frame representation, distinct from packet protection and UDP delivery |
 
-These are different representations of the same handshake progression. Do not assume an in-memory handshake object, serialized handshake bytes, a protected TLS record, and a QUIC CRYPTO frame are interchangeable.
+These are different representations of the same handshake progression. Do not assume an in-memory handshake object, serialized handshake bytes, a protected TLS record, and a QUIC CRYPTO frame are interchangeable. For TLS 1.3 server authentication, the Certificate and CertificateVerify message objects consume the same Session-pinned identity; the selected key/certificate/scheme tuple is not stored as an independent choice on either message object.
 
 ## 3. Behavior Model
 
@@ -94,6 +95,8 @@ Not every handshake-typed message belongs to the initial handshake transcript or
 Post-handshake authentication uses protected CertificateRequest/Certificate/CertificateVerify/Finished messages tied to a matching request context. Keep that message exchange distinct from TLS 1.2 renegotiation and from TLS 1.3 KeyUpdate.
 
 The current `tls_handshake_key_update` path is TLS 1.3 stream-specific. DTLS 1.3 has a different ACK/epoch lifecycle, and QUIC uses transport-level key updates rather than carrying the TLS KeyUpdate message.
+
+After the main-handshake TLS 1.3 Server Finished, the Session/protection path clears ephemeral key-share pairs, the shared secret, and the selected group list while retaining the traffic secrets derived from them. This is a state-lifetime transition after message processing, not a field of the Finished message representation.
 
 ### Boundary conditions
 

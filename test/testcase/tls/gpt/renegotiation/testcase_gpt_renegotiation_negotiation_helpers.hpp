@@ -5,7 +5,8 @@
  * @desc   Shared TLS renegotiation test-session and ClientHello fixtures.
  */
 
-#pragma once
+#ifndef __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTRENEGOTIATIONNEGOTIATIONHELPERS__
+#define __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTRENEGOTIATIONNEGOTIATIONHELPERS__
 
 #include <algorithm>
 
@@ -99,3 +100,5 @@ static inline return_t test_configure_tls12_renegotiation_ccs_session(tls_sessio
     secrets.assign(tls_secret_t::server_hello_random, server_random);
     return protection.calc_keyblock(hash_algorithm_t::sha2_256, master_secret, client_random, server_random, 0xc02f);
 }
+
+#endif

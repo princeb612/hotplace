@@ -14,7 +14,6 @@
 #include <hotplace/test/testcase/net/sample.hpp>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -98,7 +97,8 @@ class network_session_concurrent_udp_test_protocol : public network_protocol {
             _parser_calls->fetch_add(1);
         }
         {
-            std::unique_lock<std::mutex> guard(_lock);
+            critical_section_guard critical_guard(_lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
             if (false == _blocked_once) {
                 _blocked_once = true;
                 _entered = true;
@@ -120,12 +120,13 @@ class network_session_concurrent_udp_test_protocol : public network_protocol {
     }
 
     bool wait_until_entered() {
-        std::unique_lock<std::mutex> guard(_lock);
+        critical_section_guard critical_guard(_lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         return _changed.wait_for(guard, std::chrono::seconds(5), [&]() { return _entered; });
     }
 
     void release_parser() {
-        std::lock_guard<std::mutex> guard(_lock);
+        critical_section_guard guard(_lock);
         _released = true;
         _changed.notify_all();
     }
@@ -134,8 +135,8 @@ class network_session_concurrent_udp_test_protocol : public network_protocol {
 
    private:
     std::atomic<uint32>* _parser_calls;
-    std::mutex _lock;
-    std::condition_variable _changed;
+    critical_section _lock;
+    std::condition_variable_any _changed;
     bool _entered;
     bool _released;
     bool _blocked_once;
@@ -169,7 +170,8 @@ class network_session_peer_retirement_test_protocol : public network_protocol {
         }
 
         if ('X' == stream->data()[0]) {
-            std::unique_lock<std::mutex> guard(_lock);
+            critical_section_guard critical_guard(_lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
             if (false == _blocked_once) {
                 _blocked_once = true;
                 _entered = true;
@@ -185,12 +187,13 @@ class network_session_peer_retirement_test_protocol : public network_protocol {
     }
 
     bool wait_until_entered() {
-        std::unique_lock<std::mutex> guard(_lock);
+        critical_section_guard critical_guard(_lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         return _changed.wait_for(guard, std::chrono::seconds(5), [&]() { return _entered; });
     }
 
     void release_parser() {
-        std::lock_guard<std::mutex> guard(_lock);
+        critical_section_guard guard(_lock);
         _released = true;
         _changed.notify_all();
     }
@@ -199,16 +202,16 @@ class network_session_peer_retirement_test_protocol : public network_protocol {
 
    private:
     std::atomic<uint32>* _parser_calls;
-    std::mutex _lock;
-    std::condition_variable _changed;
+    critical_section _lock;
+    std::condition_variable_any _changed;
     bool _entered;
     bool _released;
     bool _blocked_once;
 };
 
 struct network_session_dtls_test_state {
-    std::mutex lock;
-    std::condition_variable changed;
+    critical_section lock;
+    std::condition_variable_any changed;
     int active{0};
     int entered{0};
     int max_active{0};
@@ -236,7 +239,8 @@ class network_session_lifetime_test_dtls_socket : public network_session_lifetim
             return errorcode_t::invalid_parameter;
         }
         if (_state) {
-            std::unique_lock<std::mutex> guard(_state->lock);
+            critical_section_guard critical_guard(_state->lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
             ++_state->active;
             ++_state->entered;
             if (_state->max_active < _state->active) {
@@ -265,6 +269,92 @@ class network_session_lifetime_test_dtls_socket : public network_session_lifetim
     network_session_dtls_test_state* _state;
     return_t _handshake_result;
 };
+
+struct network_session_lifetime_thread_gate {
+    critical_section lock;
+    std::condition_variable_any changed;
+    bool released{false};
+};
+
+struct network_session_lifetime_worker_state {
+    enum operation_t { find_session, create_dtls_peer, consume_session, produce_and_consume, complete_operation } operation;
+    network_session_manager* manager{nullptr};
+    network_session* session{nullptr};
+    network_protocol_group* group{nullptr};
+    network_session** session_output{nullptr};
+    netstream_data** message_output{nullptr};
+    sockaddr_storage_t* peer{nullptr};
+    server_socket* socket{nullptr};
+    byte_t* data{nullptr};
+    handle_t handle{0};
+    network_session_lifetime_thread_gate* gate{nullptr};
+    return_t result{errorcode_t::unexpected};
+};
+
+static return_t network_session_lifetime_worker(void* parameter) {
+    network_session_lifetime_worker_state* state = static_cast<network_session_lifetime_worker_state*>(parameter);
+    if (nullptr == state) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    switch (state->operation) {
+        case network_session_lifetime_worker_state::find_session: {
+            if ((nullptr == state->manager) || (nullptr == state->session_output) || (nullptr == state->gate)) {
+                return errorcode_t::invalid_parameter;
+            }
+            critical_section_guard critical_guard(state->gate->lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
+            state->gate->changed.wait(guard, [state]() { return state->gate->released; });
+            state->result = state->manager->find(state->handle, state->session_output);
+            break;
+        }
+        case network_session_lifetime_worker_state::create_dtls_peer:
+            if ((nullptr == state->manager) || (nullptr == state->session_output) || (nullptr == state->peer) || (nullptr == state->socket)) {
+                return errorcode_t::invalid_parameter;
+            }
+            state->result = state->manager->get_dgram_cookie_session(state->session_output, state->handle, state->peer, state->socket, nullptr);
+            break;
+        case network_session_lifetime_worker_state::consume_session:
+            if ((nullptr == state->session) || (nullptr == state->group) || (nullptr == state->message_output)) {
+                return errorcode_t::invalid_parameter;
+            }
+            state->result = state->session->consume(state->group, state->message_output);
+            break;
+        case network_session_lifetime_worker_state::produce_and_consume:
+            if ((nullptr == state->session) || (nullptr == state->group) || (nullptr == state->message_output) || (nullptr == state->peer) || (nullptr == state->data) ||
+                (nullptr == state->gate)) {
+                return errorcode_t::invalid_parameter;
+            }
+            {
+                critical_section_guard critical_guard(state->gate->lock, false);
+                std::unique_lock<critical_section_guard> guard(critical_guard);
+                state->gate->changed.wait(guard, [state]() { return state->gate->released; });
+            }
+            state->result = state->session->getnetwork_stream()->get_read_queue().produce(state->data, 2, state->peer);
+            if (errorcode_t::success == state->result) {
+                state->result = state->session->consume(state->group, state->message_output);
+            }
+            break;
+        case network_session_lifetime_worker_state::complete_operation:
+            if (nullptr == state->session) {
+                return errorcode_t::invalid_parameter;
+            }
+            network_session_lifecycle_test_access::complete_io_operation(state->session);
+            state->result = errorcode_t::success;
+            break;
+        default:
+            return errorcode_t::invalid_parameter;
+    }
+    return state->result;
+}
+
+static return_t run_network_session_lifetime_worker(hotplace::thread& worker, network_session_lifetime_worker_state& state) {
+    return_t ret = worker.start();
+    if (errorcode_t::success == ret) {
+        ret = worker.join();
+    }
+    return (errorcode_t::success == ret) ? state.result : ret;
+}
 
 static return_t test_network_session_manager_lookup_lease() {
     return_t ret = errorcode_t::success;
@@ -433,20 +523,26 @@ static return_t test_network_session_find_retirement_race() {
         return_t connected = manager.connected((handle_t)3, &address, socket, new socket_context_t(INVALID_SOCKET), &registered);
         valid = valid && (errorcode_t::success == connected) && (nullptr != registered);
 
-        std::atomic<bool> start(false);
         network_session* lookup = nullptr;
-        return_t find_result = errorcode_t::not_found;
-        std::thread finder([&]() {
-            while (false == start.load()) {
-                std::this_thread::yield();
-            }
-            find_result = manager.find((handle_t)3, &lookup);
-        });
+        network_session_lifetime_thread_gate gate;
+        network_session_lifetime_worker_state finder_state = {};
+        finder_state.operation = network_session_lifetime_worker_state::find_session;
+        finder_state.manager = &manager;
+        finder_state.session_output = &lookup;
+        finder_state.handle = (handle_t)3;
+        finder_state.gate = &gate;
+        hotplace::thread finder(network_session_lifetime_worker, &finder_state);
+        return_t finder_start = finder.start();
+        {
+            critical_section_guard guard(gate.lock);
+            gate.released = true;
+        }
+        gate.changed.notify_all();
 
-        start.store(true);
         network_session* manager_reference = nullptr;
         return_t retire_result = manager.ready_to_close((handle_t)3, &manager_reference);
-        finder.join();
+        return_t finder_join = (errorcode_t::success == finder_start) ? finder.join() : finder_start;
+        return_t find_result = (errorcode_t::success == finder_join) ? finder_state.result : finder_join;
 
         valid = valid && (errorcode_t::success == retire_result) && (registered == manager_reference);
         if (errorcode_t::success == find_result) {
@@ -623,19 +719,30 @@ static return_t test_network_session_manager_dtls_handshakes_are_peer_concurrent
         network_session_manager manager;
         network_session* first = nullptr;
         network_session* second = nullptr;
-        return_t first_result = errorcode_t::unexpected;
-        return_t second_result = errorcode_t::unexpected;
-
-        std::thread first_thread([&]() { first_result = manager.get_dgram_cookie_session(&first, (handle_t)79, &first_peer, socket, nullptr); });
-        std::thread second_thread([&]() { second_result = manager.get_dgram_cookie_session(&second, (handle_t)79, &second_peer, socket, nullptr); });
-        first_thread.join();
-        second_thread.join();
+        network_session_lifetime_worker_state first_state = {};
+        first_state.operation = network_session_lifetime_worker_state::create_dtls_peer;
+        first_state.manager = &manager;
+        first_state.session_output = &first;
+        first_state.handle = (handle_t)79;
+        first_state.peer = &first_peer;
+        first_state.socket = socket;
+        network_session_lifetime_worker_state second_state = first_state;
+        second_state.session_output = &second;
+        second_state.peer = &second_peer;
+        hotplace::thread first_thread(network_session_lifetime_worker, &first_state);
+        hotplace::thread second_thread(network_session_lifetime_worker, &second_state);
+        return_t first_start = first_thread.start();
+        return_t second_start = second_thread.start();
+        return_t first_join = (errorcode_t::success == first_start) ? first_thread.join() : first_start;
+        return_t second_join = (errorcode_t::success == second_start) ? second_thread.join() : second_start;
+        return_t first_result = (errorcode_t::success == first_join) ? first_state.result : first_join;
+        return_t second_result = (errorcode_t::success == second_join) ? second_state.result : second_join;
 
         first_success = (errorcode_t::success == first_result) && (nullptr != first);
         second_success = (errorcode_t::success == second_result) && (nullptr != second);
         distinct_sessions = (nullptr != first) && (nullptr != second) && (first != second);
         {
-            std::lock_guard<std::mutex> guard(state.lock);
+            critical_section_guard guard(state.lock);
             pair_reached = state.pair_reached;
             concurrent_handshakes = (2 == state.max_active);
         }
@@ -706,7 +813,7 @@ static return_t test_network_session_manager_shutdown_retirement() {
             network_session* late_lookup = nullptr;
             return_t find_after_retirement = manager.find((handle_t)4, &late_lookup);
             stream_valid = stream_valid && (errorcode_t::invalid_context == late_produce) && (errorcode_t::invalid_context == late_send) &&
-                    (errorcode_t::invalid_context == find_after_retirement) && (nullptr == late_lookup);
+                           (errorcode_t::invalid_context == find_after_retirement) && (nullptr == late_lookup);
 
             /* The batch owns the former manager reference. */
             retiring->release();
@@ -971,7 +1078,13 @@ static return_t test_network_session_plain_udp_expiry_preserves_inflight_peer() 
         netstream_data* second_output = nullptr;
         return_t first_ret = errorcode_t::unexpected;
         return_t second_ret = errorcode_t::unexpected;
-        std::thread first_consumer([&]() { first_ret = session->consume(&group, &first_output); });
+        network_session_lifetime_worker_state first_consumer_state = {};
+        first_consumer_state.operation = network_session_lifetime_worker_state::consume_session;
+        first_consumer_state.session = session;
+        first_consumer_state.group = &group;
+        first_consumer_state.message_output = &first_output;
+        hotplace::thread first_consumer(network_session_lifetime_worker, &first_consumer_state);
+        return_t first_consumer_start = first_consumer.start();
         bool parser_entered = protocol.wait_until_entered();
         valid = valid && parser_entered;
 
@@ -980,13 +1093,21 @@ static return_t test_network_session_plain_udp_expiry_preserves_inflight_peer() 
             network_session_lifecycle_test_access::age_datagram_peers(session);
             ret = session->getnetwork_stream()->get_read_queue().produce(second, RTL_NUMBER_OF(second), &peer);
             valid = valid && (errorcode_t::success == ret);
-            std::thread second_consumer([&]() { second_ret = session->consume(&group, &second_output); });
-            second_consumer.join();
+            network_session_lifetime_worker_state second_consumer_state = {};
+            second_consumer_state.operation = network_session_lifetime_worker_state::consume_session;
+            second_consumer_state.session = session;
+            second_consumer_state.group = &group;
+            second_consumer_state.message_output = &second_output;
+            hotplace::thread second_consumer(network_session_lifetime_worker, &second_consumer_state);
+            return_t second_consumer_start = second_consumer.start();
+            return_t second_consumer_join = (errorcode_t::success == second_consumer_start) ? second_consumer.join() : second_consumer_start;
+            second_ret = (errorcode_t::success == second_consumer_join) ? second_consumer_state.result : second_consumer_join;
             valid = valid && (errorcode_t::empty == second_ret) && (nullptr == second_output) && (1 == parser_calls.load());
         }
 
         protocol.release_parser();
-        first_consumer.join();
+        return_t first_consumer_join = (errorcode_t::success == first_consumer_start) ? first_consumer.join() : first_consumer_start;
+        first_ret = (errorcode_t::success == first_consumer_join) ? first_consumer_state.result : first_consumer_join;
         valid = valid && (errorcode_t::success == first_ret) && (nullptr == second_output) && (2 == parser_calls.load());
         if (first_output) {
             netstream_data* first_unit = first_output;
@@ -1010,30 +1131,31 @@ static return_t test_network_session_plain_udp_expiry_preserves_inflight_peer() 
         netstream_data* concurrent_output_b = nullptr;
         return_t concurrent_ret_a = errorcode_t::unexpected;
         return_t concurrent_ret_b = errorcode_t::unexpected;
-        std::mutex start_lock;
-        std::condition_variable start_changed;
-        bool start = false;
-        auto consume_concurrently = [&](byte_t* data, netstream_data** output, return_t* result) {
-            {
-                std::unique_lock<std::mutex> guard(start_lock);
-                start_changed.wait(guard, [&]() { return start; });
-            }
-            return_t produced = session->getnetwork_stream()->get_read_queue().produce(data, 2, &peer);
-            if (errorcode_t::success != produced) {
-                *result = produced;
-                return;
-            }
-            *result = session->consume(&group, output);
-        };
-        std::thread concurrent_consumer_a(consume_concurrently, concurrent_a, &concurrent_output_a, &concurrent_ret_a);
-        std::thread concurrent_consumer_b(consume_concurrently, concurrent_b, &concurrent_output_b, &concurrent_ret_b);
+        network_session_lifetime_thread_gate concurrent_gate;
+        network_session_lifetime_worker_state concurrent_state_a = {};
+        concurrent_state_a.operation = network_session_lifetime_worker_state::produce_and_consume;
+        concurrent_state_a.session = session;
+        concurrent_state_a.group = &group;
+        concurrent_state_a.message_output = &concurrent_output_a;
+        concurrent_state_a.peer = &peer;
+        concurrent_state_a.data = concurrent_a;
+        concurrent_state_a.gate = &concurrent_gate;
+        network_session_lifetime_worker_state concurrent_state_b = concurrent_state_a;
+        concurrent_state_b.message_output = &concurrent_output_b;
+        concurrent_state_b.data = concurrent_b;
+        hotplace::thread concurrent_consumer_a(network_session_lifetime_worker, &concurrent_state_a);
+        hotplace::thread concurrent_consumer_b(network_session_lifetime_worker, &concurrent_state_b);
+        return_t concurrent_start_a = concurrent_consumer_a.start();
+        return_t concurrent_start_b = concurrent_consumer_b.start();
         {
-            std::lock_guard<std::mutex> guard(start_lock);
-            start = true;
+            critical_section_guard guard(concurrent_gate.lock);
+            concurrent_gate.released = true;
         }
-        start_changed.notify_all();
-        concurrent_consumer_a.join();
-        concurrent_consumer_b.join();
+        concurrent_gate.changed.notify_all();
+        return_t concurrent_join_a = (errorcode_t::success == concurrent_start_a) ? concurrent_consumer_a.join() : concurrent_start_a;
+        return_t concurrent_join_b = (errorcode_t::success == concurrent_start_b) ? concurrent_consumer_b.join() : concurrent_start_b;
+        concurrent_ret_a = (errorcode_t::success == concurrent_join_a) ? concurrent_state_a.result : concurrent_join_a;
+        concurrent_ret_b = (errorcode_t::success == concurrent_join_b) ? concurrent_state_b.result : concurrent_join_b;
 
         valid = valid && (errorcode_t::success == concurrent_ret_a || errorcode_t::empty == concurrent_ret_a) &&
                 (errorcode_t::success == concurrent_ret_b || errorcode_t::empty == concurrent_ret_b) && (4 == parser_calls.load());
@@ -1101,7 +1223,13 @@ static return_t test_network_session_plain_udp_peer_unregister_inflight_replacem
 
         netstream_data* failed_output = nullptr;
         return_t first_ret = errorcode_t::unexpected;
-        std::thread first_consumer([&]() { first_ret = session->consume(&group, &failed_output); });
+        network_session_lifetime_worker_state first_consumer_state = {};
+        first_consumer_state.operation = network_session_lifetime_worker_state::consume_session;
+        first_consumer_state.session = session;
+        first_consumer_state.group = &group;
+        first_consumer_state.message_output = &failed_output;
+        hotplace::thread first_consumer(network_session_lifetime_worker, &first_consumer_state);
+        return_t first_consumer_start = first_consumer.start();
         bool parser_entered = protocol.wait_until_entered();
         valid = valid && parser_entered;
 
@@ -1115,7 +1243,8 @@ static return_t test_network_session_plain_udp_peer_unregister_inflight_replacem
         }
 
         protocol.release_parser();
-        first_consumer.join();
+        return_t first_consumer_join = (errorcode_t::success == first_consumer_start) ? first_consumer.join() : first_consumer_start;
+        first_ret = (errorcode_t::success == first_consumer_join) ? first_consumer_state.result : first_consumer_join;
         valid = valid && (errorcode_t::empty == first_ret) && (nullptr == failed_output) && (1 == parser_calls.load());
 
         ret = session->getnetwork_stream()->get_read_queue().produce(replacement, RTL_NUMBER_OF(replacement), &peer);
@@ -1172,18 +1301,32 @@ static return_t test_network_session_plain_udp_concurrent_consumer_order() {
         netstream_data* second_output = nullptr;
         return_t first_ret = errorcode_t::unexpected;
         return_t second_ret = errorcode_t::unexpected;
-        std::thread first_consumer([&]() { first_ret = session->consume(&group, &first_output); });
+        network_session_lifetime_worker_state first_consumer_state = {};
+        first_consumer_state.operation = network_session_lifetime_worker_state::consume_session;
+        first_consumer_state.session = session;
+        first_consumer_state.group = &group;
+        first_consumer_state.message_output = &first_output;
+        hotplace::thread first_consumer(network_session_lifetime_worker, &first_consumer_state);
+        return_t first_consumer_start = first_consumer.start();
         bool parser_entered = protocol.wait_until_entered();
         valid = valid && parser_entered;
         if (parser_entered) {
             ret = session->getnetwork_stream()->get_read_queue().produce(second, RTL_NUMBER_OF(second), &peer);
             valid = valid && (errorcode_t::success == ret);
-            std::thread second_consumer([&]() { second_ret = session->consume(&group, &second_output); });
-            second_consumer.join();
+            network_session_lifetime_worker_state second_consumer_state = {};
+            second_consumer_state.operation = network_session_lifetime_worker_state::consume_session;
+            second_consumer_state.session = session;
+            second_consumer_state.group = &group;
+            second_consumer_state.message_output = &second_output;
+            hotplace::thread second_consumer(network_session_lifetime_worker, &second_consumer_state);
+            return_t second_consumer_start = second_consumer.start();
+            return_t second_consumer_join = (errorcode_t::success == second_consumer_start) ? second_consumer.join() : second_consumer_start;
+            second_ret = (errorcode_t::success == second_consumer_join) ? second_consumer_state.result : second_consumer_join;
         }
 
         protocol.release_parser();
-        first_consumer.join();
+        return_t first_consumer_join = (errorcode_t::success == first_consumer_start) ? first_consumer.join() : first_consumer_start;
+        first_ret = (errorcode_t::success == first_consumer_join) ? first_consumer_state.result : first_consumer_join;
 
         valid = valid && (errorcode_t::success == first_ret) && (errorcode_t::empty == second_ret) && (nullptr == second_output);
         if (first_output) {
@@ -1252,7 +1395,13 @@ static return_t test_network_session_plain_udp_concurrent_capacity_admission() {
 
         netstream_data* first_output = nullptr;
         return_t first_ret = errorcode_t::unexpected;
-        std::thread first_consumer([&]() { first_ret = session->consume(&group, &first_output); });
+        network_session_lifetime_worker_state first_consumer_state = {};
+        first_consumer_state.operation = network_session_lifetime_worker_state::consume_session;
+        first_consumer_state.session = session;
+        first_consumer_state.group = &group;
+        first_consumer_state.message_output = &first_output;
+        hotplace::thread first_consumer(network_session_lifetime_worker, &first_consumer_state);
+        return_t first_consumer_start = first_consumer.start();
         bool parser_entered = protocol.wait_until_entered();
         valid = valid && parser_entered;
 
@@ -1266,7 +1415,8 @@ static return_t test_network_session_plain_udp_concurrent_capacity_admission() {
         }
 
         protocol.release_parser();
-        first_consumer.join();
+        return_t first_consumer_join = (errorcode_t::success == first_consumer_start) ? first_consumer.join() : first_consumer_start;
+        first_ret = (errorcode_t::success == first_consumer_join) ? first_consumer_state.result : first_consumer_join;
         valid = valid && (errorcode_t::success == first_ret) && (1 == parser_calls.load()) && (nullptr != first_output) && (nullptr == first_output->next());
         if (first_output) {
             sockaddr_storage_t actual_peer = {};
@@ -1482,8 +1632,7 @@ static return_t test_network_session_completion_defers_context_retirement() {
     bool socket_closed = false;
     bool socket_destroyed = false;
     uint32 close_count = 0;
-    network_session_lifetime_test_socket* server_socket =
-        new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_STREAM, &close_count);
+    network_session_lifetime_test_socket* server_socket = new network_session_lifetime_test_socket(socket_closed, socket_destroyed, SOCK_STREAM, &close_count);
     network_session* session = new network_session(server_socket);
     sockaddr_storage_t address = {};
     return_t connected = session->connected((handle_t)0x44, &address, new socket_context_t(INVALID_SOCKET));
@@ -1500,8 +1649,12 @@ static return_t test_network_session_completion_defers_context_retirement() {
         auto callback_guard = network_session_lifecycle_test_access::lock_callback_dispatch(session);
         valid = network_session_lifecycle_test_access::begin_retirement(session);
 
-        std::thread completion([session]() { network_session_lifecycle_test_access::complete_io_operation(session); });
-        completion.join();
+        network_session_lifetime_worker_state completion_state = {};
+        completion_state.operation = network_session_lifetime_worker_state::complete_operation;
+        completion_state.session = session;
+        hotplace::thread completion(network_session_lifetime_worker, &completion_state);
+        return_t completion_result = run_network_session_lifetime_worker(completion, completion_state);
+        valid = valid && (errorcode_t::success == completion_result);
 
         valid = valid && (false == socket_closed) && (0 == close_count);
         callback_guard.unlock();

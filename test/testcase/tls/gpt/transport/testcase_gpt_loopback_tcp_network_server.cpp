@@ -6,20 +6,22 @@
  */
 
 #include <algorithm>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <new>
-#include <thread>
 #include <utility>
 #include <vector>
 #if defined __linux__
-#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
+
+#include <cerrno>
 #endif
 
-#include "testcase_gpt_common.hpp"
 #include "../../../net/gpt/network_server_loopback.hpp"
 #include "../../../net/gpt/network_session_test_support.hpp"
+#include "testcase_gpt_common.hpp"
 
 namespace hotplace {
 namespace net {
@@ -243,8 +245,8 @@ static void testcase_network_server_loopback_tls() {
 
 struct test_https_raw_handoff_state {
     test_network_server_loopback_state transport;
-    std::mutex lock;
-    std::condition_variable changed;
+    critical_section lock;
+    std::condition_variable_any changed;
     std::string request_bytes;
     std::string raw_received;
     bool upgrade_sent;
@@ -272,7 +274,7 @@ static return_t test_https_raw_handoff_callback(uint32 type, uint32 data_count, 
     bool send_upgrade = false;
     bool echo_raw = false;
     {
-        std::lock_guard<std::mutex> guard(state->lock);
+        critical_section_guard guard(state->lock);
         if (state->upgrade_sent) {
             state->raw_received.append(input, input_size);
             echo_raw = true;
@@ -299,7 +301,7 @@ static return_t test_https_raw_handoff_callback(uint32 type, uint32 data_count, 
     }
 
     {
-        std::lock_guard<std::mutex> guard(state->lock);
+        critical_section_guard guard(state->lock);
         state->callback_result = ret;
     }
     state->changed.notify_all();
@@ -392,11 +394,12 @@ static void testcase_network_server_https_raw_handoff() {
 
     bool callback_valid = false;
     {
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard_0(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_0);
         callback_valid = state.changed.wait_for(guard, std::chrono::milliseconds(5000), [&]() { return state.raw_received.size() >= raw_payload.size(); });
     }
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         callback_valid = callback_valid && (state.request_bytes.find("GET /upgrade HTTP/1.1") != std::string::npos) && (state.raw_received == raw_payload) &&
                          (errorcode_t::success == state.callback_result);
     }
@@ -413,8 +416,8 @@ static void testcase_network_server_https_raw_handoff() {
 
 struct test_https_connect_raw_handoff_state {
     test_network_server_loopback_state transport;
-    std::mutex lock;
-    std::condition_variable changed;
+    critical_section lock;
+    std::condition_variable_any changed;
     std::string request_bytes;
     std::string raw_received;
     bool tunnel_established;
@@ -442,7 +445,7 @@ static return_t test_https_connect_raw_handoff_callback(uint32 type, uint32 data
     bool send_established = false;
     bool echo_raw = false;
     {
-        std::lock_guard<std::mutex> guard(state->lock);
+        critical_section_guard guard(state->lock);
         if (state->tunnel_established) {
             state->raw_received.append(input, input_size);
             echo_raw = true;
@@ -467,7 +470,7 @@ static return_t test_https_connect_raw_handoff_callback(uint32 type, uint32 data
     }
 
     {
-        std::lock_guard<std::mutex> guard(state->lock);
+        critical_section_guard guard(state->lock);
         state->callback_result = ret;
     }
     state->changed.notify_all();
@@ -548,11 +551,12 @@ static void testcase_network_server_https_connect_raw_handoff() {
 
     bool callback_valid = false;
     {
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard_1(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_1);
         callback_valid = state.changed.wait_for(guard, std::chrono::milliseconds(5000), [&]() { return state.raw_received.size() >= raw_payload.size(); });
     }
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         callback_valid = callback_valid && (state.request_bytes.find("CONNECT tunnel.example:443 HTTP/1.1") == 0) && (state.raw_received == raw_payload) &&
                          (errorcode_t::success == state.callback_result);
     }
@@ -630,11 +634,12 @@ static void testcase_network_server_https_connect_raw_handoff_trial_server() {
 
     bool callback_valid = false;
     {
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard_2(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_2);
         callback_valid = state.changed.wait_for(guard, std::chrono::milliseconds(5000), [&]() { return state.raw_received.size() >= raw_payload.size(); });
     }
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         callback_valid = callback_valid && (state.request_bytes.find("CONNECT trial-tunnel.example:443 HTTP/1.1") == 0) && (state.raw_received == raw_payload) &&
                          (errorcode_t::success == state.callback_result);
     }
@@ -649,10 +654,9 @@ static void testcase_network_server_https_connect_raw_handoff_trial_server() {
     _test_case.test(close_result, __FUNCTION__, "close the Trial TLS HTTPS CONNECT Network Server");
 }
 
-
 struct network_server_tls_shutdown_test_state {
-    std::mutex lock;
-    std::condition_variable changed;
+    critical_section lock;
+    std::condition_variable_any changed;
     std::atomic<socket_t> listener_fd;
     std::atomic<uint16> port;
     std::atomic<uint32> accepted_count;
@@ -764,7 +768,7 @@ class network_server_tls_shutdown_test_socket : public naive_tcp_server_socket {
     return_t tls_accept(socket_context_t** handle, socket_t cli_socket) override {
         _state->tls_accept_count.fetch_add(1);
         {
-            std::lock_guard<std::mutex> guard(_state->lock);
+            critical_section_guard guard(_state->lock);
             _state->tls_accept_entered = true;
         }
         _state->changed.notify_all();
@@ -861,7 +865,7 @@ class network_server_tls_shutdown_test_socket : public naive_tcp_server_socket {
 
         if (0 != (mode & tls_io_flag_t::read_bio_write)) {
             try {
-                std::lock_guard<std::mutex> guard(_state->lock);
+                critical_section_guard guard(_state->lock);
                 if (0 != wire_size) {
                     _state->cleartext_bytes.insert(_state->cleartext_bytes.end(), ptr_data, ptr_data + wire_size);
                 }
@@ -874,7 +878,7 @@ class network_server_tls_shutdown_test_socket : public naive_tcp_server_socket {
         }
 
         if (0 != (mode & tls_io_flag_t::read_ssl_read)) {
-            std::lock_guard<std::mutex> guard(_state->lock);
+            critical_section_guard guard(_state->lock);
             if (_state->cleartext_bytes.empty()) {
                 return errorcode_t::empty;
             }
@@ -886,7 +890,7 @@ class network_server_tls_shutdown_test_socket : public naive_tcp_server_socket {
         }
 
         return (0 != (mode & (tls_io_flag_t::read_socket_recv | tls_io_flag_t::read_bio_write))) ? static_cast<return_t>(errorcode_t::success)
-                                                                                                  : static_cast<return_t>(errorcode_t::not_supported);
+                                                                                                 : static_cast<return_t>(errorcode_t::not_supported);
     }
 
     return_t tls_accept_fails(socket_t socket) override {
@@ -897,7 +901,8 @@ class network_server_tls_shutdown_test_socket : public naive_tcp_server_socket {
     return_t tls_stop_accept() override {
         _state->tls_stop_count.fetch_add(1);
         if (_state->block_tls_stop_accept) {
-            std::unique_lock<std::mutex> guard(_state->lock);
+            critical_section_guard critical_guard_3(_state->lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard_3);
             _state->tls_stop_accept_entered = true;
             _state->changed.notify_all();
             _state->changed.wait(guard, [&]() { return _state->release_tls_stop_accept; });
@@ -917,20 +922,23 @@ static return_t network_server_tls_shutdown_callback(uint32 type, uint32 data_co
     network_server_tls_shutdown_test_state* state = static_cast<network_server_tls_shutdown_test_state*>(parameter);
     if (nullptr != state) {
         if (multiplexer_event_type_t::mux_tryconnect == type) {
-            state->tryconnect_count.fetch_add(1);
+            {
+                critical_section_guard guard(state->lock);
+                state->tryconnect_count.fetch_add(1);
+            }
             state->changed.notify_all();
         } else if (multiplexer_event_type_t::mux_connect == type) {
             netsocket_t* socket_info = (nullptr != data_array) ? static_cast<netsocket_t*>(data_array[0]) : nullptr;
             {
-                std::lock_guard<std::mutex> guard(state->lock);
+                critical_section_guard guard(state->lock);
                 state->session_event_socket = (nullptr != socket_info) ? socket_info->get_event_socket() : INVALID_SOCKET;
+                state->connect_callback_count.fetch_add(1);
             }
-            state->connect_callback_count.fetch_add(1);
             state->changed.notify_all();
         } else if (multiplexer_event_type_t::mux_read == type) {
             network_session* session = ((nullptr != data_array) && (data_count >= 4)) ? static_cast<network_session*>(data_array[3]) : nullptr;
             if (nullptr != session) {
-                std::lock_guard<std::mutex> guard(state->lock);
+                critical_section_guard guard(state->lock);
                 if (nullptr == state->session) {
                     session->addref();
                     state->session = session;
@@ -938,15 +946,43 @@ static return_t network_server_tls_shutdown_callback(uint32 type, uint32 data_co
                 state->changed.notify_all();
             }
         } else if (multiplexer_event_type_t::mux_disconnect == type) {
-            state->disconnect_callback_count.fetch_add(1);
+            {
+                critical_section_guard guard(state->lock);
+                state->disconnect_callback_count.fetch_add(1);
+            }
             state->changed.notify_all();
         }
     }
     return errorcode_t::success;
 }
 
+struct network_server_tls_close_thread_state {
+    network_server* server;
+    network_multiplexer_context_t* handle;
+    network_server_tls_shutdown_test_state* observer;
+    std::atomic<int32_t> close_result;
+    std::atomic<bool> close_completed;
 
-static return_t test_network_server_tls_accept_shutdown_quiescence() {
+    network_server_tls_close_thread_state(network_server* server_object, network_server_tls_shutdown_test_state* state)
+        : server(server_object), handle(nullptr), observer(state), close_result((int32_t)errorcode_t::unexpected), close_completed(false) {}
+};
+
+static return_t network_server_tls_close_thread(void* parameter) {
+    network_server_tls_close_thread_state* state = static_cast<network_server_tls_close_thread_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->server) || (nullptr == state->handle) || (nullptr == state->observer)) {
+        return errorcode_t::invalid_parameter;
+    }
+    return_t ret = state->server->close(state->handle);
+    {
+        critical_section_guard guard(state->observer->lock);
+        state->close_result.store((int32_t)ret);
+        state->close_completed.store(true);
+    }
+    state->observer->changed.notify_all();
+    return ret;
+}
+
+static return_t exercise_network_server_tls_accept_shutdown_quiescence(bool fail_close_worker_start, const char* testcase_name) {
     return_t ret = errorcode_t::success;
     network_server_tls_shutdown_test_state state;
     network_server server;
@@ -954,8 +990,9 @@ static return_t test_network_server_tls_accept_shutdown_quiescence() {
     network_multiplexer_context_t* handle = nullptr;
     socket_t first_client = INVALID_SOCKET;
     socket_t queued_client = INVALID_SOCKET;
-    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
-    std::atomic<bool> close_completed(false);
+    network_server_tls_close_thread_state close_state(&server, &state);
+    bool close_completed = false;
+    int32_t close_result = (int32_t)errorcode_t::unexpected;
     bool valid = true;
 
     ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_shutdown_callback, &state);
@@ -972,7 +1009,8 @@ static return_t test_network_server_tls_accept_shutdown_quiescence() {
     }
 
     if (valid) {
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard_4(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_4);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.tls_accept_entered; });
     }
 
@@ -982,26 +1020,36 @@ static return_t test_network_server_tls_accept_shutdown_quiescence() {
     }
 
     if (valid) {
-        for (uint32 i = 0; (i < 500) && (2 != state.tryconnect_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        critical_section_guard critical_guard_wait(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_wait);
+        state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 == state.tryconnect_count.load(); });
         valid = (2 == state.tryconnect_count.load()) && (2 == state.accepted_count.load());
     }
 
-    std::thread closer;
+    std::unique_ptr<hotplace::thread> closer;
     if (nullptr != handle) {
-        closer = std::thread([&]() {
-            return_t close_ret = server.close(handle);
-            close_result.store((int32_t)close_ret);
-            close_completed.store(true);
-            state.changed.notify_all();
-        });
-
-        for (uint32 i = 0; (i < 500) && (false == close_completed.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        close_state.handle = handle;
+        closer.reset(new hotplace::thread(network_server_tls_close_thread, &close_state));
+        if (fail_close_worker_start) {
+            thread_start_test_state start_state(1);
+            hotplace::thread_test_access::set_start_test_hook(thread_start_test_hook, &start_state);
+            ret = closer->start();
+            hotplace::thread_test_access::set_start_test_hook(nullptr, nullptr);
+            valid = valid && (errorcode_t::failed == ret) && (1 == start_state.calls);
+        } else {
+            ret = closer->start();
+            valid = valid && (errorcode_t::success == ret);
         }
-
-        if (false == close_completed.load()) {
+        bool close_finished = false;
+        if (errorcode_t::success != ret) {
+            closer.reset();
+        }
+        if (closer) {
+            critical_section_guard critical_guard_wait(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard_wait);
+            close_finished = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return close_state.close_completed.load(); });
+        }
+        if (false == close_finished) {
             /* Bound the regression even if shutdown fails to interrupt the adapter. */
             if (INVALID_SOCKET != first_client) {
 #if defined _WIN32 || defined _WIN64
@@ -1010,32 +1058,63 @@ static return_t test_network_server_tls_accept_shutdown_quiescence() {
                 ::shutdown(first_client, SHUT_WR);
 #endif
             }
-            valid = false;
+            valid = valid && fail_close_worker_start;
         }
     }
 
-    if (closer.joinable()) {
-        closer.join();
+    if (closer) {
+        ret = closer->join();
+        valid = valid && (errorcode_t::success == ret);
+        close_completed = close_state.close_completed.load();
+        close_result = close_state.close_result.load();
+    } else if (nullptr != handle) {
+        /* A failed Worker start must not leave the Server Context or TLS Worker alive. */
+        ret = server.close(handle);
+        close_result = (int32_t)ret;
+        close_completed = (errorcode_t::success == ret);
+        if (errorcode_t::success == ret) {
+            handle = nullptr;
+        }
     }
 
     char received = 0;
-    auto first_peer_result = (INVALID_SOCKET != first_client) ? ::recv(first_client, &received, sizeof(received), 0) : -1;
-    auto queued_peer_result = (INVALID_SOCKET != queued_client) ? ::recv(queued_client, &received, sizeof(received), 0) : -1;
-    bool peers_closed = (0 >= first_peer_result) && (0 >= queued_peer_result);
+    return_t first_peer_wait = (INVALID_SOCKET != first_client) ? hotplace::io::wait_socket(first_client, 5000, hotplace::io::SOCK_WAIT_READABLE)
+                                                                : static_cast<return_t>(errorcode_t::invalid_parameter);
+    auto first_peer_result = (errorcode_t::success == first_peer_wait) ? ::recv(first_client, &received, sizeof(received), 0) : -1;
+    return_t queued_peer_wait = (INVALID_SOCKET != queued_client) ? hotplace::io::wait_socket(queued_client, 5000, hotplace::io::SOCK_WAIT_READABLE)
+                                                                  : static_cast<return_t>(errorcode_t::invalid_parameter);
+    auto queued_peer_result = (errorcode_t::success == queued_peer_wait) ? ::recv(queued_client, &received, sizeof(received), 0) : -1;
+    bool peers_closed = (errorcode_t::success == first_peer_wait) && (errorcode_t::success == queued_peer_wait) && (0 >= first_peer_result) && (0 >= queued_peer_result);
 
     network_server_shutdown_close_client(first_client);
     network_server_shutdown_close_client(queued_client);
     server_socket->release();
 
-    valid = valid && close_completed.load() && (0 == close_result.load());
+    valid = valid && close_completed && (0 == close_result);
     valid = valid && (2 == state.accepted_count.load()) && (2 == state.tryconnect_count.load());
     valid = valid && (1 == state.tls_accept_count.load()) && (2 == state.tls_accept_fail_count.load());
     valid = valid && (1 == state.tls_stop_count.load()) && (0 == state.adapter_context_close_count.load());
     valid = valid && (0 >= state.handshake_recv_result.load()) && peers_closed;
 
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown interrupts one in-flight TLS accept, closes the queued socket, and joins the TLS worker before context teardown");
+    _test_case.test(
+        valid ? errorcode_t::success : errorcode_t::invalid_parameter, testcase_name,
+        "shutdown interrupts one in-flight TLS accept, closes the queued socket, and completes Context teardown with either a close Worker or synchronous fallback");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static return_t test_network_server_tls_accept_shutdown_quiescence() { return exercise_network_server_tls_accept_shutdown_quiescence(false, __FUNCTION__); }
+
+/*
+ * Scenario: TLS-Accept shutdown must finish even when the dedicated close Worker
+ * cannot be started.
+ * Action: Inject one thread-start failure, half-close the active TLS peer, and
+ * let the caller execute server.close(handle) synchronously.
+ * Expected: the failed start is observed exactly once; the active handshake and
+ * queued socket are closed; TLS-Accept is stopped and joined; and Context teardown
+ * completes without waiting for a completion callback from a Worker that never ran.
+ */
+static return_t test_network_server_tls_accept_shutdown_quiescence_close_worker_start_failure() {
+    return exercise_network_server_tls_accept_shutdown_quiescence(true, __FUNCTION__);
 }
 
 /*
@@ -1053,8 +1132,7 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
     socket_t first_client = INVALID_SOCKET;
     socket_t second_client = INVALID_SOCKET;
     network_session* session = nullptr;
-    std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
-    std::atomic<bool> close_completed(false);
+    network_server_tls_close_thread_state close_state(&server, &state);
     bool valid = true;
 
     return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_shutdown_callback, &state);
@@ -1081,7 +1159,8 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
         valid = (1 == ::send(first_client, &handshake_byte, sizeof(handshake_byte), 0));
     }
     if (valid) {
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard_5(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_5);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 1 == state.connect_callback_count.load(); });
     }
     if (valid) {
@@ -1089,7 +1168,8 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
         valid = (1 == ::send(first_client, &application_byte, sizeof(application_byte), 0));
     }
     if (valid) {
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard_6(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_6);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return nullptr != state.session; });
         session = state.session;
     }
@@ -1104,29 +1184,34 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
         valid = valid && (INVALID_SOCKET != second_client);
     }
     if (valid) {
-        for (uint32 i = 0; (i < 500) && (2 != state.tls_accept_count.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
+        critical_section_guard critical_guard_wait(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_wait);
+        state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 == state.tls_accept_count.load(); });
         valid = valid && (2 == state.tls_accept_count.load());
     }
 
-    std::thread closer;
+    std::unique_ptr<hotplace::thread> closer;
     if (nullptr != handle) {
-        closer = std::thread([&]() {
-            return_t close_ret = server.close(handle);
-            close_result.store((int32_t)close_ret);
-            close_completed.store(true);
-            state.changed.notify_all();
-        });
+        close_state.handle = handle;
+        closer.reset(new hotplace::thread(network_server_tls_close_thread, &close_state));
+        ret = closer->start();
+        valid = valid && (errorcode_t::success == ret);
+        if (errorcode_t::success != ret) {
+            closer.reset();
+        }
 
         bool stop_accept_entered = false;
         {
-            std::unique_lock<std::mutex> guard(state.lock);
+            critical_section_guard critical_guard_wait(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard_wait);
             stop_accept_entered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
-                return state.tls_stop_accept_entered || close_completed.load();
+                return state.tls_stop_accept_entered || close_state.close_completed.load();
             }) && state.tls_stop_accept_entered;
         }
         valid = valid && stop_accept_entered;
+        if (stop_accept_entered && (nullptr != session)) {
+            valid = valid && network_session_lifecycle_test_access::retiring(session);
+        }
 
         if (stop_accept_entered) {
             /* Trigger a peer disconnect after manager retirement but before batch callbacks. */
@@ -1140,18 +1225,19 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
         }
 
         {
-            std::lock_guard<std::mutex> guard(state.lock);
+            critical_section_guard guard(state.lock);
             state.release_tls_stop_accept = true;
         }
         state.changed.notify_all();
     } else {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         state.release_tls_stop_accept = true;
         state.changed.notify_all();
     }
 
-    if (closer.joinable()) {
-        closer.join();
+    if (closer) {
+        ret = closer->join();
+        valid = valid && (errorcode_t::success == ret);
     } else if (nullptr != handle) {
         return_t close_ret = server.close(handle);
         handle = nullptr;
@@ -1160,7 +1246,7 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
 
     if (nullptr != session) {
         {
-            std::lock_guard<std::mutex> guard(state.lock);
+            critical_section_guard guard(state.lock);
             state.session = nullptr;
         }
         session->release();
@@ -1170,7 +1256,7 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
     network_server_shutdown_close_client(second_client);
     server_socket->release();
 
-    valid = valid && close_completed.load() && (0 == close_result.load());
+    valid = valid && close_state.close_completed.load() && (0 == close_state.close_result.load());
     valid = valid && (1 == state.connect_callback_count.load()) && (1 == state.disconnect_callback_count.load()) && (2 == state.tryconnect_count.load());
     valid = valid && (2 == state.tls_accept_count.load()) && (1 == state.tls_accept_fail_count.load());
     valid = valid && (1 == state.tls_stop_count.load()) && (1 == state.adapter_context_close_count.load());
@@ -1181,8 +1267,6 @@ static return_t test_network_server_shutdown_retires_sessions_before_tls_accept_
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
-
-
 #if defined _WIN32 || defined _WIN64
 struct network_server_startup_rollback_test_state {
     std::atomic<uint32> listener_close_count;
@@ -1190,8 +1274,7 @@ struct network_server_startup_rollback_test_state {
     std::atomic<uint32> destroyed;
     std::atomic<bool> fail_listener_close_once;
 
-    network_server_startup_rollback_test_state()
-        : listener_close_count(0), tls_stop_count(0), destroyed(0), fail_listener_close_once(false) {}
+    network_server_startup_rollback_test_state() : listener_close_count(0), tls_stop_count(0), destroyed(0), fail_listener_close_once(false) {}
 };
 
 class network_server_startup_rollback_test_socket : public naive_tcp_server_socket {
@@ -1220,8 +1303,7 @@ class network_server_startup_rollback_test_socket : public naive_tcp_server_sock
     network_server_startup_rollback_test_state* _state;
 };
 #endif
-static return_t network_server_tls_cleanup_callback(uint32 type, uint32 data_count, void* data_array[],
-                                                        CALLBACK_CONTROL* callback_control, void* parameter) {
+static return_t network_server_tls_cleanup_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* parameter) {
     (void)type;
     (void)data_count;
     (void)data_array;
@@ -1232,6 +1314,8 @@ static return_t network_server_tls_cleanup_callback(uint32 type, uint32 data_cou
 
 #if defined _WIN32 || defined _WIN64
 struct network_server_tls_queue_close_test_state {
+    critical_section lock;
+    std::condition_variable_any changed;
     std::atomic<uint16> port;
     std::atomic<uint32> tryconnect_count;
     std::atomic<uint32> tls_accept_fail_calls;
@@ -1242,7 +1326,13 @@ struct network_server_tls_queue_close_test_state {
     std::atomic<socket_t> retained_socket;
 
     network_server_tls_queue_close_test_state()
-        : port(0), tryconnect_count(0), tls_accept_fail_calls(0), raw_close_count(0), listener_close_count(0), tls_stop_count(0), destroyed(0),
+        : port(0),
+          tryconnect_count(0),
+          tls_accept_fail_calls(0),
+          raw_close_count(0),
+          listener_close_count(0),
+          tls_stop_count(0),
+          destroyed(0),
           retained_socket(INVALID_SOCKET) {}
 };
 
@@ -1301,14 +1391,17 @@ class network_server_tls_queue_close_test_socket : public naive_tcp_server_socke
     network_server_tls_queue_close_test_state* _state;
 };
 
-static return_t network_server_tls_queue_close_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control,
-                                                         void* parameter) {
+static return_t network_server_tls_queue_close_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control, void* parameter) {
     (void)data_count;
     (void)data_array;
     (void)callback_control;
     network_server_tls_queue_close_test_state* state = static_cast<network_server_tls_queue_close_test_state*>(parameter);
     if (state && (multiplexer_event_type_t::mux_tryconnect == type)) {
-        state->tryconnect_count.fetch_add(1);
+        {
+            critical_section_guard guard(state->lock);
+            state->tryconnect_count.fetch_add(1);
+        }
+        state->changed.notify_all();
     }
     return errorcode_t::success;
 }
@@ -1334,8 +1427,10 @@ static return_t test_network_server_close_retries_after_queued_tls_socket_close_
         client = network_server_shutdown_connect(state.port.load());
         valid = valid && (INVALID_SOCKET != client);
     }
-    for (uint32 i = 0; valid && (i < 500) && (0 == state.tryconnect_count.load()); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (valid) {
+        critical_section_guard critical_guard_wait(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_wait);
+        state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 0 != state.tryconnect_count.load(); });
     }
     valid = valid && (1 == state.tryconnect_count.load());
 
@@ -1344,8 +1439,8 @@ static return_t test_network_server_close_retries_after_queued_tls_socket_close_
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == state.tls_accept_fail_calls.load()) &&
-                (0 == state.raw_close_count.load()) && (1 == state.listener_close_count.load()) && (0 == state.destroyed.load());
+        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == state.tls_accept_fail_calls.load()) && (0 == state.raw_close_count.load()) &&
+                (1 == state.listener_close_count.load()) && (0 == state.destroyed.load());
     }
 
     network_server_shutdown_close_client(client);
@@ -1356,8 +1451,8 @@ static return_t test_network_server_close_retries_after_queued_tls_socket_close_
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && (2 == state.tls_accept_fail_calls.load()) &&
-                (1 == state.raw_close_count.load()) && (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
+        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && (2 == state.tls_accept_fail_calls.load()) && (1 == state.raw_close_count.load()) &&
+                (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
     }
 
     if (caller_reference) {
@@ -1381,8 +1476,9 @@ static return_t test_network_server_close_retries_after_queued_tls_socket_close_
 }
 #endif
 
-
 struct network_server_tls_handshake_close_test_state {
+    critical_section lock;
+    std::condition_variable_any changed;
     std::atomic<uint16> port;
     std::atomic<bool> handshake_entered;
     std::atomic<bool> receive_timeout_configured;
@@ -1393,8 +1489,14 @@ struct network_server_tls_handshake_close_test_state {
     std::atomic<uint32> destroyed;
 
     network_server_tls_handshake_close_test_state()
-        : port(0), handshake_entered(false), receive_timeout_configured(false), tls_accept_fail_calls(0), raw_close_count(0), listener_close_count(0),
-          tls_stop_count(0), destroyed(0) {}
+        : port(0),
+          handshake_entered(false),
+          receive_timeout_configured(false),
+          tls_accept_fail_calls(0),
+          raw_close_count(0),
+          listener_close_count(0),
+          tls_stop_count(0),
+          destroyed(0) {}
 };
 
 class network_server_tls_handshake_close_test_socket : public naive_tcp_server_socket {
@@ -1453,13 +1555,17 @@ class network_server_tls_handshake_close_test_socket : public naive_tcp_server_s
             return errorcode_t::unexpected;
         }
         if (_state) {
-            _state->receive_timeout_configured.store(true);
-            /*
-             * The test may begin close() as soon as handshake_entered is
-             * observed. Publish readiness only after SO_RCVTIMEO is configured
-             * so shutdown cannot race the fixture's setsockopt() call.
-             */
-            _state->handshake_entered.store(true);
+            {
+                critical_section_guard guard(_state->lock);
+                _state->receive_timeout_configured.store(true);
+                /*
+                 * The test may begin close() as soon as handshake_entered is
+                 * observed. Publish readiness only after SO_RCVTIMEO is configured
+                 * so shutdown cannot race the fixture's setsockopt() call.
+                 */
+                _state->handshake_entered.store(true);
+            }
+            _state->changed.notify_all();
         }
         char byte = 0;
         recv(socket, &byte, 1, 0);
@@ -1515,8 +1621,10 @@ static return_t test_network_server_close_retries_after_active_tls_handshake_fai
         client = network_server_shutdown_connect(state.port.load());
         valid = (INVALID_SOCKET != client);
     }
-    for (uint32 i = 0; valid && (i < 500) && (false == state.handshake_entered.load()); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (valid) {
+        critical_section_guard critical_guard_wait(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard_wait);
+        state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.handshake_entered.load(); });
     }
     valid = valid && state.handshake_entered.load();
 
@@ -1530,9 +1638,8 @@ static return_t test_network_server_close_retries_after_active_tls_handshake_fai
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && state.receive_timeout_configured.load() &&
-                (2 == state.tls_accept_fail_calls.load()) && (1 == state.raw_close_count.load()) &&
-                (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
+        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && state.receive_timeout_configured.load() && (2 == state.tls_accept_fail_calls.load()) &&
+                (1 == state.raw_close_count.load()) && (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
     }
 
     network_server_shutdown_close_client(client);
@@ -1613,8 +1720,8 @@ static return_t test_network_server_close_retries_after_tls_accept_signal_failur
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == state.calls.load()) &&
-                (1 == state.listener_close_count.load()) && (0 == state.tls_stop_count.load()) && (0 == state.destroyed.load());
+        valid = valid && (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == state.calls.load()) && (1 == state.listener_close_count.load()) &&
+                (0 == state.tls_stop_count.load()) && (0 == state.destroyed.load());
     }
 
     if (caller_reference) {
@@ -1631,8 +1738,8 @@ static return_t test_network_server_close_retries_after_tls_accept_signal_failur
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && (2 == state.calls.load()) &&
-                (1 == state.tls_stop_count.load()) && (1 == state.destroyed.load());
+        valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && (2 == state.calls.load()) && (1 == state.tls_stop_count.load()) &&
+                (1 == state.destroyed.load());
     }
 
     if (nullptr != handle) {
@@ -1642,8 +1749,8 @@ static return_t test_network_server_close_retries_after_tls_accept_signal_failur
         }
     }
 
-    valid = valid && (nullptr == handle) && (false == caller_reference) && (1 == state.listener_close_count.load()) &&
-            (1 == state.tls_stop_count.load()) && (1 == state.destroyed.load());
+    valid = valid && (nullptr == handle) && (false == caller_reference) && (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load()) &&
+            (1 == state.destroyed.load());
     if (nullptr != handle) {
         server_socket->detach_state();
     }
@@ -1671,14 +1778,15 @@ static return_t test_network_server_open_rolls_back_partial_worker_start() {
             handle = nullptr;
         }
     }
-    bool valid = open_failed_without_retained_context && (nullptr == handle) && (2 == start_state.calls) &&
-                 (1 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load());
+    bool valid = open_failed_without_retained_context && (nullptr == handle) && (2 == start_state.calls) && (1 == state.listener_close_count.load()) &&
+                 (1 == state.tls_stop_count.load());
 
     int release_result = (nullptr == handle) ? server_socket->release() : -1;
     valid = valid && (0 == release_result) && (1 == state.destroyed.load());
 
-    _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "TLS-Accept starts before the injected Accept start failure; open rollback stops and joins TLS-Accept, closes the listener, and releases the context reference");
+    _test_case.test(
+        valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+        "TLS-Accept starts before the injected Accept start failure; open rollback stops and joins TLS-Accept, closes the listener, and releases the context reference");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 static return_t test_network_server_open_rollback_retains_context_when_close_fails() {
@@ -1693,8 +1801,8 @@ static return_t test_network_server_open_rollback_retains_context_when_close_fai
     return_t ret = server.open(&handle, AF_INET, 0, server_socket, nullptr, network_server_tls_cleanup_callback, nullptr);
     hotplace::thread_test_access::set_start_test_hook(nullptr, nullptr);
 
-    bool valid = (errorcode_t::unexpected == ret) && (nullptr != handle) && (2 == start_state.calls) &&
-                 (1 == state.listener_close_count.load()) && (0 == state.tls_stop_count.load()) && (0 == state.destroyed.load());
+    bool valid = (errorcode_t::unexpected == ret) && (nullptr != handle) && (2 == start_state.calls) && (1 == state.listener_close_count.load()) &&
+                 (0 == state.tls_stop_count.load()) && (0 == state.destroyed.load());
 
     int caller_release = server_socket->release();
     valid = valid && (1 == caller_release) && (0 == state.destroyed.load());
@@ -1709,8 +1817,8 @@ static return_t test_network_server_open_rollback_retains_context_when_close_fai
             handle = nullptr;
         }
     }
-    valid = valid && (errorcode_t::success == ret) && (nullptr == handle) &&
-            (2 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load()) && (1 == state.destroyed.load());
+    valid = valid && (errorcode_t::success == ret) && (nullptr == handle) && (2 == state.listener_close_count.load()) && (1 == state.tls_stop_count.load()) &&
+            (1 == state.destroyed.load());
 
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "open rollback retains its Context and Server Socket reference when listener close fails, then retry joins TLS-Accept and completes cleanup");
@@ -1718,12 +1826,163 @@ static return_t test_network_server_open_rollback_retains_context_when_close_fai
 }
 
 #endif
+
+struct test_https_close_notify_peer_state {
+    naive_tcp_server_socket* listener;
+    socket_context_t* listener_context;
+    SSL_CTX* tls_context;
+    std::atomic<bool> completed;
+    std::atomic<bool> close_notify_sent;
+
+    test_https_close_notify_peer_state(naive_tcp_server_socket* socket, socket_context_t* context, SSL_CTX* tls)
+        : listener(socket), listener_context(context), tls_context(tls), completed(false), close_notify_sent(false) {}
+};
+
+static return_t test_https_close_notify_peer(void* parameter) {
+    test_https_close_notify_peer_state* state = reinterpret_cast<test_https_close_notify_peer_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->listener) || (nullptr == state->listener_context) || (nullptr == state->tls_context)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    socket_t accepted = INVALID_SOCKET;
+    sockaddr_in peer_address = {};
+#if defined _WIN32 || defined _WIN64
+    int peer_length = sizeof(peer_address);
+#else
+    socklen_t peer_length = sizeof(peer_address);
+#endif
+    return_t ret = state->listener->accept(&accepted, state->listener_context->fd, (sockaddr*)&peer_address, &peer_length);
+    bool valid = (errorcode_t::success == ret) && (INVALID_SOCKET != accepted);
+    if (valid) {
+        socket_context_t accepted_context(accepted, closesocket_ondestroy);
+        SSL* ssl = SSL_new(state->tls_context);
+        valid = (nullptr != ssl) && (1 == SSL_set_fd(ssl, static_cast<int>(accepted))) && (1 == SSL_accept(ssl));
+
+        std::string request_bytes;
+        char buffer[1024] = {};
+        while (valid && (std::string::npos == request_bytes.find("\r\n\r\n"))) {
+            const int received = SSL_read(ssl, buffer, sizeof(buffer));
+            if (received <= 0) {
+                valid = false;
+            } else {
+                request_bytes.append(buffer, static_cast<size_t>(received));
+            }
+        }
+
+        const std::string response =
+            "HTTP/1.1 200 OK\r\n"
+            "Connection: close\r\n"
+            "Content-Type: text/plain\r\n"
+            "\r\n"
+            "TLS-close-notify-body";
+        size_t offset = 0;
+        while (valid && (offset < response.size())) {
+            const int sent = SSL_write(ssl, response.data() + offset, static_cast<int>(response.size() - offset));
+            if (sent <= 0) {
+                valid = false;
+            } else {
+                offset += static_cast<size_t>(sent);
+            }
+        }
+
+        if (valid) {
+            /*
+             * This peer verifies one-way close_notify delivery. The client TLS
+             * adapter uses memory BIOs and does not flush a reciprocal shutdown
+             * alert from its SSL_ERROR_ZERO_RETURN path, so waiting for the
+             * second half of the TLS shutdown handshake would block indefinitely.
+             */
+            const int shutdown_result = SSL_shutdown(ssl);
+            const bool sent_close_notify = (0 != (SSL_get_shutdown(ssl) & SSL_SENT_SHUTDOWN));
+            state->close_notify_sent.store(sent_close_notify);
+            valid = sent_close_notify && (shutdown_result >= 0);
+        }
+
+        if (nullptr != ssl) {
+            SSL_free(ssl);
+        }
+        accepted_context.close_fd(true);
+    }
+    state->completed.store(valid);
+    return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
+}
+
+static void testcase_https_client_close_delimited_close_notify() {
+    _test_case.begin("HTTPS client completes a close-delimited response on TLS close_notify");
+
+    test_network_server_loopback_identity identity;
+    const bool identity_ready = identity.create();
+    _test_case.test(identity_ready ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "create an ephemeral TLS server identity");
+    if (false == identity_ready) {
+        return;
+    }
+
+    openssl_tls_context server_context(tlscontext_flag_tls | tlscontext_flag_allow_tls1_3);
+    server_context.set_verify(0);
+    return_t ret = identity.install_openssl(server_context.get_ctx());
+    _test_case.test(ret, __FUNCTION__, "install the ephemeral identity into the OpenSSL peer context");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    naive_tcp_server_socket listener;
+    socket_context_t* listener_context = nullptr;
+    test_network_server_loopback_state transport;
+    ret = listener.open(&listener_context, AF_INET, 0);
+    if ((errorcode_t::success == ret) && (nullptr != listener_context)) {
+        ret = test_network_server_loopback_capture_port(&listener_context, &transport);
+    }
+    const bool listener_open = (errorcode_t::success == ret) && (nullptr != listener_context) && (0 != transport.port.load());
+    _test_case.test(listener_open ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "open an ephemeral TLS peer listener");
+    if (false == listener_open) {
+        if (nullptr != listener_context) {
+            listener.close(listener_context);
+        }
+        return;
+    }
+
+    test_https_close_notify_peer_state peer_state(&listener, listener_context, server_context.get_ctx());
+    hotplace::thread peer(test_https_close_notify_peer, &peer_state);
+    const return_t peer_start = peer.start();
+    _test_case.test(peer_start, __FUNCTION__, "start the TLS close_notify peer");
+
+    http_client client;
+    client.set_wto(5000);
+    http_response* response = nullptr;
+    if (errorcode_t::success == peer_start) {
+        const std::string url = "https://127.0.0.1:" + std::to_string(transport.port.load()) + "/close-delimited";
+        client.request(url, &response);
+    }
+    const std::string expected_body = "TLS-close-notify-body";
+    const bool response_valid = (nullptr != response) && (200 == response->status_code()) && (nullptr != response->content()) &&
+                                (expected_body.size() == response->content_size()) && (expected_body == std::string(response->content(), response->content_size()));
+    _test_case.test(response_valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "http_client returns the complete close-delimited body after receiving TLS close_notify");
+
+    return_t peer_join = errorcode_t::invalid_context;
+    if (errorcode_t::success == peer_start) {
+        peer_join = peer.join();
+    }
+    const bool peer_valid =
+        (errorcode_t::success == peer_start) && (errorcode_t::success == peer_join) && peer_state.completed.load() && peer_state.close_notify_sent.load();
+    _test_case.test(peer_valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                    "the TLS peer writes the response and sends close_notify without waiting for a reciprocal alert");
+
+    if (nullptr != response) {
+        response->release();
+    }
+    client.close();
+    const return_t close_result = listener.close(listener_context);
+    _test_case.test(close_result, __FUNCTION__, "close the TLS close_notify peer listener");
+}
+
 }  // namespace net
 }  // namespace hotplace
 
 void testcase_gpt_loopback_tcp_network_server() {
     hotplace::net::testcase_network_server_loopback_tls();
     hotplace::net::testcase_network_server_https_raw_handoff();
+    hotplace::net::testcase_https_client_close_delimited_close_notify();
     hotplace::net::testcase_network_server_https_connect_raw_handoff();
     hotplace::net::testcase_network_server_https_connect_raw_handoff_trial_server();
 #if defined _WIN32 || defined _WIN64
@@ -1734,5 +1993,6 @@ void testcase_gpt_loopback_tcp_network_server() {
     hotplace::net::test_network_server_close_retries_after_active_tls_handshake_failure();
     hotplace::net::test_network_server_close_retries_after_tls_accept_signal_failure();
     hotplace::net::test_network_server_tls_accept_shutdown_quiescence();
+    hotplace::net::test_network_server_tls_accept_shutdown_quiescence_close_worker_start_failure();
     hotplace::net::test_network_server_shutdown_retires_sessions_before_tls_accept_quiescence();
 }

@@ -47,7 +47,7 @@ return_t http_static_table::select(uint32 flags, size_t index, std::string& name
             __leave2;
         } else {
             name = iter->second.first;
-            if ((hpack_layout_index | hpack_layout_name_value) & flags) {
+            if ((hpack_layout_index | hpack_layout_indexed_name | hpack_layout_name_value) & flags) {
                 value = iter->second.second;
                 ret = errorcode_t::success;
             }

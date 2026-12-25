@@ -166,17 +166,48 @@ return_t oauth2_credentials::list(const std::string& userid, std::list<std::stri
     return ret;
 }
 
-return_t oauth2_credentials::grant_code(std::string& code, uint16 expire) {
+return_t oauth2_credentials::grant_code(std::string& code, uint16 expire) { return grant_code(code, std::string(), std::string(), expire); }
+
+return_t oauth2_credentials::grant_code(std::string& code, const std::string& client_id, const std::string& redirect_uri, uint16 expire) {
     return_t ret = errorcode_t::success;
+    if (client_id.empty() != redirect_uri.empty()) {
+        return errorcode_t::invalid_parameter;
+    }
 
-    openssl_prng prng;
-    code = prng.rand(16, encoding_t::encoding_base64url);
+    __try2 {
+        openssl_prng prng;
+        critical_section_guard guard(_lock);
 
-    critical_section_guard guard(_lock);
+        time_t now = time(nullptr);
+        for (auto iter = _grant_codes.begin(); iter != _grant_codes.end();) {
+            if (now >= iter->second.expires_at) {
+                iter = _grant_codes.erase(iter);
+            } else {
+                ++iter;
+            }
+        }
 
-    time_t t = time(nullptr) + expire;
-    _grant_codes.insert(t, code);
+        while (1) {
+            code = prng.rand(16, encoding_t::encoding_base64url);
+            if (code.empty()) {
+                ret = errorcode_t::failed;
+                break;
+            }
+            if (_grant_codes.end() == _grant_codes.find(code)) {
+                break;
+            }
+        }
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
+        grant_code_t grant;
+        grant.client_id = client_id;
+        grant.redirect_uri = redirect_uri;
+        grant.expires_at = now + expire;
+        _grant_codes.emplace(code, grant);
+    }
+    __finally2 {}
     return ret;
 }
 
@@ -184,8 +215,45 @@ return_t oauth2_credentials::verify_grant_code(const std::string& code) {
     return_t ret = errorcode_t::success;
 
     critical_section_guard guard(_lock);
-    ret = _grant_codes.find(code);
+    auto iter = _grant_codes.find(code);
+    if (_grant_codes.end() == iter) {
+        ret = errorcode_t::not_found;
+    } else if (time(nullptr) >= iter->second.expires_at) {
+        _grant_codes.erase(iter);
+        ret = errorcode_t::not_found;
+    }
 
+    return ret;
+}
+
+return_t oauth2_credentials::consume_grant_code(const std::string& code, const std::string& client_id, const std::string& redirect_uri) {
+    return_t ret = errorcode_t::success;
+    if (code.empty() || client_id.empty() || redirect_uri.empty()) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    critical_section_guard guard(_lock);
+    auto iter = _grant_codes.find(code);
+    if (_grant_codes.end() == iter) {
+        return errorcode_t::not_found;
+    }
+
+    if (time(nullptr) >= iter->second.expires_at) {
+        _grant_codes.erase(iter);
+        return errorcode_t::not_found;
+    }
+
+    if (iter->second.client_id != client_id || iter->second.redirect_uri != redirect_uri) {
+        return errorcode_t::not_found;
+    }
+
+    auto appiter = _webapps.find(client_id);
+    if (_webapps.end() == appiter || appiter->second.redirect_uri != redirect_uri) {
+        _grant_codes.erase(iter);
+        return errorcode_t::not_found;
+    }
+
+    _grant_codes.erase(iter);
     return ret;
 }
 
@@ -193,7 +261,14 @@ return_t oauth2_credentials::expire_grant_codes() {
     return_t ret = errorcode_t::success;
 
     critical_section_guard guard(_lock);
-    ret = _grant_codes.expire();
+    time_t now = time(nullptr);
+    for (auto iter = _grant_codes.begin(); iter != _grant_codes.end();) {
+        if (now >= iter->second.expires_at) {
+            iter = _grant_codes.erase(iter);
+        } else {
+            ++iter;
+        }
+    }
 
     return ret;
 }
@@ -202,7 +277,7 @@ return_t oauth2_credentials::clear_grant_codes() {
     return_t ret = errorcode_t::success;
 
     critical_section_guard guard(_lock);
-    ret = _grant_codes.clear();
+    _grant_codes.clear();
 
     return ret;
 }

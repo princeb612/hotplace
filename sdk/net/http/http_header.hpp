@@ -17,15 +17,17 @@
 #include <hotplace/sdk/net/http/types.hpp>
 #include <list>
 #include <map>
+#include <vector>
 
 namespace hotplace {
 namespace net {
 
 /**
  * @brief HTTP header field collection.
- * @details Maintains field names and values for request/response serialization. Use
- *          add() to append or replace a field, get() to retrieve it, and get_headers()
- *          to serialize the collection.
+ * @details Maintains ordered field occurrences for request/response serialization. Use
+ *          add() to insert or replace a single value, append() to retain another occurrence,
+ *          get_all() for raw values, get_list_value() for comma-list fields, and
+ *          get_headers() to serialize all occurrences in order.
  * @example
  *          http_header header;
  *          header.add("Content-Type", "application/json");
@@ -39,7 +41,7 @@ class HOTPLACE_NET_API http_header {
     virtual ~http_header();
 
     /**
-     * @brief   Add or update a named HTTP header field.
+     * @brief   Add or replace the single value for a named HTTP field.
      * @param[in] name - (const std::string&)
      * @param[in] value - (const std::string&)
      * @return  *this
@@ -47,6 +49,8 @@ class HOTPLACE_NET_API http_header {
      *          header.add ("WWW-Authenticate", "Basic realm=\"protected\"");
      */
     http_header& add(const std::string& name, const std::string& value);
+    /** Append one field occurrence without replacing or discarding prior occurrences. */
+    http_header& append(const std::string& name, const std::string& value);
 
     /**
      * @brief   clear
@@ -86,6 +90,10 @@ class HOTPLACE_NET_API http_header {
      */
     std::string get(const std::string& name, std::string& value) const;
     std::string get(const std::string& name) const;
+    /** Return every stored occurrence in insertion order. */
+    std::vector<std::string> get_all(const std::string& name) const;
+    /** Join occurrences with comma-space for fields whose grammar defines list combination. */
+    std::string get_list_value(const std::string& name) const;
     /**
      * @brief   contains
      * @param[in] name - (const std::string&)
@@ -127,7 +135,7 @@ class HOTPLACE_NET_API http_header {
    protected:
    private:
     typedef std::list<std::string> http_header_list_t;
-    typedef std::map<std::string, std::string> http_header_map_t;
+    typedef std::map<std::string, std::vector<std::string>> http_header_map_t;
     http_header_list_t _names;
     http_header_map_t _headers;
     uint8 _version;

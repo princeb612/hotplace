@@ -12,6 +12,7 @@
 #ifndef __HOTPLACE_SDK_NET_HTTP_AUTH_OAUTH2CREDENTIALS__
 #define __HOTPLACE_SDK_NET_HTTP_AUTH_OAUTH2CREDENTIALS__
 
+#include <ctime>
 #include <functional>
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/shared_instance.hpp>
@@ -292,8 +293,14 @@ class HOTPLACE_NET_API oauth2_credentials {
      */
     return_t list(const std::string& userid, std::list<std::string>& clientid);
 
+    /** @brief Issue a code for a custom flow without built-in client/redirect binding. */
     return_t grant_code(std::string& code, uint16 expire = 10 * 60);
+    /** @brief Issue a code bound to the authorizing client and its registered redirect URI. */
+    return_t grant_code(std::string& code, const std::string& client_id, const std::string& redirect_uri, uint16 expire = 10 * 60);
+    /** @brief Check whether a code exists and is still live; this does not redeem it. */
     return_t verify_grant_code(const std::string& code);
+    /** @brief Atomically validate the code binding and consume a successful redemption. */
+    return_t consume_grant_code(const std::string& code, const std::string& client_id, const std::string& redirect_uri);
     return_t expire_grant_codes();
     return_t clear_grant_codes();
 
@@ -374,7 +381,12 @@ class HOTPLACE_NET_API oauth2_credentials {
     user_clientid_t _user_clientid;
     webapps_t _webapps;
 
-    t_expirable_tokens<std::string> _grant_codes;
+    struct grant_code_t {
+        std::string client_id;
+        std::string redirect_uri;
+        time_t expires_at = 0;
+    };
+    std::map<std::string, grant_code_t> _grant_codes;
 
     t_tokens<std::string, access_token_t*> _access_tokens;
     t_tokens<std::string, access_token_t*> _refresh_tokens;

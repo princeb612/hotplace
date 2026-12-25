@@ -31,10 +31,9 @@
 #include <ws2tcpip.h>
 #endif
 
+#include "../network_server_lifecycle_test_support.hpp"
 #include "../network_server_loopback.hpp"
 #include "../network_session_test_support.hpp"
-
-#include "../network_server_lifecycle_test_support.hpp"
 
 #if defined _WIN32 || defined _WIN64
 namespace hotplace {
@@ -125,8 +124,8 @@ class network_server_accept_control_drain_test_socket : public naive_tcp_server_
     network_server_accept_control_drain_state* _state;
 };
 
-static return_t network_server_accept_control_drain_server_callback(uint32 type, uint32 data_count, void* data_array[],
-                                                                         CALLBACK_CONTROL* callback_control, void* parameter) {
+static return_t network_server_accept_control_drain_server_callback(uint32 type, uint32 data_count, void* data_array[], CALLBACK_CONTROL* callback_control,
+                                                                    void* parameter) {
     (void)type;
     (void)data_count;
     (void)data_array;
@@ -135,8 +134,7 @@ static return_t network_server_accept_control_drain_server_callback(uint32 type,
     return errorcode_t::success;
 }
 
-static return_t network_server_accept_control_drain_callback(socket_t client_socket, sockaddr_storage_t* client_addr,
-                                                             CALLBACK_CONTROL* control, void* parameter) {
+static return_t network_server_accept_control_drain_callback(socket_t client_socket, sockaddr_storage_t* client_addr, CALLBACK_CONTROL* control, void* parameter) {
     (void)client_socket;
     (void)client_addr;
     network_server_accept_control_drain_state* state = static_cast<network_server_accept_control_drain_state*>(parameter);
@@ -201,9 +199,7 @@ static return_t test_network_server_close_waits_for_accept_control_callback() {
         if (closer_started) {
             critical_section_guard lock(state.lock, false);
             std::unique_lock<critical_section_guard> guard(lock);
-            valid = valid && state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
-                return 0 != state.listener_close_count.load();
-            });
+            valid = valid && state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 0 != state.listener_close_count.load(); });
             valid = valid && (1 == state.listener_close_count.load()) && (false == state.close_completed.load());
         }
     }
@@ -247,8 +243,7 @@ static return_t test_network_server_close_waits_for_accept_control_callback() {
     int release_result = server_socket->release();
     valid = valid && ((nullptr == handle) ? (0 == release_result) : (0 < release_result));
     valid = valid && ((nullptr == handle) ? (1 == state.destroyed.load()) : (0 == state.destroyed.load()));
-    valid = valid && (1 == state.listener_close_count.load()) && state.close_completed.load() &&
-            (errorcode_t::success == (return_t)state.close_result.load());
+    valid = valid && (1 == state.listener_close_count.load()) && state.close_completed.load() && (errorcode_t::success == (return_t)state.close_result.load());
 
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
                     "Network Server close joins the Windows Accept Worker only after its in-flight Accept Control callback returns");
@@ -354,9 +349,7 @@ static return_t test_network_server_close_waits_for_windows_accept_worker() {
         if (errorcode_t::success == ret) {
             critical_section_guard lock(state.lock, false);
             std::unique_lock<critical_section_guard> guard(lock);
-            valid = valid && state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
-                return 0 != state.listener_close_count.load();
-            });
+            valid = valid && state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 0 != state.listener_close_count.load(); });
             valid = valid && (1 == state.listener_close_count.load()) && (false == state.close_completed.load());
         }
     }
@@ -384,8 +377,7 @@ static return_t test_network_server_close_waits_for_windows_accept_worker() {
         valid = valid && (errorcode_t::success == ret);
     }
 
-    valid = valid && (nullptr == handle) && state.close_completed.load() &&
-            (errorcode_t::success == (return_t)state.close_result.load()) &&
+    valid = valid && (nullptr == handle) && state.close_completed.load() && (errorcode_t::success == (return_t)state.close_result.load()) &&
             (1 == state.listener_close_count.load());
 
     if (nullptr != handle) {
@@ -488,8 +480,8 @@ static return_t test_network_server_retirement_waits_for_connect_callback() {
         return_t completed = close_state.completed.wait(5000);
         return_t join_ret = closer.join();
         return_t thread_result = errorcode_t::unexpected;
-        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) &&
-                closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
+        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) &&
+                (errorcode_t::success == thread_result);
     }
 
     if (nullptr != handle) {
@@ -589,8 +581,7 @@ static return_t test_network_server_accept_control_handler_replacement() {
     if (replacer_started) {
         return_t join_ret = replacer.join();
         return_t thread_result = errorcode_t::unexpected;
-        valid = valid && (errorcode_t::success == join_ret) && replacer.get_result(&thread_result) &&
-                (errorcode_t::success == thread_result);
+        valid = valid && (errorcode_t::success == join_ret) && replacer.get_result(&thread_result) && (errorcode_t::success == thread_result);
     }
     valid = valid && replacer_started && (errorcode_t::success == (return_t)replacement_state.result.load());
 
@@ -606,17 +597,23 @@ static return_t test_network_server_accept_control_handler_replacement() {
     if (valid) {
         critical_section_guard critical_guard_1(state.lock, false);
         std::unique_lock<critical_section_guard> guard(critical_guard_1);
-        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
-            return (1 == state.replacement_accept_control_count.load()) && (2 == state.connect_callback_count.load());
-        });
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5),
+                                       [&]() { return (1 == state.replacement_accept_control_count.load()) && (2 == state.connect_callback_count.load()); });
     }
 
     network_server_shutdown_close_client(first_client);
     network_server_shutdown_close_client(second_client);
     if (nullptr != handle) {
-        critical_section_guard critical_guard_2(state.lock, false);
-        std::unique_lock<critical_section_guard> guard(critical_guard_2);
-        valid = valid && state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 == state.disconnect_callback_count.load(); });
+        {
+            critical_section_guard critical_guard_2(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard_2);
+            valid = valid && state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 == state.disconnect_callback_count.load(); });
+        }
+        /*
+         * close() drains IOCP completions. A completion may retire an accepted
+         * context through network_server_shutdown_test_socket::close(), which
+         * also acquires state.lock. Never hold the fixture lock while draining.
+         */
         return_t close_ret = server.close(handle);
         handle = nullptr;
         valid = valid && (errorcode_t::success == close_ret);
@@ -655,8 +652,7 @@ struct network_server_concurrent_connect_worker_state {
     network_server_concurrent_connect_barrier* barrier;
     uint32 index;
 
-    network_server_concurrent_connect_worker_state(network_server_concurrent_connect_barrier* shared, uint32 client_index)
-        : barrier(shared), index(client_index) {}
+    network_server_concurrent_connect_worker_state(network_server_concurrent_connect_barrier* shared, uint32 client_index) : barrier(shared), index(client_index) {}
 };
 
 static return_t network_server_concurrent_connect_worker(void* parameter) {
@@ -732,8 +728,7 @@ static return_t test_network_server_concurrent_connection_admission() {
         for (uint32 i = 0; i < started_threads; ++i) {
             return_t join_ret = connect_threads[i]->join();
             return_t worker_result = errorcode_t::unexpected;
-            valid = valid && (errorcode_t::success == join_ret) && connect_threads[i]->get_result(&worker_result) &&
-                    (errorcode_t::success == worker_result);
+            valid = valid && (errorcode_t::success == join_ret) && connect_threads[i]->get_result(&worker_result) && (errorcode_t::success == worker_result);
         }
     }
 
@@ -829,10 +824,13 @@ struct network_server_close_test_thread_state {
     std::atomic<bool> close_completed;
     std::atomic<int32_t> close_result;
 
-    network_server_close_test_thread_state(network_server* server_object, network_multiplexer_context_t* context_handle,
-                                           network_server_shutdown_test_state* state,
+    network_server_close_test_thread_state(network_server* server_object, network_multiplexer_context_t* context_handle, network_server_shutdown_test_state* state,
                                            std::chrono::steady_clock::time_point* finished = nullptr)
-        : server(server_object), handle(context_handle), observer(state), close_finished(finished), close_completed(false),
+        : server(server_object),
+          handle(context_handle),
+          observer(state),
+          close_finished(finished),
+          close_completed(false),
           close_result((int32_t)errorcode_t::unexpected) {}
 };
 
@@ -975,16 +973,14 @@ static return_t test_network_server_consumer_queue_shutdown_settlement() {
         {
             critical_section_guard critical_guard_8(state.lock, false);
             std::unique_lock<critical_section_guard> guard(critical_guard_8);
-            bool disconnect_delivered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
-                return 1 == state.disconnect_callback_count.load();
-            });
+            bool disconnect_delivered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 1 == state.disconnect_callback_count.load(); });
             valid = valid && disconnect_delivered;
         }
         return_t completed = close_state.completed.wait(5000);
         return_t join_ret = closer.join();
         return_t thread_result = errorcode_t::unexpected;
-        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) &&
-                closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
+        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) &&
+                (errorcode_t::success == thread_result);
         if (errorcode_t::success == (return_t)close_state.close_result.load()) {
             handle = nullptr;
         }
@@ -1001,8 +997,7 @@ static return_t test_network_server_consumer_queue_shutdown_settlement() {
 
     network_server_shutdown_close_client(client);
 
-    valid = valid && closer_started && close_state.close_completed.load() &&
-            (errorcode_t::success == (return_t)close_state.close_result.load());
+    valid = valid && closer_started && close_state.close_completed.load() && (errorcode_t::success == (return_t)close_state.close_result.load());
     valid = valid && (1 == state.read_callback_count.load());
     valid = valid && (1 == state.disconnect_callback_count.load());
 
@@ -1098,15 +1093,14 @@ static return_t test_network_server_shutdown_waits_for_active_consumer_callback(
         return_t completed = close_state.completed.wait(5000);
         return_t join_ret = closer.join();
         return_t thread_result = errorcode_t::unexpected;
-        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) &&
-                closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
+        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) &&
+                (errorcode_t::success == thread_result);
         if (errorcode_t::success == (return_t)close_state.close_result.load()) {
             handle = nullptr;
         }
     }
 
-    valid = valid && closer_started && close_state.close_completed.load() &&
-            (errorcode_t::success == (return_t)close_state.close_result.load());
+    valid = valid && closer_started && close_state.close_completed.load() && (errorcode_t::success == (return_t)close_state.close_result.load());
     valid = valid && (1 == state.read_callback_count.load()) && (1 == state.disconnect_callback_count.load());
 #if defined _WIN32 || defined _WIN64
     /* Completion dispatch must release the Receive lease before backend close. */
@@ -1131,7 +1125,7 @@ static return_t test_network_server_shutdown_waits_for_active_consumer_callback(
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
-static return_t test_network_server_defers_session_retirement_until_multiplexer_quiescence() {
+static return_t test_network_server_defers_session_retirement_until_listener_close() {
     network_server_shutdown_test_state state;
     state.block_read_callback = true;
     state.block_listener_close = true;
@@ -1241,8 +1235,7 @@ static return_t test_network_server_defers_session_retirement_until_multiplexer_
         valid = valid && retire_completed;
     }
 
-    valid = valid && closer_started && close_state.close_completed.load() &&
-            (errorcode_t::success == (return_t)close_state.close_result.load());
+    valid = valid && closer_started && close_state.close_completed.load() && (errorcode_t::success == (return_t)close_state.close_result.load());
     valid = valid && (1 == state.read_callback_count.load()) && (1 == state.disconnect_callback_count.load());
 
     if (nullptr != handle) {
@@ -1259,7 +1252,7 @@ static return_t test_network_server_defers_session_retirement_until_multiplexer_
     server_socket->release();
 
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
-                    "shutdown closes Session operation admission first and defers final retirement until after Multiplexer quiescence");
+                    "shutdown closes Session operation admission first, waits for Listener close, then retires Sessions before TLS-Accept quiescence");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
@@ -1339,8 +1332,8 @@ static return_t test_network_server_disconnect_waits_for_active_consumer_callbac
         return_t completed = close_state.completed.wait(5000);
         return_t join_ret = closer.join();
         return_t thread_result = errorcode_t::unexpected;
-        retire_completed = (errorcode_t::success == completed) && (errorcode_t::success == join_ret) &&
-                           closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
+        retire_completed =
+            (errorcode_t::success == completed) && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
         valid = valid && retire_completed;
     }
 
@@ -1441,10 +1434,8 @@ static return_t test_network_server_consumer_contention_does_not_block_other_ses
     if (valid) {
         critical_section_guard critical_guard_14(state.lock, false);
         std::unique_lock<critical_section_guard> guard(critical_guard_14);
-        bool unrelated_session_dispatched =
-            state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 <= state.read_callback_count.load(); });
-        valid = valid && unrelated_session_dispatched && (nullptr != state.second_read_session) &&
-                (state.second_read_session != retained_session);
+        bool unrelated_session_dispatched = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return 2 <= state.read_callback_count.load(); });
+        valid = valid && unrelated_session_dispatched && (nullptr != state.second_read_session) && (state.second_read_session != retained_session);
     }
 
     /*
@@ -1563,8 +1554,8 @@ static return_t test_network_server_shutdown_rejects_late_session_admission() {
         return_t completed = close_state.completed.wait(5000);
         return_t join_ret = closer.join();
         return_t thread_result = errorcode_t::unexpected;
-        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) &&
-                closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
+        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) &&
+                (errorcode_t::success == thread_result);
         if (errorcode_t::success == (return_t)close_state.close_result.load()) {
             handle = nullptr;
         }
@@ -1760,9 +1751,7 @@ static return_t test_network_server_close_drains_detached_session_context_pin() 
 
             critical_section_guard wait_lock(state.lock, false);
             std::unique_lock<critical_section_guard> wait_guard(wait_lock);
-            bool completed_early = state.changed.wait_for(wait_guard, std::chrono::milliseconds(100), [&]() {
-                return close_state.close_completed.load();
-            });
+            bool completed_early = state.changed.wait_for(wait_guard, std::chrono::milliseconds(100), [&]() { return close_state.close_completed.load(); });
             valid = valid && (false == completed_early);
         }
     }
@@ -1785,9 +1774,7 @@ static return_t test_network_server_close_drains_detached_session_context_pin() 
             /* Session completion must not substitute for the Server Context drain. */
             critical_section_guard wait_lock(state.lock, false);
             std::unique_lock<critical_section_guard> wait_guard(wait_lock);
-            bool completed_early = state.changed.wait_for(wait_guard, std::chrono::milliseconds(100), [&]() {
-                return close_state.close_completed.load();
-            });
+            bool completed_early = state.changed.wait_for(wait_guard, std::chrono::milliseconds(100), [&]() { return close_state.close_completed.load(); });
             valid = valid && (false == completed_early);
             wait_guard.unlock();
             if (close_state.close_completed.load() && (errorcode_t::success == (return_t)close_state.close_result.load())) {
@@ -1801,23 +1788,19 @@ static return_t test_network_server_close_drains_detached_session_context_pin() 
 
         critical_section_guard wait_lock(state.lock, false);
         std::unique_lock<critical_section_guard> wait_guard(wait_lock);
-        bool completed = state.changed.wait_for(wait_guard, std::chrono::seconds(5), [&]() {
-            return close_state.close_completed.load();
-        });
+        bool completed = state.changed.wait_for(wait_guard, std::chrono::seconds(5), [&]() { return close_state.close_completed.load(); });
         valid = valid && completed;
         wait_guard.unlock();
         return_t join_ret = closer.join();
         return_t thread_result = errorcode_t::unexpected;
-        valid = valid && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) &&
-                (errorcode_t::success == thread_result);
+        valid = valid && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
         if (close_started != std::chrono::steady_clock::time_point()) {
             close_ms = (uint64)std::chrono::duration_cast<std::chrono::milliseconds>(close_finished - close_started).count();
         }
         if (errorcode_t::success == (return_t)close_state.close_result.load()) {
             handle = nullptr;
         }
-        valid = valid && close_state.close_completed.load() &&
-                (errorcode_t::success == (return_t)close_state.close_result.load());
+        valid = valid && close_state.close_completed.load() && (errorcode_t::success == (return_t)close_state.close_result.load());
     } else if (context_pinned) {
         network_server_test_access::release_session_operation_context(handle);
         context_pinned = false;
@@ -1845,9 +1828,8 @@ static return_t test_network_server_close_drains_detached_session_context_pin() 
     valid = valid && (0 == protocol_release) && (1 == state.protocol_destroy_count.load());
     server_socket->release();
 
-    std::string message = "timing c=" + std::to_string(connect_wait_ms) + " r=" + std::to_string(read_wait_ms) +
-                          " ret=" + std::to_string(retire_ms) + " l=" + std::to_string(listener_close_wait_ms) +
-                          " cl=" + std::to_string(close_ms) + "ms; detached Context pin drain";
+    std::string message = "timing c=" + std::to_string(connect_wait_ms) + " r=" + std::to_string(read_wait_ms) + " ret=" + std::to_string(retire_ms) +
+                          " l=" + std::to_string(listener_close_wait_ms) + " cl=" + std::to_string(close_ms) + "ms; detached Context pin drain";
     _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, message.c_str());
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
@@ -1928,9 +1910,7 @@ static return_t test_network_server_iocp_completion_drain() {
     if (valid) {
         critical_section_guard critical_guard_0(state.lock, false);
         std::unique_lock<critical_section_guard> guard(critical_guard_0);
-        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() {
-            return connection_count == state.connect_callback_count.load();
-        });
+        valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return connection_count == state.connect_callback_count.load(); });
     }
 
     if (nullptr != handle) {
@@ -1958,17 +1938,14 @@ static return_t test_network_server_iocp_completion_drain() {
              */
             critical_section_guard disconnect_lock(state.lock, false);
             std::unique_lock<critical_section_guard> disconnect_guard(disconnect_lock);
-            bool all_disconnected = state.changed.wait_for(disconnect_guard, std::chrono::seconds(5), [&]() {
-                return connection_count == state.disconnect_callback_count.load();
-            });
+            bool all_disconnected =
+                state.changed.wait_for(disconnect_guard, std::chrono::seconds(5), [&]() { return connection_count == state.disconnect_callback_count.load(); });
             valid = valid && all_disconnected;
             disconnect_guard.unlock();
 
             critical_section_guard completion_lock(state.lock, false);
             std::unique_lock<critical_section_guard> completion_guard(completion_lock);
-            bool close_completed_early = state.changed.wait_for(completion_guard, std::chrono::milliseconds(50), [&]() {
-                return close_state.close_completed.load();
-            });
+            bool close_completed_early = state.changed.wait_for(completion_guard, std::chrono::milliseconds(50), [&]() { return close_state.close_completed.load(); });
             bool close_waited_for_completion = completion_entered && (false == close_completed_early);
             if (false == close_waited_for_completion) {
                 valid = false;
@@ -1986,8 +1963,8 @@ static return_t test_network_server_iocp_completion_drain() {
         return_t completed = close_state.completed.wait(5000);
         return_t join_ret = closer.join();
         return_t thread_result = errorcode_t::unexpected;
-        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) &&
-                closer.get_result(&thread_result) && (errorcode_t::success == thread_result);
+        valid = valid && (errorcode_t::success == completed) && (errorcode_t::success == join_ret) && closer.get_result(&thread_result) &&
+                (errorcode_t::success == thread_result);
         if (errorcode_t::success == (return_t)close_state.close_result.load()) {
             handle = nullptr;
         }
@@ -2000,8 +1977,7 @@ static return_t test_network_server_iocp_completion_drain() {
         network_server_shutdown_close_client(clients[i]);
     }
 
-    valid = valid && closer_started && close_state.close_completed.load() &&
-            (errorcode_t::success == (return_t)close_state.close_result.load());
+    valid = valid && closer_started && close_state.close_completed.load() && (errorcode_t::success == (return_t)close_state.close_result.load());
     valid = valid && (connection_count == state.accepted_context_close_count.load());
     valid = valid && (connection_count == state.disconnect_callback_count.load());
 
@@ -2014,7 +1990,6 @@ static return_t test_network_server_iocp_completion_drain() {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 #endif
-
 
 /*
  * Final context teardown:
@@ -2045,7 +2020,7 @@ void testcase_network_server_lifecycle() {
     test_network_server_shutdown_retires_managed_stream_sessions();
     test_network_server_consumer_queue_shutdown_settlement();
     test_network_server_shutdown_waits_for_active_consumer_callback();
-    test_network_server_defers_session_retirement_until_multiplexer_quiescence();
+    test_network_server_defers_session_retirement_until_listener_close();
     test_network_server_disconnect_waits_for_active_consumer_callback();
     test_network_server_consumer_contention_does_not_block_other_sessions();
 #if defined __linux__

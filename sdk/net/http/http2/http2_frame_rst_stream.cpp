@@ -54,6 +54,11 @@ return_t http2_frame_rst_stream::do_write_body(binary_t& body) {
     return ret;
 }
 
+http2_frame_rst_stream& http2_frame_rst_stream::set_errorcode(uint32 errorcode) {
+    _errorcode = errorcode;
+    return *this;
+}
+
 void http2_frame_rst_stream::dump(stream_t* s) {
     if (s) {
         http2_frame::dump(s);

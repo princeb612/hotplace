@@ -886,7 +886,6 @@ return_t tls_advisor::select_tls12_server_signature_identity(tls_session* sessio
     return ret;
 }
 
-
 return_t tls_advisor::select_tls13_server_signature_identity(tls_session* session, std::shared_ptr<const tls13_server_signature_identity_t>& identity) {
     return_t ret = errorcode_t::handshake_failure;
     identity.reset();

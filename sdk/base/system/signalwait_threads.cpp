@@ -18,7 +18,8 @@
 
 namespace hotplace {
 
-signalwait_threads::signalwait_threads() : _capacity(0), _thread_callback_routine(nullptr), _signal_callback_routine(nullptr), _thread_callback_param(nullptr), _failed(false) {}
+signalwait_threads::signalwait_threads()
+    : _capacity(0), _thread_callback_routine(nullptr), _signal_callback_routine(nullptr), _thread_callback_param(nullptr), _failed(false) {}
 
 signalwait_threads::~signalwait_threads() { signal_and_wait_all(); }
 

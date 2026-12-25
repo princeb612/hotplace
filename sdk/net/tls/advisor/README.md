@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -87,6 +87,31 @@ negotiable groups and key shares
 ```
 
 The shared advisor is a policy/metadata service, not a per-listener cryptographic context. A Trial builder that changes the TLS group policy changes the shared tls_advisor policy used by other Trial sessions as well. Do not infer per-socket isolation from the fact that a builder method supplied the setting.
+
+### TLS 1.3 server signing identity
+
+For TLS 1.3 server authentication, `select_tls13_server_signature_identity()` walks the peer's ClientHello `signature_algorithms` list in its offered order. For each scheme it searches session-associated and advisor-registered signing keys, filters them by key/scheme compatibility, and locates a leaf certificate matching the selected private key.
+
+```text
+peer SignatureScheme order
+          |
+          v
+find compatible private key
+          |
+          v
+find certificate for that key
+          |
+          v
+publish scheme + key + certificate
+          |
+          v
+tls_session pins the first identity
+          |
+          +--> Certificate
+          +--> CertificateVerify
+```
+
+The advisor performs candidate selection; the Session owns the pinned identity for that handshake. Certificate and CertificateVerify therefore use the same certificate/key/scheme tuple. TLS 1.2 server identity selection remains a separate path.
 
 ### Hybrid groups and component metadata
 

@@ -57,7 +57,11 @@ class HOTPLACE_NET_API http_client {
     http_client& set_url(const url_info_t& url_info);
     /** @brief Set the transport wait timeout in milliseconds. */
     http_client& set_wto(uint32 milliseconds);
-    /** @brief Issue a request to a URL and return a referenced parsed response. */
+    /**
+     * @brief Issue a request to a URL and return a referenced parsed response.
+     * @details The URL fragment is not transmitted in the HTTP request-target;
+     *          escaped path and query octets retain their original spelling.
+     */
     http_client& request(const std::string& url, http_response** response);
     /** @brief Send a caller-composed request using the currently configured URL. */
     http_client& request(http_request& request, http_response** response);

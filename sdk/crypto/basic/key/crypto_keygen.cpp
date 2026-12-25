@@ -154,9 +154,7 @@ crypto_keygen& crypto_keygen::build() {
         return ret;
     };
 
-    auto replace_existing = [&]() -> void {
-        _key->remove_nid(_desc.get_kid_cstr(), nid, static_cast<crypto_use_t>(_desc.get_use()));
-    };
+    auto replace_existing = [&]() -> void { _key->remove_nid(_desc.get_kid_cstr(), nid, static_cast<crypto_use_t>(_desc.get_use())); };
 
     bool check = false;
     switch (kty) {

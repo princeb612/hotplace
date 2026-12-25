@@ -65,8 +65,8 @@ class HOTPLACE_NET_API http2_frame {
      * @param[in] size - (size_t) size of binary stream
      * @param[in] v - (std::function<void(const std::string&, const std::string&)>)
      */
-    virtual void read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v);
-    virtual void read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v);
+    virtual return_t read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v);
+    virtual return_t read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v);
     /**
      * @brief   write header
      * @param[out] frag - (binary_t&)

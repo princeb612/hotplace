@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1105                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -51,12 +51,40 @@ server_socket_builder
 network_server
   │ accept/event handling and session hand-off
   ▼
-network_session / network_stream / protocol
+network_session
+  ▼
+network_wire_stream (raw TCP bytes)
+  ▼
+OpenSSL Adapter (BIO / SSL)
+  ▼
+network_stream (cleartext)
+  ▼
+shared network_protocol / protocol_stream
 ```
 
 The adapter is the configuration/factory boundary; `network_server` owns the broader server lifecycle and event/session orchestration. For HTTP, `http_server_builder` chooses and configures the adapter, while the HTTP server supplies protocol-level behavior above the network layer.
 
-### 3.3 ALPN boundary
+### 3.3 TLS stream I/O and the Wire FIFO
+
+After the blocking OpenSSL accept handshake completes, the TLS socket switches its SSL object to memory BIOs for the event-driven application-data path. Inbound TCP bytes are fed to the BIO by `server_socket::read_wire()`; `SSL_read()` produces cleartext that `server_socket::transfer_wire_read()` places in the Network Stream Read Queue.
+
+For outbound application data, `openssl_tls::send_buffered()` calls `SSL_write()`, drains the generated ciphertext from the write BIO, and appends it to the socket context's `network_wire_stream` Send Queue. `flush_send()` advances the native TCP send and preserves any unsent suffix for a later continuation. Thus TLS record construction and native socket transmission are separate steps.
+
+```text
+TCP receive -> Wire Read Queue -> BIO -> SSL_read -> Network Read Queue
+
+Application data -> SSL_write -> ciphertext -> Wire Send Queue
+                                            |
+                                            v
+                                      flush_send()
+                                            |
+                                            v
+                                         TCP send
+```
+
+This queued path describes OpenSSL TLS over TCP. DTLS remains datagram-oriented and uses its peer-address-aware socket operations.
+
+### 3.4 ALPN boundary
 
 The current adapter implementation explicitly handles `h2` by enabling HTTP/2 ALPN on the TLS server socket context. Other protocol strings return `not_supported`. Do not describe this method as a general arbitrary-ALPN registry without checking the implementation.
 

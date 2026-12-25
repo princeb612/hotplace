@@ -50,6 +50,38 @@ void testcase_http1_message_semantics() {
     {
         const std::string wire =
             "POST /upload HTTP/1.1\r\n"
+            "Content-Length: 1\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "\r\n"
+            "4\r\nWiki\r\n"
+            "5\r\npedia\r\n"
+            "0\r\n\r\n";
+        http_request request;
+        const return_t ret = request.open(wire);
+        const bool valid = (errorcode_t::success == ret) && ("Wikipedia" == request.get_content());
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                        "request semantic body follows chunked framing instead of a conflicting Content-Length");
+    }
+
+    {
+        const std::string wire =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Length: 1\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "\r\n"
+            "4\r\nWiki\r\n"
+            "5\r\npedia\r\n"
+            "0\r\n\r\n";
+        http_response response;
+        const return_t ret = response.open(wire);
+        const bool valid = (errorcode_t::success == ret) && ("Wikipedia" == std::string(response.content(), response.content_size()));
+        _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
+                        "response semantic body follows chunked framing instead of a conflicting Content-Length");
+    }
+
+    {
+        const std::string wire =
+            "POST /upload HTTP/1.1\r\n"
             "Transfer-Encoding: gzip, chunked\r\n"
             "\r\n"
             "0\r\n\r\n";

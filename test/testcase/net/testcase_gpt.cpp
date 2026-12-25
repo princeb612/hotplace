@@ -6,6 +6,7 @@
  * @desc   Test group dispatcher.
  */
 
+#include "gpt/http1/testcase_gpt_http_bearer_syntax.hpp"
 #include "sample.hpp"
 
 void testcase_server_socket_adapter();
@@ -23,9 +24,17 @@ void testcase_network_epoll_fd_reuse();
 
 // HTTP
 void testcase_http1_message_framing();
+void testcase_gpt_http_header_folding();
 void testcase_http1_message_semantics();
+void testcase_gpt_http_header_fields();
+void testcase_gpt_http_authentication();
 void testcase_http1_client_server_loopback();
+void testcase_http_digest_uri_binding();
+void testcase_gpt_http_digest_directives();
+void testcase_gpt_http_oauth_authorization_code();
+void testcase_gpt_http_oauth_token_response();
 void testcase_http2_frame();
+void testcase_http2_request_message();
 
 void testcase_gpt() {
     testcase_server_socket_adapter();
@@ -44,7 +53,16 @@ void testcase_gpt() {
 #endif
 
     testcase_http1_message_framing();
+    testcase_gpt_http_header_folding();
     testcase_http1_message_semantics();
+    testcase_gpt_http_header_fields();
+    testcase_gpt_http_authentication();
+    testcase_gpt_http_bearer_syntax();
     testcase_http1_client_server_loopback();
+    testcase_http_digest_uri_binding();
+    testcase_gpt_http_digest_directives();
+    testcase_gpt_http_oauth_authorization_code();
+    testcase_gpt_http_oauth_token_response();
     testcase_http2_frame();
+    testcase_http2_request_message();
 }

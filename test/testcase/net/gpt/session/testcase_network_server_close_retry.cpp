@@ -30,10 +30,9 @@
 #include <ws2tcpip.h>
 #endif
 
+#include "../network_server_lifecycle_test_support.hpp"
 #include "../network_server_loopback.hpp"
 #include "../network_session_test_support.hpp"
-
-#include "../network_server_lifecycle_test_support.hpp"
 static return_t test_network_server_listener_close_failure_is_retryable() {
     network_server_shutdown_test_state state;
     state.fail_listener_close_once.store(true);
@@ -116,13 +115,12 @@ static return_t test_network_server_close_retry_does_not_redeliver_disconnect() 
 
     if (valid) {
         ret = server.close(handle);
-        valid = (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == retry_state.calls.load()) &&
-                (1 == state.disconnect_callback_count.load());
+        valid = (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == retry_state.calls.load()) && (1 == state.disconnect_callback_count.load());
     }
     if (valid) {
         ret = server.close(handle);
-        valid = (errorcode_t::success == ret) && (2 == retry_state.calls.load()) && (1 == state.disconnect_callback_count.load()) &&
-                (1 == state.listener_close_count.load());
+        valid =
+            (errorcode_t::success == ret) && (2 == retry_state.calls.load()) && (1 == state.disconnect_callback_count.load()) && (1 == state.listener_close_count.load());
         handle = nullptr;
     }
 
@@ -150,19 +148,13 @@ struct network_server_close_retry_thread_state {
     std::atomic<bool> close_completed;
     std::atomic<int32_t> close_result;
 
-    network_server_close_retry_thread_state(network_server* server_object, network_multiplexer_context_t** context_handle,
-                                            network_server_shutdown_test_state* state)
-        : server(server_object),
-          handle(context_handle),
-          server_state(state),
-          close_completed(false),
-          close_result((int32_t)errorcode_t::unexpected) {}
+    network_server_close_retry_thread_state(network_server* server_object, network_multiplexer_context_t** context_handle, network_server_shutdown_test_state* state)
+        : server(server_object), handle(context_handle), server_state(state), close_completed(false), close_result((int32_t)errorcode_t::unexpected) {}
 };
 
 static return_t network_server_close_retry_thread(void* parameter) {
     network_server_close_retry_thread_state* state = static_cast<network_server_close_retry_thread_state*>(parameter);
-    if ((nullptr == state) || (nullptr == state->server) || (nullptr == state->handle) || (nullptr == *state->handle) ||
-        (nullptr == state->server_state)) {
+    if ((nullptr == state) || (nullptr == state->server) || (nullptr == state->handle) || (nullptr == *state->handle) || (nullptr == state->server_state)) {
         return errorcode_t::invalid_parameter;
     }
 
@@ -240,8 +232,8 @@ static return_t test_network_server_close_retry_preserves_session_drain_set() {
     }
     if (valid) {
         ret = server.close(handle);
-        valid = (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == retry_state.calls.load()) &&
-                (1 == state.disconnect_callback_count.load()) && (0 == state.accepted_context_close_count.load());
+        valid = (errorcode_t::unexpected == ret) && (nullptr != handle) && (1 == retry_state.calls.load()) && (1 == state.disconnect_callback_count.load()) &&
+                (0 == state.accepted_context_close_count.load());
     }
 
     if (valid) {
@@ -253,9 +245,7 @@ static return_t test_network_server_close_retry_preserves_session_drain_set() {
             valid = valid && (errorcode_t::success == close_thread_state.started.wait(5000));
             critical_section_guard critical_guard(state.lock, false);
             std::unique_lock<critical_section_guard> guard(critical_guard);
-            bool completed_early = state.changed.wait_for(guard, std::chrono::milliseconds(100), [&]() {
-                return close_thread_state.close_completed.load();
-            });
+            bool completed_early = state.changed.wait_for(guard, std::chrono::milliseconds(100), [&]() { return close_thread_state.close_completed.load(); });
             valid = valid && (false == completed_early) && (0 == state.accepted_context_close_count.load());
             guard.unlock();
             if (session_operation_pinned) {
@@ -264,8 +254,7 @@ static return_t test_network_server_close_retry_preserves_session_drain_set() {
             }
             return_t join_ret = closer.join();
             return_t close_thread_result = errorcode_t::unexpected;
-            valid = valid && (errorcode_t::success == join_ret) && closer.get_result(&close_thread_result) &&
-                    (errorcode_t::success == close_thread_result);
+            valid = valid && (errorcode_t::success == join_ret) && closer.get_result(&close_thread_result) && (errorcode_t::success == close_thread_result);
         }
     }
 
@@ -277,8 +266,7 @@ static return_t test_network_server_close_retry_preserves_session_drain_set() {
         if (errorcode_t::success == (return_t)close_thread_state.close_result.load()) {
             handle = nullptr;
         }
-        valid = valid && close_thread_state.close_completed.load() &&
-                (errorcode_t::success == (return_t)close_thread_state.close_result.load());
+        valid = valid && close_thread_state.close_completed.load() && (errorcode_t::success == (return_t)close_thread_state.close_result.load());
     }
 
     if (retained_session) {
@@ -292,8 +280,8 @@ static return_t test_network_server_close_retry_preserves_session_drain_set() {
     }
 
     network_server_shutdown_close_client(client);
-    valid = valid && (2 == retry_state.calls.load()) && (1 == state.disconnect_callback_count.load()) &&
-            (1 == state.accepted_context_close_count.load()) && (1 == state.listener_close_count.load());
+    valid = valid && (2 == retry_state.calls.load()) && (1 == state.disconnect_callback_count.load()) && (1 == state.accepted_context_close_count.load()) &&
+            (1 == state.listener_close_count.load());
     int protocol_release = protocol->release();
     valid = valid && (0 == protocol_release) && (1 == state.protocol_destroy_count.load());
     server_socket->release();
@@ -326,8 +314,8 @@ static return_t test_network_server_final_multiplexer_close_is_retryable() {
         if (errorcode_t::success == ret) {
             handle = nullptr;
         }
-        valid = (errorcode_t::invalid_context == ret) && (nullptr != handle) &&
-                (1 == state.listener_close_count.load()) && (0 == state.server_socket_destroy_count.load());
+        valid =
+            (errorcode_t::invalid_context == ret) && (nullptr != handle) && (1 == state.listener_close_count.load()) && (0 == state.server_socket_destroy_count.load());
     }
 
     if (caller_reference) {
@@ -421,7 +409,6 @@ static return_t test_network_server_final_resource_teardown() {
                     "final teardown closes the listener once, joins partially stopped workers, and releases context-owned references before caller references");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
-
 
 void testcase_network_server_close_retry() {
     _test_case.begin("network server close retry");

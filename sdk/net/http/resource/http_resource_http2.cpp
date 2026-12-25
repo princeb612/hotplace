@@ -18,6 +18,16 @@ namespace hotplace {
 namespace net {
 
 void http_resource::doload_resources_h2() {
+    if (_header_multiplicity.empty()) {
+        _header_multiplicity.emplace(":authority", http_header_multiplicity_t::singleton);
+        _header_multiplicity.emplace(":method", http_header_multiplicity_t::singleton);
+        _header_multiplicity.emplace(":path", http_header_multiplicity_t::singleton);
+        _header_multiplicity.emplace(":scheme", http_header_multiplicity_t::singleton);
+        _header_multiplicity.emplace(":status", http_header_multiplicity_t::singleton);
+        _header_multiplicity.emplace(":protocol", http_header_multiplicity_t::singleton);
+        _header_multiplicity.emplace("host", http_header_multiplicity_t::singleton);
+    }
+
     if (_h2_frame_names.empty()) {
         _h2_frame_names.emplace(h2_frame_t::h2_frame_data, "DATA");
         _h2_frame_names.emplace(h2_frame_t::h2_frame_headers, "HEADERS");

@@ -11,9 +11,8 @@
 
 #include <atomic>
 #include <chrono>
-#include <string>
-
 #include <hotplace/test/test.hpp>
+#include <string>
 
 namespace hotplace {
 class thread_test_access {
@@ -72,12 +71,8 @@ class network_server_test_access {
     }
 #endif
 #if defined __linux__
-    static void pin_session_operation_context(network_multiplexer_context_t* context) {
-        network_server::pin_session_operation_context(context);
-    }
-    static void release_session_operation_context(network_multiplexer_context_t* context) {
-        network_server::release_session_operation_context(context);
-    }
+    static void pin_session_operation_context(network_multiplexer_context_t* context) { network_server::pin_session_operation_context(context); }
+    static void release_session_operation_context(network_multiplexer_context_t* context) { network_server::release_session_operation_context(context); }
 #endif
 };
 class network_session_lifecycle_test_access {
@@ -133,7 +128,8 @@ class network_session_lifecycle_test_access {
     static void complete_io_operation(network_session* session) { session->complete_io_operation(); }
     static bool begin_retirement(network_session* session) { return session->begin_retirement(); }
     static void retire_socket_context(network_session* session) { session->retire_socket_context(); }
-    /* Advance peer idle timestamps without sleeping in lifecycle tests. Call only when no producer updates last_activity; an in-flight parser may remain pinned while the map lock protects peer lookup. */
+    /* Advance peer idle timestamps without sleeping in lifecycle tests. Call only when no producer updates last_activity; an in-flight parser may remain pinned while the
+     * map lock protects peer lookup. */
     static void age_datagram_peers(network_session* session) {
         if (nullptr == session) {
             return;
@@ -145,9 +141,7 @@ class network_session_lifecycle_test_access {
             item.second->last_activity = now - idle_age;
         }
     }
-    static callback_dispatch_guard lock_callback_dispatch(network_session* session) {
-        return callback_dispatch_guard(session->_callback_dispatch_lock);
-    }
+    static callback_dispatch_guard lock_callback_dispatch(network_session* session) { return callback_dispatch_guard(session->_callback_dispatch_lock); }
 };
 #if defined _WIN32 || defined _WIN64
 class network_session_iocp_test_access {
@@ -195,7 +189,6 @@ class network_session_lifetime_test_socket : public server_socket {
     int _socket_type;
     uint32* _close_count;
 };
-
 
 class network_server_shutdown_protocol : public network_protocol {
    public:

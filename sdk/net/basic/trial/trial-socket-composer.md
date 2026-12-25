@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -95,6 +95,8 @@ The QUIC client path is separate. It places ClientHello in CRYPTO data inside an
 
 ClientHello customization is exposed through `set_client_hello_configure(...)`, which must be configured before handshake status advances. The callback edits the constructed handshake object; it does not take over record serialization or transport publication. The construction order is significant: standard extensions are added first, the optional RFC 9973 type-33 marker is added when that external-PSK certificate-authentication profile is enabled and eligible, the application callback runs, and `pre_shared_key` is appended last as required by TLS 1.3. The same callback runs for ClientHello2 after HRR; the retry uses the retained emitted-PSK snapshot and recalculates the binder for the HRR transcript rather than treating a mutable PSK store as the source of truth.
 
+The `supported_groups` and `key_share` offers are also filtered by the requested protocol-version range. Legacy Brainpool identifiers are retained only when the range includes TLS 1.2; TLS 1.3-specific Brainpool identifiers, FFDHE groups, and PQC groups are offered only when TLS 1.3 is in range. FFDHE is not offered for TLS/DTLS 1.2, where RFC 10015 prohibits the FFDHE cipher-suite family. The PQC preference list is compiled only for OpenSSL 3.5-or-newer builds, and the selected groups must still pass local capability and group-policy checks.
+
 ### 3.2 Server handshake flow
 
 `tls_composer::session_status_changed(status, from_server, timeout, callback)` is the server-side entry point when the parser advances session state.
@@ -162,7 +164,7 @@ These are deliberately direct construction exercises: they isolate message/recor
 
 ### 3.3 Callback and lifetime boundary
 
-The composer callback is the hand-off for already encoded output. TLS passes record bytes; DTLS delegates record fragmentation/publication; QUIC delegates packet/frame construction. The callback's caller decides how bytes are sent. Keep three independently traceable paths in mind: socket I/O, session-status advancement, and record/packet publication.
+The composer callback is the hand-off for already encoded output. TLS passes record bytes; DTLS delegates record fragmentation/publication; QUIC delegates packet/frame construction. On a server-managed TLS Session, the Trial socket transfers serialized output into the Session's `network_wire_stream` Send Queue; Network Server owns native send progression and completion. Standalone or pre-Session use retains the adapter-local Wire flush path. DTLS and QUIC keep their datagram/packet publication paths. Keep three independently traceable paths in mind: socket I/O, session-status advancement, and record/packet publication.
 
 ### 3.4 TLS 1.3 post-handshake authentication
 
@@ -324,5 +326,3 @@ After HelloRetryRequest, ClientHello2 must use the retained ClientHello1 offer p
 ## 5. References
 No external references are currently listed.
 
-## Developer Notes
-The `trial` prefix marks an experimental composition path, not guaranteed feature parity with OpenSSL. Review a concrete handshake by following the receive path and state update as carefully as the outgoing composer flight.

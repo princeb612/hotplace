@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -19,7 +19,7 @@
 - `basic_socket`, `client_socket`, `server_socket` define the common socket contracts.
 - `naive/` implements direct TCP/UDP transport.
 - `openssl/` integrates TLS/DTLS through OpenSSL.
-- `trial/` composes socket I/O, producer/consumer buffering, protocol session state, and handshake publication.
+- `trial/` composes socket I/O, producer/consumer buffering, TLS Session/protection state, and handshake publication.
 - `ipaddr/` provides address-based access-control rules.
 
 These backends share some interfaces, but TCP/TLS stream I/O, UDP/DTLS datagram I/O, and QUIC packet processing are not interchangeable.
@@ -35,7 +35,7 @@ These backends share some interfaces, but TCP/TLS stream I/O, UDP/DTLS datagram 
 | `basic_socket` | Socket type, TLS capability, scheme bits and object reference count |
 | `client_socket` | Client endpoint operations: open/connect, stream read/send, datagram receive/send and close |
 | `server_socket` | Listener operations: open/bind/listen, accept and server-side I/O |
-| `server_socket_adapter` | Maps a requested scheme to a backend-qualified scheme; adapter-level startup/shutdown integration |
+| `server_socket_adapter` | Maps schemes and owns registered backend sockets; returned socket pointers are borrowed, and startup/lookup/shutdown for one scheme must be externally serialized |
 | `server_socket_builder` | Uses scheme and supplied configuration to construct/configure the concrete server socket |
 | `ipaddr_acl` | Independent address-rule set and whitelist/blacklist policy; not socket state |
 
@@ -92,7 +92,16 @@ openssl_server_socket_adapter     trial_server_socket_adapter
           listener / accept / event handling
                         |
                         v
-          network_session / network_stream / protocol
+          network_session
+              |
+              v
+          network_wire_stream
+              |
+              v
+          Plain / TLS Adapter
+              |
+              v
+          network_stream -> network_protocol -> protocol_stream
 ```
 
 The two adapters implement the same adapter contract but deliberately expose different scheme support:
@@ -102,13 +111,15 @@ The two adapters implement the same adapter contract but deliberately expose dif
 | `openssl_server_socket_adapter` | yes | yes | no | no |
 | `trial_server_socket_adapter` | yes | yes | yes | yes |
 
-The adapter maps and manages backend-qualified server sockets. `server_socket_builder::build()` creates the concrete `server_socket`; `network_server` still owns listener events, accept processing and session hand-off. None of these selection steps makes the adapter itself the TLS handshake engine or application protocol.
+The adapter maps and manages backend-qualified server sockets. `server_socket_builder::build()` creates the concrete `server_socket`; `network_server` still owns listener events, accept processing and session hand-off. The pointer returned by `get_server_socket()` is borrowed: keep the adapter/scheme alive and serialize its use against `shutdown()`. None of these selection steps makes the adapter itself the TLS handshake engine or application protocol.
 
 ### 3.2 Backend-specific transport path
 
 - **naive:** TCP reads/writes an ordered byte stream; UDP sends/receives discrete datagrams and may carry a peer address.
 - **OpenSSL:** TCP is paired with TLS; UDP is paired with DTLS. The OpenSSL socket/context owns secure transport operations.
-- **trial:** socket I/O and producer/consumer buffering feed session processing. Session status changes drive `tls_composer`, which publishes TLS records, DTLS records or QUIC packets depending on the path.
+- **OpenSSL TLS:** after the accept handshake, SSL memory BIOs separate record processing from TCP I/O. `SSL_write()` output is queued as ciphertext in `network_wire_stream`; inbound Wire bytes are passed through the BIO and `SSL_read()` produces cleartext for the Network Stream.
+- **Trial:** socket I/O and producer/consumer buffering feed session processing. Session status changes drive `tls_composer`, which publishes TLS records, DTLS records or QUIC packets depending on the path. For a server-managed TLS Session, serialized output is handed to the Session's Wire queue and progressed by Network Server; standalone/pre-Session use retains the adapter's synchronous Wire flush path.
+- **Plain TCP:** `prepare_send()` queues the unchanged application bytes in the same Wire FIFO; `flush_send()` advances the native send and retains a partial-send suffix. UDP and DTLS retain datagram-oriented send paths.
 - **QUIC:** uses UDP as its datagram carrier, but its packet/frame layer and TLS 1.3 handshake integration are distinct from DTLS.
 
 ### 3.3 Address admission is a separate policy step
@@ -162,7 +173,7 @@ This is the useful usage example for the socket abstraction: the caller chooses 
 ## 5. References
 No external references are currently listed.
 
-## Developer Notes
+## Additional study notes
 ### Class-family orientation
 
 This is a compact orientation map, not a UML inheritance claim.

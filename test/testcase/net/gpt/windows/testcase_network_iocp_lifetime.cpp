@@ -14,7 +14,6 @@
 #include <hotplace/test/testcase/net/sample.hpp>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 
 namespace hotplace {
@@ -455,8 +454,8 @@ static return_t test_network_session_iocp_retirement_blocks_rearm() {
 }
 
 struct network_session_iocp_send_test_state {
-    std::mutex lock;
-    std::condition_variable changed;
+    critical_section lock;
+    std::condition_variable_any changed;
     uint16 port;
     SOCKET listen_socket;
     size_t accepted_close_count;
@@ -514,6 +513,56 @@ struct network_session_iocp_send_test_state {
           second_send(errorcode_t::unexpected) {}
 };
 
+struct network_session_iocp_lifetime_worker_state {
+    enum operation_t { send_application_data, close_server } operation;
+    network_session* session{nullptr};
+    network_server* server{nullptr};
+    network_multiplexer_context_t* handle{nullptr};
+    network_session_iocp_send_test_state* test_state{nullptr};
+    std::atomic<int32_t>* close_result{nullptr};
+    std::atomic<bool>* close_started{nullptr};
+    std::atomic<bool>* close_completed{nullptr};
+};
+
+static return_t network_session_iocp_lifetime_worker(void* parameter) {
+    network_session_iocp_lifetime_worker_state* state = static_cast<network_session_iocp_lifetime_worker_state*>(parameter);
+    if ((nullptr == state) || (nullptr == state->test_state)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    if (network_session_iocp_lifetime_worker_state::send_application_data == state->operation) {
+        if (nullptr == state->session) {
+            return errorcode_t::invalid_parameter;
+        }
+        return_t ret = state->session->send("R", 1);
+        {
+            critical_section_guard guard(state->test_state->lock);
+            state->test_state->first_send = ret;
+            state->test_state->send_called = true;
+        }
+        state->test_state->changed.notify_all();
+        return ret;
+    }
+
+    if ((nullptr == state->server) || (nullptr == state->handle) || (nullptr == state->close_result) || (nullptr == state->close_started) ||
+        (nullptr == state->close_completed)) {
+        return errorcode_t::invalid_parameter;
+    }
+    {
+        critical_section_guard guard(state->test_state->lock);
+        state->close_started->store(true);
+    }
+    state->test_state->changed.notify_all();
+    return_t ret = state->server->close(state->handle);
+    state->close_result->store((int32_t)ret);
+    {
+        critical_section_guard guard(state->test_state->lock);
+        state->close_completed->store(true);
+    }
+    state->test_state->changed.notify_all();
+    return ret;
+}
+
 class network_session_iocp_send_test_socket : public naive_tcp_server_socket {
    public:
     explicit network_session_iocp_send_test_socket(network_session_iocp_send_test_state* state) : _state(state) {}
@@ -535,7 +584,7 @@ class network_session_iocp_send_test_socket : public naive_tcp_server_socket {
 
     return_t close(socket_context_t* handle) override {
         if (handle && (handle->fd != _state->listen_socket)) {
-            std::lock_guard<std::mutex> guard(_state->lock);
+            critical_section_guard guard(_state->lock);
             ++_state->accepted_close_count;
             _state->changed.notify_all();
         }
@@ -578,17 +627,17 @@ static return_t network_session_iocp_send_test_callback(uint32 type, uint32 data
     }
 
     if (multiplexer_event_type_t::mux_connect == type) {
-        std::lock_guard<std::mutex> guard(state->lock);
+        critical_section_guard guard(state->lock);
         state->connected = true;
         state->changed.notify_all();
     } else if (multiplexer_event_type_t::mux_disconnect == type) {
-        std::lock_guard<std::mutex> guard(state->lock);
+        critical_section_guard guard(state->lock);
         ++state->disconnect_count;
         state->changed.notify_all();
     } else if (multiplexer_event_type_t::mux_read == type) {
         network_session* session_object = data_array ? static_cast<network_session*>(data_array[3]) : nullptr;
         if (session_object && state->external_send_mode) {
-            std::lock_guard<std::mutex> guard(state->lock);
+            critical_section_guard guard(state->lock);
             if (nullptr == state->retained_session) {
                 session_object->addref();
                 state->retained_session = session_object;
@@ -655,7 +704,7 @@ static return_t network_session_iocp_send_test_callback(uint32 type, uint32 data
                     second = session_object->send("", 0);
                 }
             }
-            std::lock_guard<std::mutex> guard(state->lock);
+            critical_section_guard guard(state->lock);
             state->first_send = first;
             state->second_send = second;
             state->send_pending = send_pending;
@@ -676,7 +725,8 @@ static void network_session_iocp_send_prepare_gate(void* parameter) {
         return;
     }
 
-    std::unique_lock<std::mutex> guard(state->lock);
+    critical_section_guard critical_guard(state->lock, false);
+    std::unique_lock<critical_section_guard> guard(critical_guard);
     state->prepare_gate_entered = true;
     state->changed.notify_all();
     bool released = state->changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state->prepare_gate_release; });
@@ -690,7 +740,8 @@ static void network_session_iocp_send_completion_gate(void* parameter) {
         return;
     }
 
-    std::unique_lock<std::mutex> guard(state->lock);
+    critical_section_guard critical_guard(state->lock, false);
+    std::unique_lock<critical_section_guard> guard(critical_guard);
     state->completion_gate_entered = true;
     state->changed.notify_all();
     bool released = state->changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state->completion_gate_release; });
@@ -747,7 +798,8 @@ static return_t test_network_session_iocp_async_send_fifo(network_protocol_send_
 
     if (valid) {
         failure_stage = "server.accept";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.connected; });
     }
     if (valid) {
@@ -756,7 +808,8 @@ static return_t test_network_session_iocp_async_send_fifo(network_protocol_send_
     }
     if (valid) {
         failure_stage = "callback.output-submit";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         bool callback_completed = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.send_called; });
         valid = callback_completed && (errorcode_t::success == state.first_send) && (errorcode_t::success == state.second_send);
         if (false == valid) {
@@ -806,7 +859,7 @@ static return_t test_network_session_iocp_async_send_fifo(network_protocol_send_
     server_socket->release();
 
     std::string description = (expect_close ? ((protocol_send_abort == disposition) ? "IOCP abort retires the Session without sending staged plaintext"
-                                                                                      : "IOCP close-after-flush drains ordered output before Session retirement")
+                                                                                    : "IOCP close-after-flush drains ordered output before Session retirement")
                                             : "IOCP Send submits one stable FIFO head and advances to the next queued application write in order");
     if (false == valid) {
         description += " [failed at ";
@@ -874,7 +927,8 @@ static return_t test_network_session_iocp_control_completion_fails_barrier(bool 
     }
     if (valid) {
         failure_stage = "server.accept";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.connected; });
     }
     if (valid) {
@@ -883,7 +937,8 @@ static return_t test_network_session_iocp_control_completion_fails_barrier(bool 
     }
     if (valid) {
         failure_stage = "callback.zero-byte-completion";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.send_called; }) && (errorcode_t::disconnect == state.first_send) &&
                 (errorcode_t::disconnect == state.second_send) && (1 == state.disconnect_count);
     }
@@ -896,7 +951,7 @@ static return_t test_network_session_iocp_control_completion_fails_barrier(bool 
 
     size_t accepted_close_count = 0;
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         accepted_close_count = state.accepted_close_count;
     }
     valid = valid && (1 == accepted_close_count);
@@ -974,7 +1029,8 @@ static return_t test_network_session_iocp_immediate_send_submission_failure() {
     }
     if (valid) {
         failure_stage = "server.accept";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.connected; });
     }
     if (valid) {
@@ -983,7 +1039,8 @@ static return_t test_network_session_iocp_immediate_send_submission_failure() {
     }
     if (valid) {
         failure_stage = "callback.immediate-submit-failure";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.send_called && (1 == state.disconnect_count); }) &&
                 (WSAESHUTDOWN == state.first_send.code);
     }
@@ -996,7 +1053,7 @@ static return_t test_network_session_iocp_immediate_send_submission_failure() {
 
     size_t accepted_close_count = 0;
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         accepted_close_count = state.accepted_close_count;
     }
     valid = valid && (1 == accepted_close_count);
@@ -1034,8 +1091,19 @@ static return_t test_network_session_iocp_send_shutdown_during_preparation() {
     std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
     std::atomic<bool> close_started(false);
     std::atomic<bool> close_completed(false);
-    std::thread sender;
-    std::thread closer;
+    network_session_iocp_lifetime_worker_state sender_state = {};
+    sender_state.operation = network_session_iocp_lifetime_worker_state::send_application_data;
+    sender_state.test_state = &state;
+    network_session_iocp_lifetime_worker_state closer_state = {};
+    closer_state.operation = network_session_iocp_lifetime_worker_state::close_server;
+    closer_state.server = &server;
+    closer_state.test_state = &state;
+    closer_state.close_result = &close_result;
+    closer_state.close_started = &close_started;
+    closer_state.close_completed = &close_completed;
+    hotplace::thread sender(network_session_iocp_lifetime_worker, &sender_state);
+    bool sender_started = false;
+    bool closer_started = false;
     bool valid = true;
     const char* failure_stage = "server.open";
 
@@ -1076,7 +1144,8 @@ static return_t test_network_session_iocp_send_shutdown_during_preparation() {
     }
     if (valid) {
         failure_stage = "server.accept";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.connected; });
     }
     if (valid) {
@@ -1087,18 +1156,19 @@ static return_t test_network_session_iocp_send_shutdown_during_preparation() {
     network_session* session = nullptr;
     if (valid) {
         failure_stage = "session.capture";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.session_captured; });
         session = state.retained_session;
     }
     if (valid && session) {
-        sender = std::thread([&]() {
-            return_t send_ret = session->send("R", 1);
-            std::lock_guard<std::mutex> guard(state.lock);
-            state.first_send = send_ret;
-            state.send_called = true;
-            state.changed.notify_all();
-        });
+        sender_state.session = session;
+        return_t sender_start = sender.start();
+        sender_started = (errorcode_t::success == sender_start);
+        valid = valid && sender_started;
+        if (false == sender_started) {
+            failure_stage = "sender.start";
+        }
     } else {
         valid = false;
         failure_stage = "session.capture";
@@ -1107,40 +1177,54 @@ static return_t test_network_session_iocp_send_shutdown_during_preparation() {
     bool preparation_entered = false;
     if (valid) {
         failure_stage = "send.prepare-gate";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         preparation_entered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.prepare_gate_entered; });
         valid = preparation_entered;
     }
 
     if (nullptr != handle) {
-        closer = std::thread([&]() {
-            close_started.store(true);
-            return_t close_ret = server.close(handle);
-            close_result.store((int32_t)close_ret);
-            close_completed.store(true);
-            state.changed.notify_all();
-        });
+        closer_state.handle = handle;
+        hotplace::thread closer(network_session_iocp_lifetime_worker, &closer_state);
+        return_t closer_start = closer.start();
+        closer_started = (errorcode_t::success == closer_start);
+        valid = valid && closer_started;
 
-        for (uint32 i = 0; (i < 500) && (false == close_started.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        bool close_start_observed = false;
+        {
+            critical_section_guard critical_guard(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
+            close_start_observed = state.changed.wait_for(guard, std::chrono::milliseconds(500), [&]() { return close_started.load(); });
         }
-        valid = valid && close_started.load();
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        bool close_waited_for_preparation = preparation_entered && (false == close_completed.load());
+        valid = valid && close_start_observed;
+        bool close_completed_early = false;
+        {
+            critical_section_guard critical_guard(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
+            close_completed_early = state.changed.wait_for(guard, std::chrono::milliseconds(50), [&]() { return close_completed.load(); });
+        }
+        bool close_waited_for_preparation = preparation_entered && (false == close_completed_early);
         if (false == close_waited_for_preparation) {
             failure_stage = "shutdown-did-not-wait-for-preparation-lease";
         }
 
         {
-            std::lock_guard<std::mutex> guard(state.lock);
+            critical_section_guard guard(state.lock);
             state.prepare_gate_release = true;
         }
         state.changed.notify_all();
-        if (sender.joinable()) {
-            sender.join();
+        if (sender_started) {
+            return_t sender_join = sender.join();
+            valid = valid && (errorcode_t::success == sender_join);
         }
-        if (closer.joinable()) {
-            closer.join();
+        if (closer_started) {
+            return_t closer_join = closer.join();
+            valid = valid && (errorcode_t::success == closer_join);
+        } else {
+            return_t close_ret = server.close(handle);
+            close_result.store((int32_t)close_ret);
+            close_completed.store(true);
+            valid = valid && (errorcode_t::success == close_ret);
         }
         handle = nullptr;
         valid = valid && close_waited_for_preparation && close_completed.load() && (0 == close_result.load());
@@ -1149,7 +1233,7 @@ static return_t test_network_session_iocp_send_shutdown_during_preparation() {
     size_t accepted_close_count = 0;
     size_t disconnect_count = 0;
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         accepted_close_count = state.accepted_close_count;
         disconnect_count = state.disconnect_count;
     }
@@ -1198,7 +1282,14 @@ static return_t test_network_session_iocp_send_shutdown_cancellation() {
     std::atomic<int32_t> close_result((int32_t)errorcode_t::unexpected);
     std::atomic<bool> close_started(false);
     std::atomic<bool> close_completed(false);
-    std::thread closer;
+    network_session_iocp_lifetime_worker_state closer_state = {};
+    closer_state.operation = network_session_iocp_lifetime_worker_state::close_server;
+    closer_state.server = &server;
+    closer_state.test_state = &state;
+    closer_state.close_result = &close_result;
+    closer_state.close_started = &close_started;
+    closer_state.close_completed = &close_completed;
+    bool closer_started = false;
     bool valid = true;
     const char* failure_stage = "server.open";
 
@@ -1244,7 +1335,8 @@ static return_t test_network_session_iocp_send_shutdown_cancellation() {
     }
     if (valid) {
         failure_stage = "server.accept";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.connected; });
     }
     if (valid) {
@@ -1253,7 +1345,8 @@ static return_t test_network_session_iocp_send_shutdown_cancellation() {
     }
     if (valid) {
         failure_stage = "callback.output-submit";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.send_called; }) && (errorcode_t::success == state.first_send) &&
                 state.send_pending;
         if (false == valid) {
@@ -1262,17 +1355,16 @@ static return_t test_network_session_iocp_send_shutdown_cancellation() {
     }
 
     if (nullptr != handle) {
-        closer = std::thread([&]() {
-            close_started.store(true);
-            return_t close_ret = server.close(handle);
-            close_result.store((int32_t)close_ret);
-            close_completed.store(true);
-            state.changed.notify_all();
-        });
+        closer_state.handle = handle;
+        hotplace::thread closer(network_session_iocp_lifetime_worker, &closer_state);
+        return_t closer_start = closer.start();
+        closer_started = (errorcode_t::success == closer_start);
+        valid = valid && closer_started;
 
         bool completion_entered = false;
         {
-            std::unique_lock<std::mutex> guard(state.lock);
+            critical_section_guard critical_guard(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
             completion_entered = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.completion_gate_entered || close_completed.load(); }) &&
                                  state.completion_gate_entered;
         }
@@ -1281,23 +1373,37 @@ static return_t test_network_session_iocp_send_shutdown_cancellation() {
             failure_stage = "send-completion-gate";
         }
 
-        for (uint32 i = 0; (i < 500) && (false == close_started.load()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        bool close_start_observed = false;
+        {
+            critical_section_guard critical_guard(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
+            close_start_observed = state.changed.wait_for(guard, std::chrono::milliseconds(500), [&]() { return close_started.load(); });
         }
-        valid = valid && close_started.load();
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        bool close_waited_for_completion = completion_entered && (false == close_completed.load());
+        valid = valid && close_start_observed;
+        bool close_completed_early = false;
+        {
+            critical_section_guard critical_guard(state.lock, false);
+            std::unique_lock<critical_section_guard> guard(critical_guard);
+            close_completed_early = state.changed.wait_for(guard, std::chrono::milliseconds(50), [&]() { return close_completed.load(); });
+        }
+        bool close_waited_for_completion = completion_entered && (false == close_completed_early);
         if (false == close_waited_for_completion) {
             failure_stage = "shutdown-did-not-wait-for-send-completion";
         }
 
         {
-            std::lock_guard<std::mutex> guard(state.lock);
+            critical_section_guard guard(state.lock);
             state.completion_gate_release = true;
         }
         state.changed.notify_all();
-        if (closer.joinable()) {
-            closer.join();
+        if (closer_started) {
+            return_t closer_join = closer.join();
+            valid = valid && (errorcode_t::success == closer_join);
+        } else {
+            return_t close_ret = server.close(handle);
+            close_result.store((int32_t)close_ret);
+            close_completed.store(true);
+            valid = valid && (errorcode_t::success == close_ret);
         }
         handle = nullptr;
 
@@ -1307,7 +1413,7 @@ static return_t test_network_session_iocp_send_shutdown_cancellation() {
     size_t accepted_close_count = 0;
     size_t disconnect_count = 0;
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         accepted_close_count = state.accepted_close_count;
         disconnect_count = state.disconnect_count;
     }
@@ -1401,7 +1507,8 @@ static return_t test_network_session_iocp_abort_while_send_pending() {
     }
     if (valid) {
         failure_stage = "server.accept";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         valid = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.connected; });
     }
     if (valid) {
@@ -1410,7 +1517,8 @@ static return_t test_network_session_iocp_abort_while_send_pending() {
     }
     if (valid) {
         failure_stage = "callback.output-timeout";
-        std::unique_lock<std::mutex> guard(state.lock);
+        critical_section_guard critical_guard(state.lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         bool callback_ready = state.changed.wait_for(guard, std::chrono::seconds(5), [&]() { return state.send_called; });
         if (callback_ready) {
             if (errorcode_t::success != state.first_send) {
@@ -1474,7 +1582,7 @@ static return_t test_network_session_iocp_abort_while_send_pending() {
 
     size_t accepted_close_count = 0;
     {
-        std::lock_guard<std::mutex> guard(state.lock);
+        critical_section_guard guard(state.lock);
         accepted_close_count = state.accepted_close_count;
     }
     valid = valid && (1 == accepted_close_count);

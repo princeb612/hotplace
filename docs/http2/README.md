@@ -1,8 +1,8 @@
 # HTTP/2
 
-**Edition 1 · Revision 1132**
+**Edition 1 · Revision 1156**
 
-> Source base : Revision 1132
+> Source base : Revision 1156
 
 [← Document Guide](../guide/document-guide.md) · [Project document map](../README.md) · [HPACK](../hpack/README.md)
 
@@ -305,3 +305,31 @@ PCAPNG belongs to the observation/reproduction boundary; HTTP/2 remains responsi
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
 ```
+
+
+## Request message fields, DATA length, and trailers
+
+An HTTP/2 request message is assembled across frames on one stream. The initial HEADERS field section establishes the request fields; DATA frames contribute application content octets; a later HEADERS field section, optionally extended by CONTINUATION frames, can carry trailers. The trailer section is not merged into the initial request header collection.
+
+```text
+Stream N
+  |
+  +-- initial HEADERS / CONTINUATION
+  |      +-- request pseudo-fields and ordinary fields
+  |      +-- optional Content-Length declaration
+  |
+  +-- DATA (zero or more)
+  |      +-- count data octets, excluding Pad Length and padding
+  |
+  +-- trailing HEADERS / CONTINUATION (optional)
+  |      +-- separate trailer field collection
+  |      +-- wait for END_HEADERS before publishing the request
+  |
+  +-- END_STREAM
+         +-- declared length matches -> publish request
+         +-- mismatch -> RST_STREAM / PROTOCOL_ERROR
+```
+
+For an inbound request, a present Content-Length is compared with the sum of DATA content octets for that stream. Identical repeated decimal values describe the same length; malformed or conflicting values are invalid. An overrun can be rejected as soon as it is observed. An underrun is detected when END_STREAM closes the request. The error is stream-scoped: a malformed request is not published, while other streams on the connection remain independently processable.
+
+The request model exposes initial fields through `get_http_header()` and trailing fields through `get_trailer_header()`. This preserves the field-section boundary for application code. The current regression group is `testcase_http2_request_message()`; it covers zero-length, multi-frame, duplicate/malformed length, absent length, padded DATA, trailers, underrun, overrun, and stream isolation. This section concerns inbound request assembly only; HTTP/2 response status/method framing is a separate concern.

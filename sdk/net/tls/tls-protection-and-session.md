@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -41,11 +41,11 @@ This boundary is important when reading the source: a handshake class describes 
 
 tls_session combines protocol lifecycle with per-direction session_info and tls_protection. The session selects TLS, DTLS, QUIC, or QUIC v2 mode; retains status/configuration and scheduled handshake/extension work; and lazily creates composer, DTLS, and QUIC helpers.
 
-session_info tracks current handshake status, whether protection is active, queued alerts, per-protection-space record numbers, and session-specific keyed values. This is where protocol progress and sequence context are associated with direction; it is not itself the store for every cryptographic secret.
+session_info tracks current handshake status, whether protection is active, queued alerts, per-protection-space record numbers, and session-specific keyed values. The Session also pins the selected TLS 1.3 server signing identity (SignatureScheme, private key, and matching leaf certificate) so Certificate and CertificateVerify reuse the same tuple. This is where protocol progress and sequence context are associated with direction; it is not itself the store for every cryptographic secret.
 
 ### Protection-owned state
 
-tls_protection holds the negotiated version and cipher suite, negotiation context, key/key-exchange objects, transcript-hash state, and named secret collection. Its APIs calculate key material and Finished values, build nonce/AAD inputs, encrypt/decrypt TLS/DTLS records, and derive masks used for DTLS 1.3/QUIC header protection.
+tls_protection holds the negotiated version and cipher suite, negotiation context, key/key-exchange objects, transcript-hash state, and named secret collection. Its APIs calculate key material and Finished values, build nonce/AAD inputs, encrypt/decrypt TLS/DTLS records, derive masks used for DTLS 1.3/QUIC header protection, and retire ephemeral key-share material after the main-handshake TLS 1.3 Server Finished.
 
 ### Intermediate data and ownership boundary
 
@@ -126,6 +126,35 @@ The source has separate boundaries for calculating material, validating Finished
 - **Finished verification:** an incoming Finished body is checked against the transcript checkpoint before that Finished is added. Only after successful body processing does post-processing append Finished to the transcript, run the Finished calculation stage, record the directional Finished event, and schedule the deferred status/record-counter transition.
 
 This is why “secret derived,” “peer Finished verified,” and “directional protection active” should be treated as three different claims when tracing a handshake. They occur in related but not interchangeable source paths.
+
+### Ephemeral key-share cleanup and lightweight Session retention
+
+After the main-handshake TLS 1.3 Server Finished succeeds, `tls_protection::clear_keyshare_material()` removes the ClientHello/ServerHello key-share key pairs, the shared secret, and the selected group list. The derived handshake/application traffic secrets are separate and remain available. This cleanup does not run for the post-handshake-authentication Finished path.
+
+A full Session retains its calculation history by default. Builder-created Trial TLS, DTLS, and QUIC server Sessions enable lightweight retention; after both directional Finished events and a successful status hook, `compact_secrets()` removes transient material while retaining the state needed by the selected transport.
+
+```text
+client + server Finished
+          |
+          v
+  successful status hook
+          |
+          v
+  compact transient secrets
+          |
+     +----+---------+----------+
+     |              |          |
+     v              v          v
+ TLS over TCP     DTLS       QUIC
+     |              |          |
+ application      flight /   packet-space
+ record keys,     record     protection,
+ exporter and     protection connection IDs,
+ resumption       state      packet state
+ state
+```
+
+The retention sets differ because TCP TLS records, DTLS flights/record numbers, and QUIC packet-number spaces have different lifetimes. Lightweight retention does not change negotiation or wire behavior; it changes which historical calculation values remain in the Session after the handshake.
 - **QUIC use:** Initial keys derive from the QUIC version's fixed Initial salt and destination connection ID before TLS handshake traffic secrets exist. Handshake/Application keys, IVs, and header-protection keys derive from TLS 1.3 traffic secrets using QUIC-specific labels, then are selected by direction and packet-number space. These are not TLS record keys in a different framing wrapper.
 
 ### PSK selection and provisional secret lifetime

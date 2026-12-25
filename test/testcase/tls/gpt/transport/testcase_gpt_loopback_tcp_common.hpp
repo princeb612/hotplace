@@ -5,7 +5,8 @@
  * @desc   Shared fixtures for TLS loopback TCP integration tests.
  */
 
-#pragma once
+#ifndef __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTLOOPBACKTCPCOMMON__
+#define __HOTPLACE_TEST_TESTCASE_TLS_TESTCASEGPTLOOPBACKTCPCOMMON__
 
 #include <atomic>
 
@@ -104,3 +105,5 @@ class test_network_server_socket : public trial_tls_server_socket {
 
     return errorcode_t::success;
 }
+
+#endif

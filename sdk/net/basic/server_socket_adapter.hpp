@@ -50,7 +50,8 @@ class HOTPLACE_NET_API server_socket_adapter {
     /**
      * @brief Initialize the selected server socket implementation with its TLS settings.
      * @return already_exist when the scheme is already registered; shut it down before reinitializing.
-     * @remarks Calls to startup(), get_server_socket(), and shutdown() for the same scheme must be externally serialized. This prevents lazy registration from racing configured startup.
+     * @remarks Calls to startup(), get_server_socket(), and shutdown() for the same scheme must be externally serialized. This prevents lazy registration from racing
+     * configured startup.
      */
     virtual return_t startup(uint32 scheme, const std::string& server_cert, const std::string& server_key, const std::string& cipher_suites, int verify_peer);
     /**

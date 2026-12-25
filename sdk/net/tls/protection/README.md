@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -89,6 +89,26 @@ peer version offers + local version range
 ```
 
 This selection-time floor is separate from the client-side ServerHello validation. The latter rejects a deprecated selected version with fatal `protocol_version`, including when the peer uses the legacy `ServerHello.legacy_version` field.
+
+### Ephemeral key-share material
+
+The key-share key pairs and their derived shared secret are handshake intermediates. After the main-handshake TLS 1.3 Server Finished has been successfully processed, `tls_protection::clear_keyshare_material()` removes the ClientHello/ServerHello key-share private and public entries, the shared secret, and the selected key-share group list. The handshake and application traffic secrets derived from that exchange remain separate and are retained according to the Session's transport-specific post-handshake policy. Post-handshake-authentication Finished does not trigger this main-handshake cleanup.
+
+```text
+key_share private/public values
+              |
+              v
+       shared secret
+              |
+              v
+    TLS 1.3 key schedule
+              |
+              v
+  main-handshake Server Finished
+              |
+              +--> erase ephemeral key-share material
+              +--> keep derived traffic protection state
+```
 
 **Group negotiation is a separate offer-and-selection process.** In the Trial path, the peer's `supported_groups` list is filtered by protocol-version eligibility, `tls_flag_support`, and the active Trial `tls_advisor` group policy. Eligible PQC groups are placed ahead of classical groups while preserving the peer's order within each class; the peer's `key_share` order is retained separately, and server selection is made from the filtered SupportedGroups list. A selected group without a ClientHello1 key share can lead to HelloRetryRequest. The PQC branch is currently limited to TLS 1.3 and OpenSSL 3.5-or-newer builds. This PQC-first order is a Hotplace implementation policy, not a TLS 1.3 protocol requirement. The OpenSSL socket adapter uses its own `SSL_CTX` group configuration path and does not use the Trial `tls_advisor` policy.
 3. **Initialize transcript hashing.** The transcript-hash object is created lazily from the hash associated with the selected cipher suite. Handshake processing decides when bytes are added and when a digest/checkpoint is requested. Record headers and arbitrary transport bytes are not a substitute for protocol-defined transcript input.

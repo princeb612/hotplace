@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 2 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -32,7 +32,7 @@ per-connection endpoint
 
 ### Server adapter and builder
 
-`openssl_server_socket_adapter` implements the common `server_socket_adapter` interface and represents the OpenSSL backend choice. Its supported scheme set is TLS and DTLS; QUIC and QUIC2 are not supported by this adapter. The corresponding `trial_server_socket_adapter` shares the interface but supports TLS, DTLS, QUIC, and QUIC2. The shared interface therefore hides a common selection API, not identical scheme support or implementation behavior.
+`openssl_server_socket_adapter` implements the common `server_socket_adapter` interface and represents the OpenSSL backend choice. Its supported scheme set is TLS and DTLS; QUIC and QUIC2 are not supported by this adapter. The corresponding `trial_server_socket_adapter` shares the interface but supports TLS, DTLS, QUIC, and QUIC2. The shared interface therefore hides a common selection API, not identical scheme support or implementation behavior. The pointer returned by `get_server_socket()` is borrowed: keep the adapter and scheme alive, and externally serialize `startup()`, `get_server_socket()`, and `shutdown()` for that scheme. Do not race `shutdown()` with users of the borrowed socket.
 
 ## 3. Behavior Model
 
@@ -79,12 +79,38 @@ server_socket_builder -> concrete TLS/DTLS server socket
 network_server
        │ accept / multiplexer / TLS-accept / session lifecycle
        ▼
-network_session -> network_stream -> network_protocol
+network_session
+       ▼
+network_wire_stream
+       ▼
+OpenSSL TLS Adapter
+       ▼
+network_stream -> shared network_protocol -> protocol_stream
 ```
 
 The adapter creates or retrieves the configured server socket and delegates backend-specific startup/shutdown. `network_server` owns the listening/event lifecycle and session orchestration above it. The TLS accept/handshake stage is a separate network-server worker path; it should not be conflated with the adapter's scheme mapping.
 
-### 3.4 ALPN configuration
+
+
+### 3.4 TLS application data and the Wire FIFO
+
+The OpenSSL TLS accept handshake runs before the accepted socket enters the normal Network Stream path. After the handshake, the SSL object uses memory BIOs for application data. Incoming Wire bytes are fed to the read BIO, and `SSL_read()` yields cleartext for the Network Stream Read Queue. Outbound application bytes pass through `SSL_write()`; the resulting ciphertext is drained from the write BIO into `network_wire_stream` and later sent by `flush_send()`.
+
+```text
+TCP bytes -> Wire Read Queue -> BIO -> SSL_read -> Network Read Queue
+
+application bytes -> SSL_write -> ciphertext -> Wire Send Queue
+                                                |
+                                                v
+                                            flush_send()
+                                                |
+                                                v
+                                             TCP send
+```
+
+The Wire FIFO preserves partial-send progress. TLS record creation is not the same operation as the native TCP send; DTLS continues to use datagram-specific operations.
+
+### 3.5 ALPN configuration
 
 The current `enable_alpn()` implementation explicitly handles `h2` by enabling HTTP/2 ALPN on the TLS server context. Other strings return `not_supported`; this is not a general arbitrary-ALPN implementation.
 

@@ -13,9 +13,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <hotplace/test/test.hpp>
 #include <mutex>
 #include <string>
-
 
 #if defined _WIN32 || defined _WIN64
 #include <winsock2.h>
@@ -84,8 +84,8 @@ static inline void network_server_shutdown_close_client(socket_t client) {
  * The Plain raw case also covers the no-Protocol callback path.
  */
 struct test_network_server_loopback_state {
-    std::mutex lock;
-    std::condition_variable changed;
+    critical_section lock;
+    std::condition_variable_any changed;
     std::atomic<uint16> port;
     std::atomic<uint32> connect_count;
     std::atomic<uint32> read_count;
@@ -99,7 +99,8 @@ struct test_network_server_loopback_state {
 
     template <typename Predicate>
     bool wait_for(Predicate predicate, uint32 timeout_ms = 5000) {
-        std::unique_lock<std::mutex> guard(lock);
+        critical_section_guard critical_guard(lock, false);
+        std::unique_lock<critical_section_guard> guard(critical_guard);
         return changed.wait_for(guard, std::chrono::milliseconds(timeout_ms), predicate);
     }
 };
@@ -186,7 +187,7 @@ static return_t test_network_server_loopback_callback(uint32 type, uint32 data_c
             return errorcode_t::success;
         }
         {
-            std::lock_guard<std::mutex> guard(state->lock);
+            critical_section_guard guard(state->lock);
             state->received.append(data, size);
             state->read_count.fetch_add(1);
         }
@@ -294,7 +295,7 @@ static bool test_network_server_loopback_run_case(const char* name, server_socke
         _test_case.test((valid) ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "network_server loopback Protocol/callback received all input");
     }
     if (valid) {
-        std::lock_guard<std::mutex> guard(state->lock);
+        critical_section_guard guard(state->lock);
         valid = (state->received == payload);
         _test_case.test((valid) ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "network_server loopback received Protocol bytes");
     }
@@ -308,7 +309,8 @@ static bool test_network_server_loopback_run_case(const char* name, server_socke
         _test_case.test((send_succeeded) ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "network_session::send accepted the callback response");
     }
 
-    /* This testcase verifies server-side disconnect delivery, not the reciprocal TLS close_notify exchange. Keep the client's graceful-shutdown wait bounded; the default 5-second wait is otherwise paid on every Trial TLS loopback run. */
+    /* This testcase verifies server-side disconnect delivery, not the reciprocal TLS close_notify exchange. Keep the client's graceful-shutdown wait bounded; the default
+     * 5-second wait is otherwise paid on every Trial TLS loopback run. */
     client.set_wto(100);
     client.close();
     if (handle) {

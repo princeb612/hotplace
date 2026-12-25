@@ -1,5 +1,13 @@
-## Developer Notes — Transcript Hash
+```text
+┌──────────────────────────────────────────────┐
+│ hotplace protocol study                      │
+│ Source base : RFC 8446                       │
+│ Documented with GPT-6                        │
+│ — Handshake transcript and hash checkpoints  │
+└──────────────────────────────────────────────┘
+```
 
+# TLS transcript hash
 ### 1. Standard Handshake Transcript Accumulation
 
 ```

@@ -35,9 +35,81 @@
 #include <hotplace/sdk/net/http/http_resource.hpp>
 #include <hotplace/sdk/net/http/http_server.hpp>
 #include <hotplace/sdk/net/server/network_session.hpp>
+#include <limits>
 
 namespace hotplace {
 namespace net {
+namespace {
+return_t get_http2_content_length(const http_header& header, bool& present, uint64& content_length) {
+    present = false;
+    content_length = 0;
+    const auto values = header.get_all("Content-Length");
+    if (values.empty()) {
+        return errorcode_t::success;
+    }
+
+    for (const auto& raw_value : values) {
+        size_t begin = 0;
+        size_t end = raw_value.size();
+        while (begin < end && (' ' == raw_value[begin] || '\t' == raw_value[begin])) {
+            ++begin;
+        }
+        while (end > begin && (' ' == raw_value[end - 1] || '\t' == raw_value[end - 1])) {
+            --end;
+        }
+        if (begin == end) {
+            return errorcode_t::bad_data;
+        }
+
+        uint64 parsed = 0;
+        for (size_t i = begin; i < end; ++i) {
+            const char ch = raw_value[i];
+            if (ch < '0' || ch > '9') {
+                return errorcode_t::bad_data;
+            }
+            const uint64 digit = static_cast<uint64>(ch - '0');
+            if (parsed > (std::numeric_limits<uint64>::max() - digit) / 10) {
+                return errorcode_t::bad_data;
+            }
+            parsed = parsed * 10 + digit;
+        }
+
+        if (present && parsed != content_length) {
+            return errorcode_t::bad_data;
+        }
+        content_length = parsed;
+        present = true;
+    }
+    return errorcode_t::success;
+}
+bool add_http2_header(http_request* request, bool trailer, const std::string& name, const std::string& value, bool& invalid_header) {
+    if (nullptr == request) {
+        invalid_header = true;
+        return false;
+    }
+    if (trailer && false == name.empty() && ':' == name[0]) {
+        invalid_header = true;
+        return false;
+    }
+
+    http_header& header = trailer ? request->get_trailer_header() : request->get_http_header();
+    const auto multiplicity = http_resource::get_instance()->get_header_multiplicity(name);
+    if (http_header_multiplicity_t::singleton == multiplicity) {
+        if (false == header.get_all(name).empty()) {
+            invalid_header = true;
+            return false;
+        }
+        header.add(name, value);
+    } else {
+        header.append(name, value);
+    }
+
+    if (false == trailer && ":path" == name) {
+        request->get_http_uri().open(value);
+    }
+    return true;
+}
+}  // namespace
 
 http2_session::http2_session() : _enable_push(false) {}
 
@@ -115,15 +187,12 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
 
         http2_frame_header_t* hdr = (http2_frame_header_t*)(buf + pos_frame);
         auto type = hdr->type;
-        uint8 flags = hdr->flags;
+        const uint8 frame_flags = hdr->flags;
         uint32 stream_id = ntoh32(hdr->stream_id);
-        uint32 mask = (h2_flag_end_stream | h2_flag_end_headers);
         http_request* req = nullptr;
 
-        auto flags_pib = _flags.emplace(stream_id, flags);
-        if (false == flags_pib.second) {
-            flags_pib.first->second |= flags;
-            flags = flags_pib.first->second;
+        if (frame_flags & h2_flag_end_stream) {
+            _end_stream[stream_id] = true;
         }
         auto iter = _headers.find(stream_id);
         if (_headers.end() != iter) {
@@ -133,27 +202,36 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
             (*req).set_hpack_dyntable(&_hpack_dyntable).set_stream_id(stream_id).set_version(2);
         }
 
-        bool completion = (mask == (mask & flags)) ? true : false;
         bool reset = false;
+        bool invalid_header = false;
+        auto invalid = _invalid_headers.find(stream_id);
+        if (_invalid_headers.end() != invalid) {
+            invalid_header = invalid->second;
+        }
+        if (h2_frame_t::h2_frame_headers == type) {
+            auto initial = _initial_headers_complete.find(stream_id);
+            _header_block_trailer[stream_id] = (_initial_headers_complete.end() != initial && initial->second);
+        }
 
-        auto lambda_postread = [this, &bin_resp, &stream_id, &type, &req, &reset](http2_frame* frame) -> void {
+        auto lambda_postread = [this, &bin_resp, &stream_id, &type, &req, &reset, &invalid_header](http2_frame* frame) -> return_t {
             if (h2_frame_t::h2_frame_data == type) {
                 http2_frame_data* frame_data = (http2_frame_data*)frame;
                 req->add_content(frame_data->get_data());
+                _data_octets[stream_id] += frame_data->get_data().size();
 
-                if (req->get_http_header().contains("Content-Type", "application/x-www-form-urlencoded")) {
+                const auto content_types = req->get_http_header().get_all("Content-Type");
+                if ((1 == content_types.size()) && (std::string::npos != content_types.front().find("application/x-www-form-urlencoded"))) {
                     const auto& content = req->get_content();
                     req->get_http_uri().set_query(content);
                 }
             } else if (h2_frame_t::h2_frame_headers == type) {
                 http2_frame_headers* frame_headers = (http2_frame_headers*)frame;
-                auto lambda = [&req](const std::string& name, const std::string& value) -> void {
-                    if (":path" == name) {
-                        req->get_http_uri().open(value);
-                    }
-                    req->get_http_header().add(name, value);
+                auto lambda = [this, &req, &stream_id, &invalid_header](const std::string& name, const std::string& value) -> void {
+                    auto trailer = _header_block_trailer.find(stream_id);
+                    const bool is_trailer = (_header_block_trailer.end() != trailer && trailer->second);
+                    add_http2_header(req, is_trailer, name, value, invalid_header);
                 };
-                frame_headers->read_compressed_header(frame_headers->get_fragment(), lambda);
+                return frame_headers->read_compressed_header(frame_headers->get_fragment(), lambda);
             } else if (h2_frame_t::h2_frame_priority == type) {
             } else if (h2_frame_t::h2_frame_rst_stream == type) {
                 reset = true;
@@ -211,8 +289,10 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
                 }
             } else if (h2_frame_t::h2_frame_push_promise == type) {
                 http2_frame_push_promise* frame_push_promise = (http2_frame_push_promise*)frame;
-                auto lambda = [&req](const std::string& name, const std::string& value) -> void { req->get_http_header().add(name, value); };
-                frame_push_promise->read_compressed_header(frame_push_promise->get_fragment(), lambda);
+                auto lambda = [&req, &invalid_header](const std::string& name, const std::string& value) -> void {
+                    add_http2_header(req, false, name, value, invalid_header);
+                };
+                return frame_push_promise->read_compressed_header(frame_push_promise->get_fragment(), lambda);
             } else if (h2_frame_t::h2_frame_ping == type) {
                 frame->set_flags(h2_flag_ack);
                 frame->write(bin_resp);
@@ -220,29 +300,51 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
             } else if (h2_frame_t::h2_frame_window_update == type) {
             } else if (h2_frame_t::h2_frame_continuation == type) {
                 http2_frame_continuation* frame_continuation = (http2_frame_continuation*)frame;
-                auto lambda = [&req](const std::string& name, const std::string& value) -> void { req->get_http_header().add(name, value); };
-                frame_continuation->read_compressed_header(frame_continuation->get_fragment(), lambda);
+                auto lambda = [this, &req, &stream_id, &invalid_header](const std::string& name, const std::string& value) -> void {
+                    auto trailer = _header_block_trailer.find(stream_id);
+                    const bool is_trailer = (_header_block_trailer.end() != trailer && trailer->second);
+                    add_http2_header(req, is_trailer, name, value, invalid_header);
+                };
+                return frame_continuation->read_compressed_header(frame_continuation->get_fragment(), lambda);
             }
+            return errorcode_t::success;
         };
 
         http2_frame_builder builder;
         auto frame = builder.set(type).set(&_hpack_dyntable).build();
         if (nullptr == frame) {
             ret = errorcode_t::bad_data;
-            _flags.erase(stream_id);
             _headers.erase(stream_id);
+            _header_block_trailer.erase(stream_id);
+            _initial_headers_complete.erase(stream_id);
+            _data_octets.erase(stream_id);
+            _invalid_headers.erase(stream_id);
             __leave2;
         }
 
         ret = frame->read(buf, bufsize, pos_frame);
         if (errorcode_t::success != ret) {
             frame->release();
-            _flags.erase(stream_id);
+            _end_stream.erase(stream_id);
             _headers.erase(stream_id);
+            _header_block_trailer.erase(stream_id);
+            _initial_headers_complete.erase(stream_id);
+            _data_octets.erase(stream_id);
+            _invalid_headers.erase(stream_id);
             __leave2;
         }
 
-        lambda_postread(frame);
+        ret = lambda_postread(frame);
+        if (errorcode_t::success != ret) {
+            frame->release();
+            _end_stream.erase(stream_id);
+            _headers.erase(stream_id);
+            _header_block_trailer.erase(stream_id);
+            _initial_headers_complete.erase(stream_id);
+            _data_octets.erase(stream_id);
+            _invalid_headers.erase(stream_id);
+            __leave2;
+        }
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_net)) {
             trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void { frame->dump(&dbs); });
@@ -250,16 +352,68 @@ return_t http2_session::consume(const byte_t* buf, size_t bufsize, http_request*
 #endif
         frame->release();
 
-        /**
-         * if END_HEADERS and END_STREAM is set
-         * after handling DATA, HEADERS, CONTINUATION frames
-         */
+        if (invalid_header) {
+            _invalid_headers[stream_id] = true;
+        }
+
+        if ((h2_frame_t::h2_frame_headers == type || h2_frame_t::h2_frame_continuation == type) && (frame_flags & h2_flag_end_headers)) {
+            auto trailer = _header_block_trailer.find(stream_id);
+            if (_header_block_trailer.end() != trailer && false == trailer->second) {
+                _initial_headers_complete[stream_id] = true;
+            }
+            _header_block_trailer.erase(stream_id);
+        }
+
+        bool has_content_length = false;
+        uint64 content_length = 0;
+        const bool header_block_complete =
+            ((h2_frame_t::h2_frame_headers == type || h2_frame_t::h2_frame_continuation == type || h2_frame_t::h2_frame_push_promise == type) &&
+             (frame_flags & h2_flag_end_headers));
+        bool invalid_message = invalid_header && header_block_complete;
+        auto initial_headers = _initial_headers_complete.find(stream_id);
+        const bool initial_headers_complete = (_initial_headers_complete.end() != initial_headers && initial_headers->second);
+        if (initial_headers_complete) {
+            if (errorcode_t::success != get_http2_content_length(req->get_http_header(), has_content_length, content_length)) {
+                invalid_message = true;
+            }
+        }
+        auto data_octets = _data_octets.find(stream_id);
+        const uint64 received_octets = (_data_octets.end() != data_octets) ? data_octets->second : 0;
+        if (false == invalid_message && has_content_length && received_octets > content_length) {
+            invalid_message = true;
+        }
+        auto active_header_block = _header_block_trailer.find(stream_id);
+        auto stream_end = _end_stream.find(stream_id);
+        const bool end_stream = (_end_stream.end() != stream_end && stream_end->second);
+        const bool completion = end_stream && (_header_block_trailer.end() == active_header_block) && initial_headers_complete;
+        if (false == invalid_message && completion && has_content_length && received_octets != content_length) {
+            invalid_message = true;
+        }
+
+        if (invalid_message) {
+            http2_frame_rst_stream rst_stream;
+            rst_stream.set_stream_id(stream_id);
+            rst_stream.set_errorcode(h2_protocol_error);
+            rst_stream.write(bin_resp);
+            _end_stream.erase(stream_id);
+            _headers.erase(stream_id);
+            _header_block_trailer.erase(stream_id);
+            _initial_headers_complete.erase(stream_id);
+            _data_octets.erase(stream_id);
+            _invalid_headers.erase(stream_id);
+            __leave2;
+        }
+
         if (completion) {
             *request = new http_request(*req);
         }
         if (completion || reset) {
-            _flags.erase(stream_id);
+            _end_stream.erase(stream_id);
             _headers.erase(stream_id);
+            _header_block_trailer.erase(stream_id);
+            _initial_headers_complete.erase(stream_id);
+            _data_octets.erase(stream_id);
+            _invalid_headers.erase(stream_id);
         }
     }
     __finally2 {}

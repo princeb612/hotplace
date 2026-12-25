@@ -29,7 +29,13 @@ typedef struct _multiplexer_iocp_context_t : public multiplexer_context_t {
     size_t outstanding_operations;
     size_t active_event_loops;
     _multiplexer_iocp_context_t()
-        : signature(0), handle_iocp(nullptr), handle_controller(nullptr), operation_admission_open(true), lifecycle_state(multiplexer_lifecycle_created), outstanding_operations(0), active_event_loops(0) {}
+        : signature(0),
+          handle_iocp(nullptr),
+          handle_controller(nullptr),
+          operation_admission_open(true),
+          lifecycle_state(multiplexer_lifecycle_created),
+          outstanding_operations(0),
+          active_event_loops(0) {}
 } multiplexer_iocp_context_t;
 
 multiplexer_iocp::multiplexer_iocp() {}
@@ -84,8 +90,7 @@ void multiplexer_iocp::release_operation_lease(multiplexer_context_t* handle) {
     if (context->outstanding_operations) --context->outstanding_operations;
     if ((0 == context->outstanding_operations) && (0 == context->active_event_loops)) {
         context->lifecycle_state = multiplexer_lifecycle_stopped;
-    } else if ((0 == context->outstanding_operations) && (context->active_event_loops > 0) &&
-               (multiplexer_lifecycle_draining == context->lifecycle_state)) {
+    } else if ((0 == context->outstanding_operations) && (context->active_event_loops > 0) && (multiplexer_lifecycle_draining == context->lifecycle_state)) {
         context->lifecycle_state = multiplexer_lifecycle_stopping;
     }
 }
@@ -135,8 +140,8 @@ return_t multiplexer_iocp::close(multiplexer_context_t* handle) {
             critical_section_guard guard(context->lifecycle_lock);
             context->operation_admission_open = false;
             busy = (0 != context->outstanding_operations) || (0 != context->active_event_loops);
-            context->lifecycle_state = busy ? (context->active_event_loops ? multiplexer_lifecycle_stopping : multiplexer_lifecycle_draining)
-                                            : multiplexer_lifecycle_stopped;
+            context->lifecycle_state =
+                busy ? (context->active_event_loops ? multiplexer_lifecycle_stopping : multiplexer_lifecycle_draining) : multiplexer_lifecycle_stopped;
         }
         if (busy) {
             ret = errorcode_t::invalid_context;
@@ -293,7 +298,6 @@ return_t multiplexer_iocp::event_loop_run(multiplexer_context_t* handle, TYPE_CA
 
             event_callback_routine(type, 4, data_vector, nullptr, parameter);
         }
-
     }
     __finally2 {
         if (controller_registered) {

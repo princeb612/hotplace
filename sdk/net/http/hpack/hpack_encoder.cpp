@@ -8,12 +8,14 @@
  * Date         Name                Description
  */
 
+#include <hotplace/sdk/base/encoding/http_huffman_coding.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/http/compression/http_dynamic_table.hpp>
 #include <hotplace/sdk/net/http/hpack/hpack_encoder.hpp>
 #include <hotplace/sdk/net/http/hpack/hpack_static_table.hpp>
 #include <hotplace/sdk/net/http/http_resource.hpp>
+#include <limits>
 
 namespace hotplace {
 namespace net {
@@ -63,92 +65,156 @@ return_t hpack_encoder::encode(http_dynamic_table* dyntable, binary_t& target, c
 
 return_t hpack_encoder::decode(http_dynamic_table* dyntable, const byte_t* source, size_t size, size_t& pos, std::string& name, std::string& value, uint32 flags) {
     return_t ret = errorcode_t::success;
+    const size_t cursor = pos;
     __try2 {
-        if ((nullptr == dyntable) || (nullptr == source)) {
+        if ((nullptr == dyntable) || (nullptr == source) || (pos >= size)) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
 
         /**
-         * RFC 7541
-         *  6.  Binary Format
-         *   1     7+ - 6.1.  Indexed Header Field Representation
-         *   01    6+ - 6.2.1.  Literal Header Field with Incremental Indexing / Figure 6
-         *   01000000 - 6.2.1.  Literal Header Field with Incremental Indexing / Figure 7
-         *   0000  4+ - 6.2.2.  Literal Header Field without Indexing / Figure 8
-         *   00000000 - 6.2.2.  Literal Header Field without Indexing / Figure 9
-         *   0001  4+ - 6.2.3.  Literal Header Field Never Indexed / Figure 10
-         *   00010000 - 6.2.3.  Literal Header Field Never Indexed / Figure 11
-         *   001   5+ - 6.3.  Dynamic Table Size Update
+         * RFC 7541 6. Binary Format.
+         * Classify the complete high-bit pattern: 0001xxxx is Never Indexed.
          */
         byte_t b = source[pos];
         uint8 mask = 0;
         uint8 prefix = 0;
-        uint32 flags = 0;
+        uint32 decode_flags = 0;
         if (0x80 & b) {
-            // index
             mask = 0x80;
             prefix = 7;
-            flags |= hpack_layout_index;
+            decode_flags |= hpack_layout_index;
         } else if (0x40 & b) {
-            // indexing
             mask = 0x40;
             prefix = 6;
-            flags |= hpack_indexing;
-            if (0x3f & b) {
-                flags |= hpack_layout_indexed_name;
-            } else {
-                flags |= hpack_layout_name_value;
-            }
-        } else if (0xf0 & ~b) {
-            // without indexing
-            mask = 0x00;
-            prefix = 4;
-            flags |= hpack_wo_indexing;
-            if (0x0f & b) {
-                flags |= hpack_layout_indexed_name;
-            } else {
-                flags |= hpack_layout_name_value;
-            }
-        } else if (0x10 & b) {
-            // never indexed
+            decode_flags |= hpack_indexing;
+            decode_flags |= (0x3f & b) ? hpack_layout_indexed_name : hpack_layout_name_value;
+        } else if ((b & 0xf0) == 0x10) {
             mask = 0x10;
             prefix = 4;
-            flags |= hpack_never_indexed;
-            if (0x0f & b) {
-                flags |= hpack_layout_indexed_name;
-            } else {
-                flags |= hpack_layout_name_value;
-            }
+            decode_flags |= hpack_never_indexed;
+            decode_flags |= (0x0f & b) ? hpack_layout_indexed_name : hpack_layout_name_value;
+        } else if ((b & 0xf0) == 0x00) {
+            mask = 0x00;
+            prefix = 4;
+            decode_flags |= hpack_wo_indexing;
+            decode_flags |= (0x0f & b) ? hpack_layout_indexed_name : hpack_layout_name_value;
+        } else {
+            // Dynamic table size updates are handled by the HTTP/2 SETTINGS path.
+            ret = errorcode_t::bad_request;
+            __leave2;
         }
 
-        // do not handle hpack_layout_capacity here
-        // HTTP2 SETTINGS frame SETTINGS_HEADER_TABLE_SIZE (0x1)
-        // see http2_session::consume
+        auto decode_integer = [&](uint8 integer_mask, uint8 integer_prefix, size_t& integer) -> return_t {
+            if (pos >= size || integer_prefix < 1 || integer_prefix > 8) {
+                return errorcode_t::bad_request;
+            }
+            const size_t prefix_mask = (1u << integer_prefix) - 1;
+            uint8 current = source[pos++];
+            current &= ~integer_mask;
+            integer = current & prefix_mask;
+            if (integer < prefix_mask) {
+                return errorcode_t::success;
+            }
+
+            size_t shift = 0;
+            while (pos < size) {
+                current = source[pos++];
+                const size_t part = current & 0x7f;
+                if (shift >= sizeof(size_t) * 8 || part > (std::numeric_limits<size_t>::max() >> shift)) {
+                    return errorcode_t::bad_request;
+                }
+                const size_t addition = part << shift;
+                if (integer > std::numeric_limits<size_t>::max() - addition) {
+                    return errorcode_t::bad_request;
+                }
+                integer += addition;
+                if (0 == (current & 0x80)) {
+                    return errorcode_t::success;
+                }
+                shift += 7;
+                if (shift >= sizeof(size_t) * 8) {
+                    return errorcode_t::bad_request;
+                }
+            }
+            return errorcode_t::bad_request;
+        };
+
+        auto decode_literal = [&](std::string& output) -> return_t {
+            if (pos >= size) {
+                return errorcode_t::bad_request;
+            }
+            const bool huffman = (0x80 & source[pos]) != 0;
+            size_t length = 0;
+            return_t result = decode_integer(0x80, 7, length);
+            if (errorcode_t::success != result) {
+                return result;
+            }
+            if (length > size - pos) {
+                return errorcode_t::bad_request;
+            }
+            if (huffman) {
+                basic_stream decoded;
+                auto huffman_coding = http_huffman_coding::get_instance();
+                result = huffman_coding->decode(decoded, source + pos, length);
+                if (errorcode_t::success != result) {
+                    return result;
+                }
+                output.assign(decoded.c_str());
+            } else {
+                output.assign(reinterpret_cast<const char*>(source + pos), length);
+            }
+            pos += length;
+            return errorcode_t::success;
+        };
 
         auto statable = hpack_static_table::get_instance();
-
-        size_t i = 0;
-        size_t idx = 0;
-        if (hpack_layout_index & flags) {
-            decode_int(source, pos, mask, prefix, i);
-            selectall(statable, dyntable, flags, i, name, value);
-        } else if (hpack_layout_indexed_name & flags) {
-            decode_int(source, pos, mask, prefix, i);
-            selectall(statable, dyntable, flags, i, name, value);
-            decode_string(source, pos, flags, value);
-        } else if (hpack_layout_name_value & flags) {
-            // RFC 7541 Figure 7: Literal Header Field with Incremental Indexing -- New Name
-            // RFC 7541 Figure 9: Literal Header Field without Indexing -- New Name
-            // RFC 7541 Figure 11: Literal Header Field Never Indexed -- New Name
-            pos++;
-            decode_string(source, pos, flags, name);
-            decode_string(source, pos, flags, value);
+        size_t index = 0;
+        size_t unused_index = 0;
+        if (hpack_layout_index & decode_flags) {
+            ret = decode_integer(mask, prefix, index);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ret = selectall(statable, dyntable, decode_flags, index, name, value);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        } else if (hpack_layout_indexed_name & decode_flags) {
+            ret = decode_integer(mask, prefix, index);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ret = selectall(statable, dyntable, decode_flags, index, name, value);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ret = decode_literal(value);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        } else if (hpack_layout_name_value & decode_flags) {
+            // The representation octet is consumed by the prefixed integer.
+            ret = decode_integer(mask, prefix, index);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ret = decode_literal(name);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            ret = decode_literal(value);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        } else {
+            ret = errorcode_t::bad_request;
+            __leave2;
         }
 
-        if (hpack_indexing & flags) {
-            auto r = matchall(statable, dyntable, 0, name, value, idx);
-            switch (r) {
+        if (hpack_indexing & decode_flags) {
+            auto match = matchall(statable, dyntable, 0, name, value, unused_index);
+            switch (match) {
                 case all_matched:
                 case all_matched_dynamic:
                     break;
@@ -158,7 +224,13 @@ return_t hpack_encoder::decode(http_dynamic_table* dyntable, const byte_t* sourc
             }
         }
     }
-    __finally2 {}
+    __finally2 {
+        if (errorcode_t::success != ret) {
+            pos = cursor;
+            name.clear();
+            value.clear();
+        }
+    }
     return ret;
 }
 

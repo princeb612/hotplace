@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1106
-Source base : Revision 1132
+Edition 2 · Revision 1156
+Source Basis Revision: 1156
 Documented with GPT-6
 ```
 
@@ -34,7 +34,7 @@ Documented with GPT-6
 1. Open the supplied HTTP/1.1 request and inspect the parsed URI, method, and selected header fields.
 2. Build a response and check its status code, content size, and content type.
 3. Open the fixed 401 response and check its status, Content-Length, body size, Content-Type, and selected fields parsed from `WWW-Authenticate`.
-4. For form-encoded-body cases, construct requests using query parameters and body parameters, serialize the requests, compare the resulting request streams, and check the recovered `client_id` values.
+4. For form-encoded-body cases, construct requests using query parameters and body parameters, serialize the requests, compare the resulting request streams, and check the recovered `client_id` values. The implicit query-to-form-body construction is a POST case under RFC 6750; GET query parameters remain in the request-target.
 5. Run the URL-unescaping cases and compare the selected decoded URL values. These cases cover the supplied examples rather than every HTTP grammar branch.
 
 ### 2.3 Basic and Digest authentication
@@ -44,6 +44,44 @@ Documented with GPT-6
 3. Submit the incorrect password and assert failure.
 4. For Digest cases, provide the selected algorithm and challenge/request parameters, then run the digest calculation or resolver path and check the explicit positive or negative outcome.
 5. If the configured OpenSSL version is below the required minimum, the test records `not_supported`; that branch is not successful verification of the unsupported algorithm. Verbose intermediate calculations are diagnostic output.
+
+#### RFC 7616 §3.9.2 — UTF-8 userhash with SHA-512-256
+
+**Scenario:** Authenticate the RFC example's non-ASCII username through the normal Digest provider and credential-store path, rather than calculating the response from a plaintext username injected into the parsed directives.
+
+**Action:**
+1. Percent-decode `J%C3%A4s%C3%B8n%20Doe` to its UTF-8 octets.
+2. Calculate `SHA-512-256(username ":" realm)` and compare it with the corrected userhash vector.
+3. Register the plaintext username and password with `digest_credentials::add(realm, algorithm, username, password)`; seed the session with the example nonce and opaque.
+4. Submit an Authorization header containing the hashed username and `userhash=true` through `http_authentication_resolver::resolve()`.
+5. Let `prepare_digest_access()` validate the request directives, `digest_credentials::verify()` map the hash back to the registered username/password, and `auth_digest_access()` verify the response.
+
+**Expected:** The userhash equals `793263caabb707a56211940d90411ea4a575adeccb7e360aeb624ed06ece9b0b`, and the resolver authenticates the request using the corrected SHA-512-256 response vector `3798d4131c277846293534c3edc11bd8a5e4cdcbff78b05db9d95eeb1cec68a5`. The RFC's originally printed SHA-512-256 values are not used; the test follows the proposed correction in Errata 4897.
+
+```text
+UTF-8 username + realm
+        |
+        v
+SHA-512-256 userhash ------> Authorization (username=<hash>, userhash=true)
+                                      |
+                                      v
+                              Digest provider
+                                      |
+                                      v
+                           prepare_digest_access
+                                      |
+                                      v
+                         digest_credentials::verify
+                         hash -> username/password
+                                      |
+                                      v
+                            auth_digest_access
+                                      |
+                                      v
+                              authentication
+```
+
+**Boundary:** This case verifies that the non-ASCII username is hashed as UTF-8 octets and that the userhash credential mapping is exercised. It does not verify challenge-side `charset=UTF-8` advertisement; `request_auth()` currently does not emit that parameter.
 
 ### 2.4 HTTP/2 frame compose/read
 
@@ -98,7 +136,35 @@ fixed HTTP request or response text
   -> assertions
 ```
 
-Response composition separately checks status, content size and content type. The response parsing example checks 401 status, length, type and parsed Digest challenge parameters; it does not assert every possible HTTP header or grammar branch.
+Response composition separately checks status, content size and content type. The response parsing example checks 401 status, length, type and parsed Digest challenge parameters. Repeated field-occurrence behavior is covered by the dedicated GPT field group rather than inferred from these older examples.
+
+#### OAuth authorization-code lifecycle
+
+```text
+registered client + exact redirect URI
+  -> authorization request validates registration
+  -> Network Session retains client_id / redirect_uri / state
+  -> successful sign-in issues a bound, expiring code
+  -> token exchange presents code + client_id + redirect_uri
+  -> credential store checks binding and expiry under lock
+  -> successful redemption removes the code atomically
+```
+
+**Assertion strength:** six isolated credential-store scenarios compare exact success / not-found results for matching redemption, replay, cross-client mismatch, redirect mismatch, expiry, unknown codes, and the legacy unbound-code boundary. The mismatch scenarios retry with the rightful binding to prove the rejected attempt did not consume the code. This does not test PKCE or the full token-endpoint routing/authentication contract.
+
+#### OAuth successful token-response schema
+
+```text
+grant-specific token handler
+  -> oauth2_credentials::grant(...)
+  -> shared successful-response field builder
+  -> access_token + token_type=Bearer + expires_in
+  -> Authorization Code / Password: include issued refresh_token
+  -> Client Credentials: omit refresh_token
+  -> Cache-Control: no-store + Pragma: no-cache
+```
+
+**Assertion strength:** three independent handler-level cases parse the composed JSON response and assert HTTP 200, JSON content type, a non-empty access token, Bearer token type, the 3600-second `expires_in`, and both cache headers. Authorization Code and Password assert a non-empty refresh token; Client Credentials asserts that the field is absent. All cases reject the old `expire_in` spelling and the placeholder `example_parameter`. Request parsing, endpoint routing, client authentication, and OAuth error/status mapping are separate coverage.
 
 #### Form-encoded body handling
 
@@ -128,6 +194,18 @@ Digest: configured algorithm + challenge/request parameters
 ```
 
 **Assertion strength:** selected positive/negative outcomes are checked. The dummy session is not a live socket exchange; version-gated `not_supported` is not a pass for the unsupported algorithm.
+
+#### Authentication scheme-token case-insensitivity
+
+The dedicated GPT group `testcase_gpt_http_authentication.cpp` checks the complete Authorization scheme token independently from credential data:
+
+- Basic, Digest, and Bearer providers dispatch mixed-case scheme names to their configured resolvers.
+- The default Bearer resolver recognizes a mixed-case scheme and looks up the token exactly as supplied.
+- A differently cased Bearer token value does not match the stored token.
+- A longer token such as `BearerExtra` is not accepted as the Bearer scheme.
+
+The six scenarios use fresh dummy socket/session/request/response/provider/resolver fixtures. They do not exercise a live network exchange or expand the Basic, Digest, Bearer-token validation, or OAuth credential semantics.
+
 
 #### HTTP/2 frame serialization and parse/compose
 
@@ -178,3 +256,19 @@ This documentation update did not execute tests.
 - `testvector_http2.cpp` and `testvector_http2.yml`
 - RFC 7540 — HTTP/2.
 - [Test Report Snapshot](../../test-report-status.md)
+
+
+#### Repeated HTTP field occurrences and field-specific consumption
+
+```text
+HTTP/1.1 request/response parser ─┐
+HTTP/2 HEADERS / CONTINUATION ────┼─> http_header.append(name, value)
+HTTP/2 PUSH_PROMISE ──────────────┘
+  -> get_all(): preserve each raw occurrence
+  -> get_list_value(): combine list-valued fields with comma-space
+  -> HTTP/2 Cookie accessor: combine with semicolon-space
+  -> singleton consumers: reject ambiguous repeated Content-Type / Authorization
+  -> get_headers(): serialize each occurrence in original order
+```
+
+**Assertion strength:** ten field-occurrence/consumption scenarios check direct occurrence order, HTTP/1.1 request and response parsing, separate Set-Cookie lines, singleton Content-Type form-decoding behavior, repeated Authorization rejection, stacked Content-Encoding decoding order, HTTP/2 HEADERS/CONTINUATION preservation and Cookie combination, PUSH_PROMISE field-block encode/decode, and HTTP/2 response Set-Cookie serialization. Two additional malformed-HPACK checks cover truncated-literal cursor rollback and HTTP/2 decode-error propagation. The HTTP/2 session's HEADERS, CONTINUATION, and PUSH_PROMISE callbacks append decoded field occurrences to the shared model. The cases do not claim full HTTP/2 field-section validation or frame sequencing conformance.

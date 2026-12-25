@@ -18,6 +18,7 @@
 #include <sys/epoll.h>
 #include <unistd.h>
 
+#include <condition_variable>
 #include <hotplace/sdk/base/nostd/memory.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/critical_section.hpp>
@@ -37,6 +38,8 @@ namespace io {
 typedef struct _multiplexer_epoll_registration_t {
     handle_t eventsource;
     void* data;  // non-owning identity; compared during unbind, never dereferenced
+    size_t dispatch_count;
+    bool retired;
 } multiplexer_epoll_registration_t;
 
 typedef struct _multiplexer_epoll_context_t : public multiplexer_context_t {
@@ -51,14 +54,24 @@ typedef struct _multiplexer_epoll_context_t : public multiplexer_context_t {
     size_t outstanding_operations;
     size_t active_event_loops;
     critical_section registration_lock;
+    critical_section callback_dispatch_lock;
+    std::condition_variable_any registration_changed;
 
     uint64_t next_registration_id;
     std::map<uint64_t, multiplexer_epoll_registration_t> registrations;
     std::map<handle_t, uint64_t> registration_by_fd;
 
     _multiplexer_epoll_context_t()
-        : signature(0), epoll_fd(-1), concurrent(0), events(nullptr), handle_controller(nullptr), operation_admission_open(true), lifecycle_state(multiplexer_lifecycle_created), outstanding_operations(0),
-          active_event_loops(0), next_registration_id(1) {}
+        : signature(0),
+          epoll_fd(-1),
+          concurrent(0),
+          events(nullptr),
+          handle_controller(nullptr),
+          operation_admission_open(true),
+          lifecycle_state(multiplexer_lifecycle_created),
+          outstanding_operations(0),
+          active_event_loops(0),
+          next_registration_id(1) {}
 } multiplexer_epoll_context_t;
 
 multiplexer_epoll::multiplexer_epoll() {}
@@ -129,8 +142,7 @@ void multiplexer_epoll::release_operation_lease(multiplexer_context_t* handle) {
     if (context->outstanding_operations) --context->outstanding_operations;
     if ((0 == context->outstanding_operations) && (0 == context->active_event_loops)) {
         context->lifecycle_state = multiplexer_lifecycle_stopped;
-    } else if ((0 == context->outstanding_operations) && (context->active_event_loops > 0) &&
-               (multiplexer_lifecycle_draining == context->lifecycle_state)) {
+    } else if ((0 == context->outstanding_operations) && (context->active_event_loops > 0) && (multiplexer_lifecycle_draining == context->lifecycle_state)) {
         context->lifecycle_state = multiplexer_lifecycle_stopping;
     }
 }
@@ -180,8 +192,8 @@ return_t multiplexer_epoll::close(multiplexer_context_t* handle) {
             critical_section_guard guard(context->lifecycle_lock);
             context->operation_admission_open = false;
             busy = (0 != context->outstanding_operations) || (0 != context->active_event_loops);
-            context->lifecycle_state = busy ? (context->active_event_loops ? multiplexer_lifecycle_stopping : multiplexer_lifecycle_draining)
-                                            : multiplexer_lifecycle_stopped;
+            context->lifecycle_state =
+                busy ? (context->active_event_loops ? multiplexer_lifecycle_stopping : multiplexer_lifecycle_draining) : multiplexer_lifecycle_stopped;
         }
         if (busy) {
             ret = errorcode_t::invalid_context;
@@ -222,41 +234,82 @@ return_t multiplexer_epoll::bind(multiplexer_context_t* handle, handle_t eventso
             __leave2;
         }
 
-        critical_section_guard lifecycle_guard(context->lifecycle_lock);
-        if (false == context->operation_admission_open) {
-            ret = errorcode_t::invalid_context;
-            __leave2;
-        }
-        critical_section_guard guard(context->registration_lock);
-        uint64_t registration_id = context->next_registration_id++;
-        while ((0 == registration_id) || (context->registrations.end() != context->registrations.find(registration_id))) {
-            registration_id = context->next_registration_id++;
-        }
-
-        struct epoll_event ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.events = EPOLLIN | EPOLLHUP | EPOLLRDHUP;
-        ev.data.u64 = registration_id;
-        int ret_epoll_ctl = epoll_ctl(context->epoll_fd, EPOLL_CTL_ADD, eventsource, &ev);
-        if (ret_epoll_ctl < 0) {
-            ret = errno;
+        /*
+         * bind() may wait for an admitted callback to release a retired
+         * registration. Keep the Multiplexer Context alive during that wait,
+         * while allowing request_shutdown() to close new-operation admission.
+         */
+        multiplexer_operation_lease bind_lease;
+        ret = acquire_operation(handle, &bind_lease);
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 
         /*
-         * A successful ADD for a reused descriptor replaces any stale userspace
-         * registration for the previous open file description. Events already
-         * copied into an epoll_wait batch retain the old registration_id and
-         * will therefore be discarded by event_loop_run().
+         * A retired registration may still have an admitted callback. Wait
+         * without lifecycle_lock so that another callback can finish work that
+         * itself needs bind() before releasing its dispatch pin.
          */
-        auto previous = context->registration_by_fd.find(eventsource);
-        if (previous != context->registration_by_fd.end()) {
-            context->registrations.erase(previous->second);
-            context->registration_by_fd.erase(previous);
+        auto has_pending_dispatch = [&]() -> bool {
+            for (const auto& item : context->registrations) {
+                if ((item.second.eventsource == eventsource) && item.second.retired && (item.second.dispatch_count > 0)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        bool bind_completed = false;
+        while (false == bind_completed) {
+            {
+                critical_section_guard registration_guard(context->registration_lock);
+                context->registration_changed.wait(registration_guard, [&]() -> bool { return false == has_pending_dispatch(); });
+            }
+
+            critical_section_guard lifecycle_guard(context->lifecycle_lock);
+            if (false == context->operation_admission_open) {
+                ret = errorcode_t::invalid_context;
+                bind_completed = true;
+            } else {
+                critical_section_guard registration_guard(context->registration_lock);
+                if (has_pending_dispatch()) {
+                    /* A concurrent unbind retired a new dispatch while locks changed. Retry outside lifecycle_lock. */
+                } else {
+                    uint64_t registration_id = context->next_registration_id++;
+                    while ((0 == registration_id) || (context->registrations.end() != context->registrations.find(registration_id))) {
+                        registration_id = context->next_registration_id++;
+                    }
+
+                    struct epoll_event ev;
+                    memset(&ev, 0, sizeof(ev));
+                    ev.events = EPOLLIN | EPOLLHUP | EPOLLRDHUP;
+                    ev.data.u64 = registration_id;
+                    int ret_epoll_ctl = epoll_ctl(context->epoll_fd, EPOLL_CTL_ADD, eventsource, &ev);
+                    if (ret_epoll_ctl < 0) {
+                        ret = errno;
+                    } else {
+                        /*
+                         * A successful ADD for a reused descriptor replaces any stale userspace
+                         * registration for the previous open file description. Events already
+                         * copied into an epoll_wait batch retain the old registration_id and
+                         * will therefore be discarded by event_loop_run().
+                         */
+                        auto previous = context->registration_by_fd.find(eventsource);
+                        if (previous != context->registration_by_fd.end()) {
+                            context->registrations.erase(previous->second);
+                            context->registration_by_fd.erase(previous);
+                        }
+                        multiplexer_epoll_registration_t registration = {eventsource, data, 0, false};
+                        context->registrations.emplace(registration_id, registration);
+                        context->registration_by_fd.emplace(eventsource, registration_id);
+                    }
+                    bind_completed = true;
+                }
+            }
         }
-        multiplexer_epoll_registration_t registration = {eventsource, data};
-        context->registrations.insert(std::make_pair(registration_id, registration));
-        context->registration_by_fd.insert(std::make_pair(eventsource, registration_id));
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_internal)) {
@@ -284,6 +337,11 @@ return_t multiplexer_epoll::unbind(multiplexer_context_t* handle, handle_t event
             __leave2;
         }
 
+        /*
+         * Serialize external unbind with admitted callbacks. The recursive
+         * dispatch lock still permits a callback to unbind its own registration.
+         */
+        critical_section_guard callback_guard(context->callback_dispatch_lock);
         critical_section_guard guard(context->registration_lock);
         auto previous = context->registration_by_fd.find(eventsource);
         if (previous != context->registration_by_fd.end()) {
@@ -293,9 +351,16 @@ return_t multiplexer_epoll::unbind(multiplexer_context_t* handle, handle_t event
                 __leave2;
             }
 
-            /* Invalidate the token before the fd can be closed or reused. */
+            /*
+             * Invalidate lookup immediately, but retain the registration record
+             * while a callback already admitted for this token is still using
+             * its descriptor. bind() waits for that dispatch before reusing fd.
+             */
             if (registration != context->registrations.end()) {
-                context->registrations.erase(registration);
+                registration->second.retired = true;
+                if (0 == registration->second.dispatch_count) {
+                    context->registrations.erase(registration);
+                }
             }
             context->registration_by_fd.erase(previous);
         }
@@ -414,23 +479,41 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, TYPE_C
             }
 
             for (int i = 0; i < ret_epoll_wait; i++) {
-                critical_section_guard guard(context->registration_lock);
-                auto registration = context->registrations.find(context->events[i].data.u64);
-                if (registration == context->registrations.end()) {
+                const uint64_t registration_id = context->events[i].data.u64;
+                /*
+                 * Acquire callback serialization before admitting a registration
+                 * dispatch. A second Producer therefore cannot leave a pending
+                 * dispatch pin behind a callback that self-unbinds and rebinds
+                 * the same descriptor.
+                 */
+                critical_section_guard callback_guard(context->callback_dispatch_lock);
+                handle_t eventsource = (handle_t)-1;
+                bool dispatch_admitted = false;
+                {
+                    critical_section_guard registration_guard(context->registration_lock);
+                    auto registration = context->registrations.find(registration_id);
+                    if (registration != context->registrations.end() && (false == registration->second.retired)) {
+                        ++registration->second.dispatch_count;
+                        eventsource = registration->second.eventsource;
+                        dispatch_admitted = true;
+                    }
+                }
+                if (false == dispatch_admitted) {
                     /* The event belongs to an unbound or replaced descriptor registration. */
                     continue;
                 }
 
-                handle_t eventsource = registration->second.eventsource;
+                /*
+                 * The dispatch pin protects a self-unbound registration, while
+                 * registration_lock is deliberately not held during user code.
+                 * Session Send paths can therefore update EPOLLOUT without
+                 * reversing the registration / Send lock order.
+                 */
                 CALLBACK_CONTROL callback_control = CONTINUE_CONTROL;
                 void* data_vector[4] = {nullptr};
                 data_vector[0] = handle;
                 data_vector[1] = (void*)(arch_t)eventsource;
 
-                /*
-                 * Keep registration dispatch serialized with bind/unbind. The
-                 * recursive critical section permits a callback to unbind itself.
-                 */
                 if (context->events[i].events & EPOLLIN) {
                     // Report readiness only; Network Server owns socket-role interpretation.
                     event_callback_routine(multiplexer_event_type_t::mux_read, 2, data_vector, &callback_control, parameter);
@@ -441,9 +524,22 @@ return_t multiplexer_epoll::event_loop_run(multiplexer_context_t* handle, TYPE_C
                 if (context->events[i].events & (EPOLLHUP | EPOLLRDHUP | EPOLLERR)) {
                     event_callback_routine(multiplexer_event_type_t::mux_disconnect, 2, data_vector, &callback_control, parameter);
                 }
+
+                {
+                    critical_section_guard registration_guard(context->registration_lock);
+                    auto registration = context->registrations.find(registration_id);
+                    if (registration != context->registrations.end()) {
+                        if (registration->second.dispatch_count > 0) {
+                            --registration->second.dispatch_count;
+                        }
+                        if (registration->second.retired && (0 == registration->second.dispatch_count)) {
+                            context->registrations.erase(registration);
+                        }
+                    }
+                    context->registration_changed.notify_all();
+                }
             }
         }
-
     }
     __finally2 {
         if (controller_registered) {

@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Edition 3 · Revision 1156                    │
+│ Source base : Revision 1156                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -48,7 +48,7 @@ The cryptographic bridge has a version-specific boundary. QUIC Initial packet ke
 
 ### State boundaries
 
-- TLS session/protection state tracks handshake stage, transcript, negotiated cipher suite, and TLS-derived secrets.
+- TLS session/protection state tracks handshake stage, transcript, negotiated cipher suite, and TLS-derived secrets. TLS 1.3 server authentication also pins the peer-compatible SignatureScheme, private key, and matching leaf certificate for Certificate and CertificateVerify.
 - QUIC session state tracks connection IDs, transport parameters, packet-number spaces, and stream/transport state.
 - QUIC packet/frame objects own wire fields and encoding.
 - The packet publisher bridges pending TLS handshake and stream/frame content into packet/frame layout.
@@ -87,7 +87,7 @@ version salt + DCID             TLS traffic secret + QUIC labels
 Not on this path: TLS record header or TLS record sequence number
 ```
 
-The Initial-key branch can run before TLS handshake traffic secrets exist. Later packet-protection levels consume TLS-derived secrets, but all packet numbers, packet headers, and packet protection remain QUIC-owned.
+The Initial-key branch can run before TLS handshake traffic secrets exist. Later packet-protection levels consume TLS-derived secrets, but all packet numbers, packet headers, and packet protection remain QUIC-owned. Lightweight Trial Sessions retain the QUIC Initial, Handshake, 0-RTT, and 1-RTT packet-protection state and packet/connection metadata needed by the QUIC path; they do not retain TLS record-only key material as a substitute for packet keys.
 
 
 
@@ -95,8 +95,8 @@ The Initial-key branch can run before TLS handshake traffic secrets exist. Later
 
 1. TLS handshake processing constructs or parses a typed handshake message. The serialized handshake bytes are the data passed across the TLS/QUIC boundary.
 2. The publisher maps outgoing handshake bytes to CRYPTO frames; incoming CRYPTO frame data is supplied back to TLS handshake processing as handshake-stream bytes. No TLS record header is inserted between the handshake and CRYPTO frame.
-3. TLS handshake/session logic updates transcript state and calculates stage-specific TLS 1.3 secrets when the handshake reaches the corresponding state.
-4. QUIC Initial protection derives client/server Initial secrets from the version-specific Initial salt and destination connection ID. Once TLS handshake/application traffic secrets are derived, QUIC derives the corresponding QUIC-labelled key, IV, and header-protection values from those secrets. The packet path selects values by direction and packet-number space, then applies header protection and packet AEAD to QUIC packet structures.
+3. TLS handshake/session logic updates transcript state and calculates stage-specific TLS 1.3 secrets when the handshake reaches the corresponding state. The server selects one signing identity from the peer's `signature_algorithms` order and reuses the pinned identity for Certificate and CertificateVerify.
+4. QUIC Initial protection derives client/server Initial secrets from the version-specific Initial salt and destination connection ID. Once TLS handshake/application traffic secrets are derived, QUIC derives the corresponding QUIC-labelled key, IV, and header-protection values from those secrets. After the main-handshake TLS 1.3 Server Finished, TLS clears ephemeral key-share pairs and the shared secret while retaining the derived traffic secrets. The packet path selects values by direction and packet-number space, then applies header protection and packet AEAD to QUIC packet structures.
 5. Application protocol data takes the stream path instead: HTTP/3 and QPACK content is encoded as stream bytes and carried in STREAM frames, not CRYPTO frames.
 6. Packet bytes are passed to the transport/output callback. The caller's UDP path, packet scheduling, ACK/loss recovery, and stream delivery remain outside the TLS message representation.
 
