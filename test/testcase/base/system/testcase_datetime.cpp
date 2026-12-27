@@ -40,13 +40,13 @@ class datetime_test_stream : public stream_t {
 };
 
 #if defined __linux__
-static int testcase_datetime_gettimeofday_success(struct timeval* value, void*) {
+static int testcase_datetime_gettimeofday_success(struct timeval* value, struct timezone*) {
     value->tv_sec = 1234;
     value->tv_usec = 567;
     return 0;
 }
 
-static int testcase_datetime_gettimeofday_failure(struct timeval* value, void*) {
+static int testcase_datetime_gettimeofday_failure(struct timeval* value, struct timezone*) {
     value->tv_sec = 99;
     value->tv_usec = 999;
     errno = EIO;

@@ -13,7 +13,7 @@ namespace hotplace {
 namespace detail {
 
 typedef int (*datetime_clock_gettime_fn)(clockid_t clockid, struct timespec* value);
-typedef int (*datetime_gettimeofday_fn)(struct timeval* value, void* timezone);
+typedef int (*datetime_gettimeofday_fn)(struct timeval* value, struct timezone* timezone);
 
 static inline return_t datetime_linux_clock_gettime(int clockid, struct timespec& ts, datetime_clock_gettime_fn clock_gettime_api,
                                                     datetime_gettimeofday_fn gettimeofday_api) {

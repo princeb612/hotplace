@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <deque>
 #include <hotplace/sdk/base/system/critical_section.hpp>
+#include <hotplace/sdk/base/nostd/keyvalue.hpp>
 #include <hotplace/sdk/io/system/mlfq.hpp>
 #include <hotplace/sdk/io/system/multiplexer.hpp>
 #include <hotplace/sdk/net/basic/types.hpp>

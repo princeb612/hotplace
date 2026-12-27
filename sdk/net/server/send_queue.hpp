@@ -34,7 +34,6 @@ class send_queue : public std::list<T> {
 
     using container_type::emplace;
     using container_type::insert;
-    using container_type::splice;
 
     send_queue() = default;
     ~send_queue() = default;
@@ -54,8 +53,8 @@ class send_queue : public std::list<T> {
     iterator insert(const_iterator position, const value_type& value) { return container_type::insert(position, value); }
     iterator insert(const_iterator position, value_type&& value) { return container_type::insert(position, std::move(value)); }
 
-    iterator remove(const_iterator position) { return container_type::erase(position); }
-    iterator remove(const_iterator first, const_iterator last) { return container_type::erase(first, last); }
+    iterator remove(iterator position) { return container_type::erase(position); }
+    iterator remove(iterator first, iterator last) { return container_type::erase(first, last); }
     bool remove_front() {
         if (container_type::empty()) {
             return false;
@@ -64,8 +63,8 @@ class send_queue : public std::list<T> {
         return true;
     }
 
-    void splice(const_iterator position, send_queue& source) { container_type::splice(position, source); }
-    void splice(const_iterator position, container_type& source) { container_type::splice(position, source); }
+    void splice(iterator position, send_queue& source) { container_type::splice(position, static_cast<container_type&>(source)); }
+    void splice(iterator position, container_type& source) { container_type::splice(position, source); }
 };
 
 }  // namespace net
