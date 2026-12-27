@@ -253,7 +253,7 @@ void http2_frame::dump(stream_t* s) {
     }
 }
 
-return_t http2_frame::read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v) {
+return_t http2_frame::read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v, bool* header_field_seen) {
     return_t ret = errorcode_t::success;
     __try2 {
         auto dyntable = get_hpack_dyntable();
@@ -265,10 +265,19 @@ return_t http2_frame::read_compressed_header(const byte_t* buf, size_t size, std
         size_t pos = 0;
         std::string name;
         std::string value;
+        bool local_header_field_seen = false;
+        bool& field_seen = header_field_seen ? *header_field_seen : local_header_field_seen;
         hpack_encoder encoder;
         while (pos < size) {
             const size_t cursor = pos;
-            ret = encoder.decode(dyntable, buf, size, pos, name, value);
+            // A size update is legal only before the first field in the complete
+            // header block, including across HEADERS/CONTINUATION boundaries.
+            if (field_seen && ((buf[pos] & 0xe0) == 0x20)) {
+                ret = errorcode_t::bad_request;
+                __leave2;
+            }
+            bool size_update = false;
+            ret = encoder.decode(dyntable, buf, size, pos, name, value, 0, &size_update);
             if (errorcode_t::success != ret) {
                 __leave2;
             }
@@ -276,6 +285,10 @@ return_t http2_frame::read_compressed_header(const byte_t* buf, size_t size, std
                 ret = errorcode_t::bad_data;
                 __leave2;
             }
+            if (size_update) {
+                continue;
+            }
+            field_seen = true;
             v(name, value);
 
             // HPACK indices change after every insertion. Commit this field before
@@ -287,8 +300,8 @@ return_t http2_frame::read_compressed_header(const byte_t* buf, size_t size, std
     return ret;
 }
 
-return_t http2_frame::read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v) {
-    return read_compressed_header(b.data(), b.size(), v);
+return_t http2_frame::read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v, bool* header_field_seen) {
+    return read_compressed_header(b.data(), b.size(), v, header_field_seen);
 }
 
 return_t http2_frame::write_compressed_header(binary_t& frag, const std::string& name, const std::string& value, uint32 flags) {

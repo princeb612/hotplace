@@ -181,6 +181,8 @@ int main(int argc, char** argv) {
     testcase_huffman();
     testcase_base128();
 
+    testcase_gpt();
+
     _logger->flush();
 
     _test_case.report(5);

@@ -382,7 +382,7 @@ return_t network_stream::clear_send() {
 }
 
 return_t network_stream::dispatch_protocol_read(network_protocol_group* protocol_group, network_protocol* selected_protocol, protocol_stream* target,
-                                                network_protocol_parse_result_t* output_parse_result) {
+                                                network_protocol_extstate_provider* extstate_provider, network_protocol_parse_result_t* output_parse_result) {
     if (output_parse_result) {
         *output_parse_result = network_protocol_parse_result_t();
     }
@@ -441,7 +441,8 @@ return_t network_stream::dispatch_protocol_read(network_protocol_group* protocol
             network_protocol* protocol_interpreter = (nullptr == selected_protocol) ? protocol_ptr.get() : selected_protocol;
 
             parse_result = network_protocol_parse_result_t();
-            test = protocol_interpreter->read_stream(&bufstream, &parse_result);
+            network_protocol_extstate* extstate = extstate_provider ? extstate_provider->get_protocol_extstate(protocol_interpreter) : nullptr;
+            test = protocol_interpreter->read_stream(&bufstream, extstate, &parse_result);
             message_size = parse_result.consumed_size;
             state = parse_result.state;
             priority = parse_result.priority;

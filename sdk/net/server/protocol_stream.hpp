@@ -22,10 +22,10 @@ namespace net {
  * @details Owns only completed logical protocol data. It is not a Protocol Session and
  *          does not own protocol-specific connection state.
  */
-class HOTPLACE_NET_API protocol_stream : public netstream_queue<network_protocol_send_t> {
+class protocol_stream : public netstream_queue<network_protocol_send_t> {
    public:
-    protocol_stream();
-    ~protocol_stream() override;
+    HOTPLACE_NET_API protocol_stream();
+    HOTPLACE_NET_API ~protocol_stream() override;
 };
 
 }  // namespace net

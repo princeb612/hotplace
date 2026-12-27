@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1157                    │
-│ Source base : Revision 1157                  │
+│ Edition 3 · Revision 1158                    │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -167,6 +167,10 @@ socket send / completion
 ```
 
 The queues preserve order across partial and asynchronous progress. The adapter handles TLS record production where applicable; the Network layer does not construct application protocol messages.
+
+The Session serializes Wire-batch detachment and keeps an operation reference while the Adapter transfers the batch, but releases the Session lock before Adapter processing. This prevents a TLS control-Send callback that waits for an IOCP completion from blocking the completion path on the same Session lock. The reference keeps the socket context alive until the transfer settles.
+
+For asynchronous stream Send, the Session reserves its operation lifetime before Adapter preparation can continue outside the lock. Submission or rollback settles that reservation; socket-context retirement waits for outstanding operation pins. Queue acceptance is therefore distinct from native Send completion.
 
 ## 7. Shutdown
 

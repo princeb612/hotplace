@@ -5,7 +5,7 @@
 #
 
 set (module encode)
-file (GLOB SOURCE_FILES *.cpp)
+file (GLOB SOURCE_FILES *.cpp gpt/*.cpp)
 file (GLOB HEADER_FILES *.hpp ${PROJECT_SOURCE_DIR}/*.hpp)
 
 if (WIN32)

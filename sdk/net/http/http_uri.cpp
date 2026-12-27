@@ -24,6 +24,7 @@ http_uri::http_uri(const http_uri& object) {
     _uripath = object._uripath;
     _query = object._query;
     _query_kv = object._query_kv;
+    _query_multiplicity = object._query_multiplicity;
 }
 
 http_uri::~http_uri() {}
@@ -50,7 +51,7 @@ return_t http_uri::open(const char* uri) {
         _uri = url_info.uri;
         _uripath = url_info.uripath;
         _query = url_info.query;
-        to_keyvalue(_query, _query_kv);
+        parse_query(_query, _query_kv, &_query_multiplicity);
     }
     __finally2 {}
 
@@ -61,6 +62,7 @@ void http_uri::close() {
     _uri.clear();
     _query.clear();
     _query_kv.clear();
+    _query_multiplicity.clear();
 }
 
 return_t http_uri::set_query(const char* query) {
@@ -73,7 +75,7 @@ return_t http_uri::set_query(const char* query) {
 
         // _query = query;
 
-        ret = to_keyvalue(query, _query_kv);
+        ret = parse_query(query, _query_kv, &_query_multiplicity);
     }
     __finally2 {}
     return ret;
@@ -81,7 +83,7 @@ return_t http_uri::set_query(const char* query) {
 
 return_t http_uri::set_query(const std::string& query) {
     return_t ret = errorcode_t::success;
-    ret = to_keyvalue(query, _query_kv);
+    ret = parse_query(query, _query_kv, &_query_multiplicity);
     return ret;
 }
 
@@ -114,7 +116,14 @@ return_t http_uri::query(const std::string& key, std::string& value) const {
 
 size_t http_uri::countof_query() const { return _query_kv.size(); }
 
-return_t http_uri::to_keyvalue(const std::string& value, skey_value& kv) {
+size_t http_uri::countof_query(const std::string& key) const {
+    auto iter = _query_multiplicity.find(key);
+    return (_query_multiplicity.end() == iter) ? 0 : iter->second;
+}
+
+return_t http_uri::to_keyvalue(const std::string& value, skey_value& kv) { return parse_query(value, kv, nullptr); }
+
+return_t http_uri::parse_query(const std::string& value, skey_value& kv, std::map<std::string, size_t>* multiplicity) {
     return_t ret = errorcode_t::success;
 
     std::string input;
@@ -140,6 +149,9 @@ return_t http_uri::to_keyvalue(const std::string& value, skey_value& kv) {
             v = tokenize(token, "=", tpos);
 
             kv.set(k, v);
+            if (multiplicity) {
+                ++(*multiplicity)[k];
+            }
         }
 
         if ((size_t)-1 == pos) {
@@ -156,6 +168,7 @@ http_uri& http_uri::operator=(const http_uri& other) {
     _uripath = other._uripath;
     _query = other._query;
     _query_kv = other._query_kv;
+    _query_multiplicity = other._query_multiplicity;
     return *this;
 }
 

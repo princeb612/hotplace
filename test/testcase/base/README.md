@@ -3,7 +3,7 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
 — source structure, implementation & tests
 ```
@@ -21,13 +21,13 @@ The suite mixes focused C++ testcase functions with data-driven test vectors. Th
 | Basic values and utilities | Variant conversion, command-line options, formatting, memory dumps | `basic/` |
 | Numeric operations | Big-number arithmetic, capacity calculations, floating-point cases | `basic/` and vector consumers |
 | Pattern matching | Regex, KMP, Aho-Corasick and wildcard cases | `pattern/` |
-| Data structures and graphs | Container operations, graph traversal and path algorithms | `graph/` and related groups |
-| Graph-Structured Stack (GSS) | Branching/merging graph paths and path reconstruction, distinct from ordinary DFS/BFS traversal | `graph/` (`testcase_gss()`) |
+| Data structures and graphs | Container operations, ordered AVL/B-tree traversal, graph traversal and path algorithms | original cases in `nostd/` and `graph/`; supplemental assertions in `gpt/` |
+| Graph-Structured Stack (GSS) | Branching/merging graph paths and path reconstruction, distinct from ordinary DFS/BFS traversal | original cases in `graph/`; supplemental assertions in `gpt/` |
 | Streams and strings | In-memory stream, buffer, string and conversion behavior | `stream/`, `string/` |
 | Platform/system helpers | Date/time, endian, process, synchronization and shared objects | `system/` and related groups |
 | Test infrastructure | Test vectors, logging and assertion/report behavior | `unittest/` and the suite entry point |
 
-The suite entry point is `sample.cpp`. It explicitly invokes testcase groups in sequence, with `testcase_signalwait_threads()` called only when `-thread` is supplied. The CMake file collects source files with GLOB patterns; registration in CMake and invocation from `main()` are different facts and should not be conflated.
+The suite entry point is `sample.cpp`. It invokes the supplementary GPT group once through `testcase_gpt()`; `testcase_gpt.cpp` dispatches the individual functions implemented under `gpt/`. The original testcase groups remain explicitly invoked from `main()`, with `testcase_signalwait_threads()` called only when `-thread` is supplied. The CMake file collects source files with GLOB patterns; registration in CMake and invocation from `main()` are different facts and should not be conflated.
 
 ## 2. How
 
@@ -56,17 +56,19 @@ The suite combines direct C++ tests with selected YAML-driven vectors. Read each
 
 ### 2.4 Graph operations
 
-1. In `graph/testcase_graph.cpp`, build the graph fixture required by the selected adjacency, DFS, BFS, Dijkstra, or topological-sort case.
-2. Invoke the operation under test using that graph.
-3. Compare the returned order or result with an expected value only in cases that define such an expectation.
-4. Treat traversal output followed by unconditional `assert(true, ...)` as diagnostic execution, not verification of the printed traversal.
+1. In `graph/testcase_graph.cpp`, build the graph fixture required by the selected adjacency, DFS, BFS, Dijkstra, or topological-sort case. Supplemental oracle checks are isolated in `gpt/testcase_gpt_graph.cpp`.
+2. For a selected start vertex, derive the outgoing-neighbour and reachable-vertex sets from the graph's edge set. Compare adjacency, DFS, and BFS callback metadata and returned vertices with those sets, including duplicate detection.
+3. For Dijkstra, independently calculate shortest distances with Bellman-Ford, compare the set of reachable destinations, and verify each returned path's endpoints, constituent edges, and summed weight.
+4. Topological-sort tests compare the complete order and cover empty graphs, isolated vertices, and cycle rejection with cleared partial output.
+5. Disconnected graph fixtures verify that traversal and Dijkstra include only reachable vertices, and that a query between components emits no route.
+6. `gpt/testcase_gpt_gss.cpp` compares exact visited-node sets and counts for traversal modes; its retrace cases compare path contents and reconstructed-path counts. The original all-vertices diagnostic traversal remains in `graph/`.
 
 ### 2.5 Stream, buffer, string, and system utilities
 
 1. Prepare the input stream, buffer contents, strings, time values, endian values, or numeric inputs required by the selected testcase.
 2. Invoke the corresponding stream/buffer/string/system operation, such as append, format, extract, edit, search, or conversion.
-3. Check the exact property asserted by that testcase: selected content, size, return value, or parsed field.
-4. Treat lifetime-only exercises and printed dumps as weaker evidence than explicit content comparisons. Interpret platform/compiler guards and optional command-line flags from the dispatch path before claiming coverage.
+3. Check the exact property asserted by that testcase: selected content, size, return value, or parsed field. The supplemental `gpt/testcase_gpt_base_containers.cpp` checks `vtprintf` output, AVL/B-tree ordering, tree visitor/cursor order and Trie suggestions; `gpt/testcase_gpt_binaries.cpp` checks `t_binaries` sequential/offset `produce()`, pointer and `binary_t` append status, propagation of sequential append failures, empty truncating replacement, and final-size completeness.
+4. Tree visitor and cursor tests compare preorder values and depths; Trie autocomplete compares the complete suggestion set. The GPT keyvalue tests check case-insensitive canonical-key lookup/iteration/removal, successful no-op removal for absent keys, generic mapped values through `operator[]`, and the default case-sensitive mode. They also check that high-bit UTF-8 bytes remain intact during ASCII case folding. These added assertions live in `gpt/`, not the original testcase files. Treat lifetime-only exercises and printed dumps as weaker evidence than explicit content comparisons. Interpret platform/compiler guards and optional command-line flags from the dispatch path before claiming coverage.
 
 ### 2.6 YAML-driven vector procedures
 
@@ -253,25 +255,34 @@ format arguments -> hotplace formatting wrapper -> compare expected string
 
 These paths check the selected bytes/text, not every flag combination or native `va_list` ABI.
 
-**2. Range and ACK data**
+**2. Range, ACK, and ordered-container data**
 
 ```text
 insert ranges -> merge/subtract -> compare count + endpoints
 ACK fields -> construct/reconstruct range set -> compare expected fields + ranges
+GPT AVL/BTree insert (including duplicates) -> in-order walk -> compare exact sorted values
+GPT BTree comparator cases -> in-order walk -> compare comparator order and aggregated symbol frequencies
 ```
 
-**3. Pattern matching versus graph traversal**
+**3. Pattern matching, graph, tree, and trie**
 
 ```text
 KMP / selected pattern vectors -> search -> compare expected index/ranges/offsets
 
-graph traversal / selected Dijkstra helpers
-  -> traverse and print nodes/path/distance
-  -> unconditional assertion in some helpers
-  -> invocation evidence only; no expected traversal/path comparison
+selected graph start
+  -> adjacency / DFS / BFS -> compare exact neighbour or reachable set
+  -> Dijkstra -> compare Bellman-Ford distances + route edges and weights
+  -> topological sort -> compare order; test empty, isolated, and cyclic graphs
+
+GSS
+  -> traverse_all / from / where / by_state -> compare exact visited node set
+  -> retrace -> compare reconstructed paths
+
+tree visitor / cursor -> compare preorder values + depth
+trie autocomplete -> compare complete suggestion set
 ```
 
-Topological-sort cases are a separate path that compares returned order with an expected sequence. GSS checks are only as strong as the concrete node/path comparisons in each case.
+The all-vertices graph traversal call remains diagnostic output; selected-start traversal and shortest-path calls now have explicit result oracles.
 
 **4. Stream, string, system, and YAML-backed paths**
 
@@ -308,8 +319,10 @@ The two records use different counting units: Revision 1104 aggregates testcase-
 
 - [`sdk/base/README.md`](../../../sdk/base/README.md) — implementation map and module responsibilities.
 - [`test/testcase/CMakeLists.txt`](../../CMakeLists.txt) and [`CMakeLists.txt`](CMakeLists.txt) — target registration and source/data collection.
-- [`sample.cpp`](sample.cpp) — entry point and explicit invocation order.
+- [`sample.cpp`](sample.cpp) — entry point and original testcase invocation order.
+- [`testcase_gpt.cpp`](testcase_gpt.cpp) — single dispatcher for supplementary GPT testcase groups.
 - `basic/`, `graph/`, `pattern/`, `stream/`, `string/`, `system/`, and other sibling directories — concrete testcase groups.
+- `base/gpt/` — focused tests separated from the original stream source after Revision 1158.
 
 ## 5. References
 

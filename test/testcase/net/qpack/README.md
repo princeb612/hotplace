@@ -3,8 +3,9 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
+— source structure, implementation & tests
 ```
 
 # QPACK Testcases
@@ -17,7 +18,7 @@ Documented with GPT-6
 |---|---|
 | `testcase_capacity.cpp` | Zero/tiny capacity, bounded table state and eviction behavior |
 | `testcase_rfc9204.cpp` | RFC 9204 examples, encoded-byte expectations, field decode and selected acknowledgements |
-| `testcase_qpack_stream.cpp` | Captured encoder-stream and header-stream decoding |
+| `testcase_qpack_stream.cpp` | Captured stream decoding and complete-instruction-prefix checks for fragmented QPACK encoder input |
 | `test.cpp` | QPACK logging helper |
 
 ## 2. How
@@ -38,6 +39,8 @@ Documented with GPT-6
 3. Decode the field section and compare the recovered field name and value with the expected values.
 4. For the other examples, exercise the supplied encoder-stream capacity/insertion instructions, header sections, decoder instructions/acknowledgements, and selected dynamic-table state checks.
 5. Evaluate each example against only the assertions it actually contains. The RFC test collection does not check every possible state property for every example.
+
+The stream testcase also checks the instruction-boundary preflight used by HTTP/3 receive processing. For Insert Without Name Reference, the preflight consumes the declared raw name bytes before checking the value string literal. Truncated name/value input is excluded from the complete prefix, while a complete instruction followed by a partial instruction exposes only the complete prefix. The same helper tests cover Insert With Name Reference, Set Dynamic Table Capacity, Duplicate, and the three decoder-stream instruction classes.
 
 ### 2.3 Captured QPACK stream vectors
 

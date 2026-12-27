@@ -198,6 +198,10 @@ void do_decode(const binary_t& bin, hpack_dynamic_table* hpack_dyntable, hpack_d
     while (pos < bin.size()) {
         const size_t previous = pos;
         hp.decode_header(bin.data(), bin.size(), pos, name, value);
+        if (errorcode_t::success != hp.get_decode_status()) {
+            _test_case.assert(false, __FUNCTION__, "HPACK decoder must report success for a valid RFC header block");
+            break;
+        }
         if (pos <= previous) {
             _test_case.assert(false, __FUNCTION__, "HPACK decoder must advance the input cursor or stop on malformed input");
             break;

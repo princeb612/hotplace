@@ -28,24 +28,24 @@ struct socket_context_t;
  * @details Receives adapter-produced plaintext before framing and owns ordered outbound
  *          plaintext until it is accepted by the selected adapter.
  */
-class HOTPLACE_NET_API network_stream : public netstream_queue<network_protocol_send_t> {
+class network_stream : public netstream_queue<network_protocol_send_t> {
     friend class network_protocol_dispatcher;
 
    public:
-    network_stream();
-    ~network_stream() override;
+    HOTPLACE_NET_API network_stream();
+    HOTPLACE_NET_API ~network_stream() override;
     /** Transfer staged transport Send data into this cleartext stream's ordered Send queue. */
-    return_t enqueue_send_queue(send_queue<network_protocol_send_t>* staged);
+    HOTPLACE_NET_API return_t enqueue_send_queue(send_queue<network_protocol_send_t>* staged);
     /** Append application cleartext after earlier Send items. */
-    return_t enqueue_send(const byte_t* data, size_t size);
+    HOTPLACE_NET_API return_t enqueue_send(const byte_t* data, size_t size);
     /** Reserve the FIFO head, prepare it through the Adapter outside the Send Queue lock, then settle its progress. */
-    return_t flush_send(server_socket* adapter, socket_context_t* context, bool* drained, bool settle_disposition = false);
-    return_t peek_disposition(network_protocol_send_kind_t* disposition);
-    return_t take_disposition(network_protocol_send_kind_t* disposition);
-    return_t begin_async(const char** data, size_t* size);
-    return_t complete_async(size_t transferred, bool succeeded, bool* drained);
+    HOTPLACE_NET_API return_t flush_send(server_socket* adapter, socket_context_t* context, bool* drained, bool settle_disposition = false);
+    HOTPLACE_NET_API return_t peek_disposition(network_protocol_send_kind_t* disposition);
+    HOTPLACE_NET_API return_t take_disposition(network_protocol_send_kind_t* disposition);
+    HOTPLACE_NET_API return_t begin_async(const char** data, size_t* size);
+    HOTPLACE_NET_API return_t complete_async(size_t transferred, bool succeeded, bool* drained);
     /** Clear queued Send data without invalidating an outstanding asynchronous lease. */
-    return_t clear_send();
+    HOTPLACE_NET_API return_t clear_send();
 
    private:
     critical_section _send_lock;
@@ -57,7 +57,7 @@ class HOTPLACE_NET_API network_stream : public netstream_queue<network_protocol_
 
     /** Own accumulated-input parsing, retry, and exact-prefix queue retirement. */
     return_t dispatch_protocol_read(network_protocol_group* protocol_group, network_protocol* selected_protocol, protocol_stream* target,
-                                    network_protocol_parse_result_t* parse_result = nullptr);
+                                    network_protocol_extstate_provider* extstate_provider = nullptr, network_protocol_parse_result_t* parse_result = nullptr);
 };
 }  // namespace net
 }  // namespace hotplace

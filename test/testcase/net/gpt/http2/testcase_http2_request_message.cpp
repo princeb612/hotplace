@@ -40,7 +40,9 @@ binary_t make_http2_data(uint32 stream_id, uint8 flags, const char* data, size_t
 }
 
 bool consume_http2_frame(http2_session& session, const binary_t& wire, http_request** request, binary_t& response) {
-    return errorcode_t::success == session.consume(wire.data(), wire.size(), request, response);
+    // The protocol interpreter is shared and stateless; connection state belongs to the session.
+    static http2_protocol protocol;
+    return errorcode_t::success == protocol.consume(&session, wire.data(), wire.size(), request, response);
 }
 
 bool is_protocol_error_reset(const binary_t& response, uint32 stream_id) {

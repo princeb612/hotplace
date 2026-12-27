@@ -198,7 +198,7 @@ return_t http_dynamic_table::commit() {
         size_t entrysize = 0;
         http_header_compression::sizeof_entry(name, value, entrysize);
 
-        if (entrysize < _capacity) {
+        if (entrysize <= _capacity) {
             _tablesize += entrysize;
 
             evict();
@@ -219,6 +219,15 @@ return_t http_dynamic_table::commit() {
 
             _inserted++;
         } else {
+            // RFC 7541 4.4: an entry larger than the maximum table size empties
+            // the dynamic table; the oversized entry itself is not inserted.
+            // QPACK has a different encoder-stream error rule for this condition.
+            if (header_compression_hpack == _type) {
+                const size_t capacity = _capacity;
+                _capacity = 0;
+                evict();
+                _capacity = capacity;
+            }
             ret = errorcode_t::insufficient;
         }
     }

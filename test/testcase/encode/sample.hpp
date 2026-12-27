@@ -45,5 +45,6 @@ void testcase_base16();
 void testcase_base64();
 void testcase_huffman();
 void testcase_base128();
+void testcase_gpt();
 
 #endif

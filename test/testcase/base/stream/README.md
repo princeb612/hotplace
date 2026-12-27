@@ -3,7 +3,7 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
 — source structure, implementation & tests
 ```
@@ -23,7 +23,7 @@ The tests use different kinds of checks. Some compare results with explicit expe
 
 ### 2.1 Stream formatting and line handling
 
-1. `testcase_stream.cpp` calls each test function directly through `testcase_stream()`.
+1. `testcase_stream.cpp` contains the original stream tests invoked by `testcase_stream()`. The post-Revision-1158 splitter ownership and batch-lifecycle cases are isolated in `../gpt/testcase_gpt_base_stream.cpp` and invoked separately by `sample.cpp`.
 
 | Test flow | Input and operation | What is checked |
 |---|---|---|
@@ -62,6 +62,7 @@ _test_case.assert(bs3 == expect, __FUNCTION__, "operator +=");
 
 - `test_stream_split()` creates a 0x410-byte input and splits it into 0x80-byte fragments. It checks both the ordinary split and a second split with an initial offset of 0x10 by comparing the collected offset/length maps.
 - `test_stream_split2()` creates groups of 100, 210, 30, and 0 bytes with a segment size of 80. Its callback checks the expected segment index, group index, description, fragment offset, and fragment size for each emitted fragment.
+- `gpt/testcase_gpt_base_stream.cpp::testcase_gpt_base_stream()` checks pointer-overload copy versus `splitter_noalloc` borrowing, the owning `binary_t&&` overload with the pointer-only flag, and `run()` batch consumption/reuse.
 - `test_stream_split3()` groups lengths `{200, 300, 400, 400, 50}` with a maximum segment size of 500 and compares the resulting queues with an expected grouping.
 
 2. These assertions verify the tested layouts and grouping examples. They do not establish coverage of every input length, offset, empty-group arrangement, or production network-publishing path.
@@ -158,7 +159,8 @@ That snapshot does not identify the tested source revision, operating system, co
 
 ## 4. Relationships
 
-- [`testcase_stream.cpp`](testcase_stream.cpp) — stream formatting, line handling, and splitting checks.
+- [`testcase_stream.cpp`](testcase_stream.cpp) — original stream formatting, line handling, and splitting checks.
+- [`../gpt/testcase_gpt_base_stream.cpp`](gpt/testcase_gpt_base_stream.cpp) — focused splitter ownership and batch-lifecycle tests.
 - [`testcase_bufferio.cpp`](testcase_bufferio.cpp) — context-backed buffer I/O checks.
 - [`testcase_stream.md`](testcase_stream.md) — detailed source review, including the retained maintainer note about the `dtls_record_publisher` sketch in `test_stream_split3()`.
 - [`testcase_bufferio.md`](testcase_bufferio.md) — detailed source review and the intent noted for the post-clear data-pointer case.

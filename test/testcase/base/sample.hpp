@@ -43,6 +43,7 @@ void testcase_variant();
 
 void testcase_graph();
 void testcase_gss();
+void testcase_gpt();
 
 void testcase_avltree();
 void testcase_binary();

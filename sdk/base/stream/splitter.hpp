@@ -61,7 +61,7 @@ class splitter {
      * @brief add
      * @param[in] stream - (binary_t&&)
      * @param[in] desc - (DESCRIPTOR_T&&)
-     * @param[in] flags - (uint32 optional) see splitter_flag_t
+     * @param[in] flags - (uint32 optional) see splitter_flag_t; splitter_noalloc is ignored for this owning overload
      */
     void add(binary_t&& stream, DESCRIPTOR_T&& desc, uint32 flags = 0);
     /**
@@ -94,8 +94,8 @@ class splitter {
 
    protected:
     struct item_t {
-        binary_t bin;    // allocated
-        byte_t* stream;  // see splitter_noalloc
+        binary_t bin;          // allocated
+        const byte_t* stream;  // borrowed by splitter_noalloc
         size_t size;
         DESCRIPTOR_T desc;
         uint32 flags;
@@ -115,7 +115,8 @@ void splitter<DESCRIPTOR_T>::add(binary_t&& stream, DESCRIPTOR_T&& desc, uint32 
     item_t item;
     item.bin = std::move(stream);
     item.desc = std::move(desc);
-    item.flags = flags;
+    // This overload owns the moved buffer; splitter_noalloc applies only to the pointer overload.
+    item.flags = flags & ~splitter_noalloc;
 
     critical_section_guard guard(_lock);
     _list.push_back(std::move(item));

@@ -123,6 +123,12 @@ SEQUENCE
 
 3. Revision 1122 removed the future/promise behavior from `t_value<T>`. The worker-thread examples perform an explicit `set_value()` followed by `join()`; they do not establish thread safety or synchronization provided by `t_value<T>` itself. The worker routine's return code is not independently asserted.
 
+### 2.12 Tagged binary accumulation
+
+1. `gpt/testcase_gpt_binaries.cpp` checks sequential `produce()` append behavior, replacement with `bin_trunc`, and the empty-replacement boundary. It also checks offset writes, `do_nothing` propagation for an empty offset write, and completion against a recorded `bin_set_fin` final size.
+2. Sequential `produce()` returns operation-dispatch success; it does not return assembled bytes or indicate completeness. Offset-based `produce()` returns the status from `write()`. Use `is_fragmented()` / `consume()` for the completeness boundary.
+3. `bin_wait_fin` is stored by `reserve()` when requested, but no current consumer reads it. It does not gate `consume()` or change `is_fragmented()`; do not infer a wait-for-FIN behavior from the flag name.
+
 ## 3. Evidence
 
 ### Source-level coverage
@@ -174,7 +180,7 @@ The report does not independently identify the tested source revision, OS, compi
 - [`../CMakeLists.txt`](../CMakeLists.txt) — base testcase source collection.
 - [`testcase_set.cpp`](testcase_set.cpp), [`testcase_bitset.cpp`](testcase_bitset.cpp), [`testcase_avltree.cpp`](testcase_avltree.cpp), and [`testcase_btree.cpp`](testcase_btree.cpp) — interval, bit-set, and tree checks.
 - [`testcase_tree.cpp`](testcase_tree.cpp), [`testcase_list.cpp`](testcase_list.cpp), [`testcase_vector.cpp`](testcase_vector.cpp), [`testcase_map.cpp`](testcase_map.cpp), and [`testcase_pq.cpp`](testcase_pq.cpp) — traversal, container, and heap behavior.
-- [`testcase_binary.cpp`](testcase_binary.cpp), [`testcase_int.cpp`](testcase_int.cpp), [`testcase_narrowcast.cpp`](testcase_narrowcast.cpp), [`testcase_findlte.cpp`](testcase_findlte.cpp), [`testcase_exception.cpp`](testcase_exception.cpp), and [`testcase_value.cpp`](testcase_value.cpp) — conversion, lookup, exception, and named-value checks.
+- [`testcase_binary.cpp`](testcase_binary.cpp) and `gpt/testcase_gpt_binaries.cpp` cover byte conversion and tagged binary accumulation; [`testcase_int.cpp`](testcase_int.cpp), [`testcase_narrowcast.cpp`](testcase_narrowcast.cpp), [`testcase_findlte.cpp`](testcase_findlte.cpp), [`testcase_exception.cpp`](testcase_exception.cpp), and [`testcase_value.cpp`](testcase_value.cpp) — conversion, lookup, exception, and named-value checks.
 - [Test Report Snapshot](../../test-report-status.md) — report provenance and interpretation notes.
 
 ## 5. References

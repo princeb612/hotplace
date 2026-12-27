@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -19,7 +19,7 @@ This testcase source exercises the low-level `bufferio` API in `sdk/base/stream/
 1. The file has two test functions:
 
 - `test_bufferio1()` exercises context creation, formatted writes, replacement, insertion, cutting, searching, size reporting, comparison, clearing, and closing.
-- `test_bufferio2()` exercises retrieval of a non-null data pointer when the context is opened with a nonzero padding size, both before writing and after clearing.
+- `test_bufferio2()` exercises retrieval of non-null storage with zero logical length when the context is opened with a nonzero padding size, both before writing and after clearing.
 
 ```text
 create context
@@ -33,7 +33,7 @@ explicit expected-value assertions
     v
 close context
 
-separate case: pad_size != 0 -> get() after open and clear -> non-null pointer
+separate case: pad_size != 0 -> get() after open and clear -> non-null pointer, zero logical length
 ```
 
 ### Representative flow: edit operations and expected content
@@ -73,7 +73,7 @@ _test_case.assert((true == test), __FUNCTION__, "compare");
 | `test_bufferio1()` — size and search positions for `hello world` | Asserts length `11`, positions `6`, `5`, `6`, `5`, and whitespace position `5` | O |
 | `test_bufferio1()` — cut and resulting `helloworld` content | Checks the cut return code, length `10`, and `compare()` against `helloworld` | O |
 | `test_bufferio1()` — replacement behavior | Compares the content against `example example example`, then checks one replacement with `run_once` against `example sample example` | O |
-| `test_bufferio2()` — `get()` returns non-null storage after open and clear with `pad_size = 1` | Explicit non-null assertions after both calls to `get()` | O |
+| `test_bufferio2()` — `get()` returns non-null storage and zero logical length after open and clear with `pad_size = 1` | Explicit pointer and size assertions after both calls to `get()` | O |
 | `test_bufferio2()` — return codes for setup and mutations | `open()`, `printf()`, `clear()`, and `close()` return values are not explicitly checked in this function | △ |
 
 ### Evidence status and limitations

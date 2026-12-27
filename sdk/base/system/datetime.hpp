@@ -98,9 +98,17 @@ class HOTPLACE_BASE_API datetime {
     ~datetime();
 
     /**
-     * @brief update
+     * @brief Best-effort legacy timestamp refresh.
+     * @remarks This compatibility wrapper discards the clock status. The stored
+     *          timestamp remains unchanged when the clock read fails; use refresh()
+     *          when the caller needs to observe the failure.
      */
     void update();
+    /**
+     * @brief refresh the stored timestamp and report clock errors
+     * @return success or the platform/API error; the stored value is unchanged on failure
+     */
+    return_t refresh();
     /**
      * @brief update
      * @param[in] msecs - (unsigned long)
@@ -176,6 +184,9 @@ class HOTPLACE_BASE_API datetime {
      * @param[in] ft - (const datetime_t&)
      * @param[out] ts - (struct timespec&)
      * @return error code (see error.hpp)
+     * @remarks Calendar fields follow the platform CRT normalization rules;
+     *          out-of-range month/day/time components may carry into adjacent
+     *          calendar fields. Milliseconds must be in [0, 999].
      */
     static return_t datetime_to_timespec(const datetime_t& ft, struct timespec& ts);
     static return_t gmtime_to_timespec(const datetime_t& ft, struct timespec& ts);
@@ -199,6 +210,7 @@ class HOTPLACE_BASE_API datetime {
      * @param[in] mode - (int) 0 gmtime 1 localtime
      * @param[out] bs - (basic_stream&)
      * @param[in] fmt - (const std::string&) "Y-M-D h:m:s.f" (2024-05-11 12:00:00.000)
+     * @remarks If timestamp conversion fails, the destination stream is left unchanged.
      */
     void format(int mode, basic_stream& bs, const std::string& fmt = "Y-M-D h:m:s.f") const;
 
@@ -213,15 +225,14 @@ class HOTPLACE_BASE_API datetime {
 #define CLOCK_BOOTTIME 7
 #endif
 /**
- * @brief clock_gettime
- * @param[in] clockid - (int) CLOCK_REALTIME, CLOCK_MONOTONIC
- * @param[out] ts - (struct timespec&)
- * @remarks
- *        clock_gettime (kernel 2.6) replacement
+ * @brief obtain a platform clock value
+ * @param[in] clockid - (int) CLOCK_REALTIME, CLOCK_MONOTONIC, or CLOCK_BOOTTIME where supported
+ * @param[out] ts - (struct timespec&), cleared when the operation fails
+ * @return success or the platform/API error
  */
-HOTPLACE_BASE_API void system_gettime(int clockid, struct timespec& ts);
+HOTPLACE_BASE_API return_t system_gettime(int clockid, struct timespec& ts);
 
-HOTPLACE_BASE_API void time_monotonic(struct timespec& timespec);
+HOTPLACE_BASE_API return_t time_monotonic(struct timespec& timespec);
 /**
  * @brief   calculate difference
  * @param[out] timespec - (struct timespec&)

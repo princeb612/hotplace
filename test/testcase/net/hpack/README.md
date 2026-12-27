@@ -3,8 +3,9 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
+— source structure, testcase procedure & evidence
 ```
 
 # HPACK Testcases
@@ -16,9 +17,10 @@ Documented with GPT-6
 | Source | Role |
 |---|---|
 | `testcase_huffman.cpp` | RFC 7541 Appendix B known-answer encode/decode vectors |
-| `testcase_rfc7541.cpp` | RFC integer/header examples and selected dynamic-table state |
+| `testcase_rfc7541.cpp` | RFC 7541 Appendix C integer/header representation examples and request/response sequences |
 | `testvector_hpack.cpp` | YAML-driven compressed-header decoding and expected map comparison |
 | `testvector_hpack.yml` | Named compressed blocks and expected header fields |
+| `../gpt/hpack/testcase_gpt_hpack_decoder.cpp` | Independent malformed-input, dynamic-table capacity, size-update placement, and fluent decode-status regressions |
 | `test.cpp` | Small HPACK logging helper |
 
 ## 2. How
@@ -30,6 +32,8 @@ Documented with GPT-6
 3. Compare the encoded bytes with the fixed hexadecimal expectation.
 4. Decode the encoded bytes and assert that decoding succeeds.
 5. Compare the decoded bytes with the original sample bytes. This checks a known encoding and a round trip for the supplied samples.
+
+**Coverage boundary:** these valid known-answer vectors are supplemented by malformed-input tests in `../gpt/hpack/testcase_gpt_hpack_decoder.cpp`: Huffman-flagged literals with eight all-one padding bits and an EOS-length all-ones suffix must fail, restore the input cursor, clear the output field, and leave the dynamic table unchanged. The one-shot decoder also accepts the valid three-bit `1F` padding vector and rejects the malformed terminal vectors. See [`huffman_coding.md`](../../../../sdk/base/encoding/huffman_coding.md) for the source-level distinction.
 
 ### 2.2 RFC 7541 integer and header representations
 
@@ -59,6 +63,34 @@ testvector:
 3. Decode the header representations using the `hpack_dynamic_table`. The same table is shared across the item loop, and decoded representations update its state as required.
 4. Compare the decoded header multimap with the expected multimap.
 5. Interpret the sequence as stateful: a prior item can affect dynamic-table state used by a later item. The callback does not independently compare the complete table with an expected snapshot for each item.
+
+### 2.4 Independent decoder and dynamic-table regressions
+
+The additional decoder regressions are isolated under `gpt/hpack/`; the RFC example file remains focused on the RFC 7541 examples. The GPT dispatcher runs the following cases in increasing state complexity:
+
+1. Malformed Huffman literals: reject invalid padding/EOS suffixes and preserve cursor, output, and table state.
+2. Malformed integer/string lengths: reject truncated, overflowing, or input-overrunning lengths while preserving a pre-existing dynamic-table entry.
+3. Dynamic-table capacity boundary: accept an entry exactly equal to 4096 octets; reject a 4097-octet entry and evict prior entries without losing configured capacity.
+4. Dynamic-table size updates: accept reductions/restoration and multiple leading updates; reject updates after the first field, above the advertised maximum, or truncated.
+5. Fluent stream status: expose the decode failure through the stream's status accessor.
+
+Each scenario constructs its own decoder/table state. No case relies on entries produced by a preceding testcase.
+
+```text
+encoded representation
+        |
+        v
+  HPACK decoder
+        |
+        +---- status / cursor
+        |
+        +---- decoded name/value
+        |
+        +---- dynamic-table state
+                  |
+                  v
+           independent assertions
+```
 
 ## 3. Evidence
 
@@ -137,5 +169,7 @@ This documentation update did not execute tests. The aggregate report is not an 
 - RFC 7541 — HPACK: Header Compression for HTTP/2.
 - `testcase_huffman.cpp`
 - `testcase_rfc7541.cpp`
+- `../gpt/hpack/testcase_gpt_hpack_decoder.cpp`
 - `testvector_hpack.cpp` and `testvector_hpack.yml`
 - [Test Report Snapshot](../../test-report-status.md)
+

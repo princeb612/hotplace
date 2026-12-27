@@ -17,7 +17,7 @@ namespace hotplace {
 namespace io {
 
 enum splitter_flag_t : uint32 {
-    splitter_noalloc = 1 << 0,      // splitter::add
+    splitter_noalloc = 1 << 0,      // splitter::add(const byte_t*, size_t, ...)
     splitter_new_segment = 1 << 7,  // splitter::run
     splitter_new_group = 1 << 8,    // splitter::run
 };

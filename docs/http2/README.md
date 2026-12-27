@@ -1,8 +1,8 @@
 # HTTP/2
 
-**Edition 1 · Revision 1156**
+**Edition 1 · Revision 1158**
 
-> Source base : Revision 1156
+> Source base : Revision 1158
 
 [← Document Guide](../guide/document-guide.md) · [Project document map](../README.md) · [HPACK](../hpack/README.md)
 
@@ -109,6 +109,10 @@ HTTP/3
 This is a conceptual continuation, not a claim that HTTP/3 is implemented by
 reusing the HTTP/2/HPACK layer. HTTP/2 owns its frame and stream semantics;
 HTTP/3 uses QUIC streams and has its own header-field representation mechanism.
+
+HTTP/2 streams on one connection share the connection's HPACK state. That state is directional: the inbound decoder and outbound encoder have independent dynamic tables. A peer `SETTINGS_HEADER_TABLE_SIZE` value limits the local encoder used for outbound header blocks; it does not change the inbound decoder table. The distinction matters when streams interleave, because stream isolation does not mean each stream owns a separate HPACK table.
+
+The focused examples are `test/testcase/net/gpt/hpack/testcase_gpt_hpack_decoder.cpp` for codec-local behavior and `test/testcase/net/gpt/http2/testcase_gpt_http2_hpack_state.cpp` for connection-level state, peer SETTINGS and header-block update placement.
 
 See [HPACK](../hpack/README.md) for:
 
@@ -300,7 +304,7 @@ PCAPNG belongs to the observation/reproduction boundary; HTTP/2 remains responsi
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 1 · Revision 1132            │
+│ Edition 1 · Revision 1158            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

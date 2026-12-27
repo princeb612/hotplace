@@ -38,9 +38,9 @@ void test_signalwait_threads() {
     int count = 4;
     threads.set(count, thread_routine, thread_signal, nullptr);
     for (int i = 0; i < count; i++) {
-        threads.create();
+        test = threads.create();
+        _test_case.assert(errorcode_t::success == test, __FUNCTION__, "worker %d created", i);
     }
-    _test_case.assert(true, __FUNCTION__, "threads created");
     _test_case.assert((size_t)count == threads.active(), __FUNCTION__, "active workers exclude no live threads");
 
     test = threads.create();  // fail
@@ -49,8 +49,6 @@ void test_signalwait_threads() {
     int countdown = 3;
     _logger->writeln("counting %d", countdown);
     msleep(1000 * countdown);
-
-    _test_case.assert(true, __FUNCTION__, "msleep");
 
     _logger->writeln("send signal");
     threads.join();

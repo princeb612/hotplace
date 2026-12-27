@@ -3,7 +3,7 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
 — source structure, implementation & tests
 ```
@@ -45,7 +45,7 @@ The GSS tests are relevant to parser ambiguity handling; they should not be read
 
 The string graph in `test_graph2()` is a separate activity-schedule example, with edges weighted in minutes or hours.
 
-3. The current helper ends every traversal with `assert(true, ...)`. Those calls do not compare visited vertices, ordering, or adjacency contents against expected lists. The examples therefore show that the traversal methods are invoked across several graph shapes and provide diagnostic output, but they do not independently verify DFS/BFS/adjacency correctness.
+3. The original helper still ends traversal calls with unconditional `assert(true, ...)`; those calls remain diagnostic. The supplemental [`../gpt/testcase_gpt_graph.cpp`](../gpt/testcase_gpt_graph.cpp) derives outgoing-neighbour and reachable-vertex sets from the edge index, then checks callback metadata, exact result sets, and duplicate-free traversal results for adjacency, DFS, and BFS. This is the result oracle for the selected fixtures.
 
 ### 2.2 Dijkstra shortest paths
 
@@ -60,7 +60,7 @@ The string graph in `test_graph2()` is a separate activity-schedule example, wit
 | `t_graph<int> g3` | `alternative.jpg` | Cyclic graph with multiple equal-length routes. |
 | `t_graph<char> g4` | `undirected2.jpg` | Letter-labelled graph; the example shows a shortest path from `A` to `P`. |
 
-The helper's final assertion is unconditional. The emitted path and distance are not compared with an expected path or distance, so these cases are diagnostic demonstrations rather than strong shortest-path result checks.
+The original helper's final assertion is unconditional, so those emitted paths and distances are diagnostic. The supplemental GPT testcase independently calculates shortest distances with Bellman-Ford, checks the complete reachable-destination set, and verifies that each Dijkstra path uses existing edges and sums to the reported shortest distance.
 
 ### 2.3 Topological sort: two explicit expected orders
 
@@ -75,7 +75,7 @@ The helper's final assertion is unconditional. The emitted path and distance are
 
 1. In [`testcase_gss.cpp`](testcase_gss.cpp), a small graph is constructed with `Root` as the common ancestor, two branches `A1` and `A2`, and a `Merge` node with both branch nodes as parents.
 
-2. For `traverse_all()`, the test checks that four visits occurred and that each of `Root`, `A1`, `A2`, and `Merge` appeared in the visited-value set. This checks unique node coverage for the sample graph. By contrast, the following `traverse_from()`, `traverse_where()`, and `traverse_by_state()` calls finish with unconditional assertions; their emitted output is not checked against an expected traversal sequence.
+2. The original `traverse_all()` case checks four visits and the presence of `Root`, `A1`, `A2`, and `Merge`. The supplemental [`../gpt/testcase_gpt_gss.cpp`](../gpt/testcase_gpt_gss.cpp) also checks exact visit counts and node sets for `traverse_from()`, `traverse_where()`, and `traverse_by_state()`. These tests compare sets and counts, not a promised traversal order.
 
 3. The retrace tests provide stronger evidence:
 
@@ -84,7 +84,15 @@ The helper's final assertion is unconditional. The emitted path and distance are
 
 4. These cases exercise selected shared-parent structures, not every ambiguity shape or arbitrary-depth graph.
 
-## 3. Evidence
+## 3. Visitor and lifetime evidence
+
+The implementation defines the general-graph visitor as `void(const T&, const T&, int, const std::list<T>&)`. The callback is observational and receives borrowed references to search-owned values; the tests print these values synchronously and do not retain the references. The `build_*()` helpers return raw search-object pointers and the graph testcase explicitly deletes each object. The search object refers to the source graph, so that graph must outlive the search object.
+
+The GSS visitor receives a `const node_ptr&`; the retrace callback receives a `const std::vector<node_ptr>&`. Both are callback-scoped references. A copied `node_ptr` extends node lifetime, and a copied path vector retains its node handles. Existing tests use the callback arguments synchronously and do not test retention beyond the callback.
+
+The current testcase suite does not exercise callback-driven early termination (the general-graph callback returns `void`), graph mutation during search, concurrent graph mutation/traversal, or retention of callback arguments after return. Those behaviors are not part of the documented contract. No new testcase code was added in this documentation-only review.
+
+## 4. Evidence
 
 ### Source-level coverage
 
@@ -123,7 +131,7 @@ The report does not independently identify the tested source revision, OS, compi
 
 
 
-## 4. Relationships
+## 5. Relationships
 
 - [`sdk/base/graph/README.md`](../../../../sdk/base/graph/README.md) — graph and GSS implementation models.
 - [`sdk/io/parser/glr_parser.cpp`](../../../../sdk/io/parser/glr_parser.cpp) — parser-side use of graph-structured stack ancestry and paths.
@@ -131,11 +139,11 @@ The report does not independently identify the tested source revision, OS, compi
 - [`testcase_graph.cpp`](testcase_graph.cpp) and [`testcase_gss.cpp`](testcase_gss.cpp) — the direct test flows described here.
 - [Test Report Snapshot](../../test-report-status.md) — report provenance and interpretation limits.
 
-## 5. References
+## 6. References
 
 No external reference is required to explain these testcase flows.
 
-## 6. Developer Notes
+## 7. Developer Notes
 
 The blocks below preserve the printed shortest-path output for the graph instances shown in §2.2. They are illustrative output, not assertions against expected paths: the helper ends with an unconditional assertion.
 

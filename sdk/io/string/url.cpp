@@ -160,25 +160,35 @@ return_t split_url(const char* src, url_info_t* info) {
 
         info->uri = url + pos;
 
+        // regex_token() scans all remaining matches. Anchor each component at
+        // the current position so slashes in a query value cannot be mistaken
+        // for another path segment.
+
         // constexpr char reserved[] = ";/?:@&=+$,";  // RFC 2396 2.2. Reserved Characters
         // constexpr char mark[] = "-_.!~*'()";       // RFC 2396 2.3. Unreserved Characters
         // constexpr char delims[] = "<>#%%\"";       // RFC 2396 2.4.3. Excluded US-ASCII Characters
 
-        regex_token(url, "/[a-zA-Z0-9-_.!~*'()/]*", pos, tokens);  // unreserved characters
+        size_t component_pos = 0;
+        regex_token(url + pos, "^/[a-zA-Z0-9-_.!~*'()/]*", component_pos, tokens);  // unreserved characters
         if (tokens.size()) {
             info->uripath = *tokens.begin();
+            pos += component_pos;
         }
 
-        regex_token(url, "[?][a-zA-Z0-9&%+-./:=_]*", pos, tokens);
+        component_pos = 0;
+        regex_token(url + pos, "^\\?[a-zA-Z0-9&%+-./:=_]*", component_pos, tokens);
         if (tokens.size()) {
             info->query = *tokens.begin();
             info->query.erase(info->query.begin());  // "?" query
+            pos += component_pos;
         }
 
-        regex_token(url, "[#][a-zA-Z0-9+_]*", pos, tokens);
+        component_pos = 0;
+        regex_token(url + pos, "^#[a-zA-Z0-9+_]*", component_pos, tokens);
         if (tokens.size()) {
             info->fragment = *tokens.begin();
             info->fragment.erase(info->fragment.begin());  // "#" fragment
+            pos += component_pos;
         }
     }
     __finally2 {}

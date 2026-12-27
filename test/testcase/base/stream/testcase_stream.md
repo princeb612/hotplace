@@ -4,16 +4,16 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
 
-# Stream Testcases (`testcase_stream.cpp`)
+# Stream Testcases (`testcase_stream.cpp` and `../gpt/testcase_gpt_base_stream.cpp`)
 
 ## 1. What is tested?
-`testcase_stream.cpp` exercises the in-memory stream and segmentation utilities under `sdk/base/stream`. It is a behavioral test source, not an API reference: each test function demonstrates a concrete contract through inputs, expected output, or assertions.
+`testcase_stream.cpp` exercises the original in-memory stream and segmentation tests under `sdk/base/stream`. The post-Revision-1158 splitter ownership and batch-lifecycle tests are separated into `../gpt/testcase_gpt_base_stream.cpp`. These are behavioral test sources, not API references: each test function demonstrates a concrete contract through inputs, expected output, or assertions.
 
 ## 2. How is it tested?
 1. The file covers several related areas rather than one class only:
@@ -57,7 +57,7 @@ _test_case.assert(
 
 ## 3. What does the evidence establish?
 ### Source-level evidence
-1. The source-level status below is documented against Revision 1132. Runtime evidence is recorded separately from the supplied CTest-generated report snapshot; the report does not identify the tested source revision or execution environment.
+1. The source-level status below is documented against Revision 1158. Runtime evidence is recorded separately from the supplied CTest-generated report snapshot; the report does not identify the tested source revision or execution environment.
 
 2. Status meanings:
 
@@ -75,10 +75,31 @@ _test_case.assert(
 | `test_stream_vtprintf()` | Calls `vtprintf` for integer and string variants; final assertion is unconditional `true` | △ |
 | `test_stream_autoindent()` | Output after enabling two-space indentation | O |
 | `test_stream_split()` | Expected fragment offset/size maps for two split cases | O |
-| `test_stream_split2()` | Descriptor/group/segment/fragment details through callback assertions | O |
+| `test_stream_split2()` | Descriptor/group/segment/fragment details | O |
+| `testcase_gpt_base_stream()` | Pointer-overload copy versus borrow semantics; moved-buffer behavior with the pointer-only flag; batch consumption and reuse | O |
 | `test_stream_split3()` | Expected segmentation container comparison | O |
 
-3. The table is deliberately limited to checks visible in `testcase_stream.cpp`. The report snapshot adds runtime evidence for the named `stream` report group, but does not prove that every platform-specific branch ran or that this file alone covers the entire stream module. See the [test report snapshot](../../test-report-status.md) for the scope and limitations of the supplied reports.
+**Splitter ownership and batch-lifetime cases in `../gpt/testcase_gpt_base_stream.cpp`:**
+
+| Scenario | Action | Expected |
+|---|---|---|
+| Copying pointer overload | Register a byte array without `splitter_noalloc`, then mutate the caller array before `run()` | Callback receives the bytes copied at `add()` time |
+| Borrowed pointer overload | Register a byte array with `splitter_noalloc` and inspect the callback's pointer during `run()` | Callback receives the caller's storage directly; caller must keep it alive, readable, and unchanged through `run()` |
+| Owning `binary_t&&` overload | Move a byte vector while also passing `splitter_noalloc` | The moved payload is still emitted; the pointer-only flag is ignored by this overload |
+| Batch consumption | Call `run()`, add another item, and call `run()` again | The later batch is processed once; a subsequent empty `run()` does not replay prior items |
+
+```text
+pointer + size ── default ──► copy into item.bin ──► run callback
+       │
+       └── splitter_noalloc ─► borrow caller memory ─► run callback
+                                                       (caller keeps it valid and unchanged)
+
+binary_t&& ─────────────────► move into item.bin ────► run callback
+descriptor && ──────────────► move into item.desc ───► callback const reference
+run() normal completion ────► clear current batch ──► next add() starts a new batch
+```
+
+3. The table distinguishes the original source from the focused GPT extraction. The ownership/batch table is limited to checks visible in `../gpt/testcase_gpt_base_stream.cpp`. The report snapshot adds runtime evidence for the named `stream` report group, but does not prove that every platform-specific branch ran or that this file alone covers the entire stream module. See the [test report snapshot](../../test-report-status.md) for the scope and limitations of the supplied reports.
 
 ### Evidence status and limitations
 | Axis | Status | Basis |
@@ -92,7 +113,8 @@ _test_case.assert(
 ## Relationships
 - Module behavior: [`sdk/base/stream/basic_stream.md`](../../../../sdk/base/stream/basic_stream.md)
 - Segmentation behavior: [`sdk/base/stream/splitter.md`](../../../../sdk/base/stream/splitter.md)
-- Test source: [`testcase_stream.cpp`](testcase_stream.cpp)
+- Original test source: [`testcase_stream.cpp`](testcase_stream.cpp)
+- GPT-separated tests: [`../gpt/testcase_gpt_base_stream.cpp`](gpt/testcase_gpt_base_stream.cpp)
 - Related buffer I/O tests: [`testcase_bufferio.cpp`](testcase_bufferio.cpp)
 - Module overview: [`sdk/base/stream/README.md`](../../../../sdk/base/stream/README.md)
 

@@ -64,8 +64,18 @@ return_t hpack_encoder::encode(http_dynamic_table* dyntable, binary_t& target, c
 }
 
 return_t hpack_encoder::decode(http_dynamic_table* dyntable, const byte_t* source, size_t size, size_t& pos, std::string& name, std::string& value, uint32 flags) {
+    return decode(dyntable, source, size, pos, name, value, flags, nullptr);
+}
+
+return_t hpack_encoder::decode(http_dynamic_table* dyntable, const byte_t* source, size_t size, size_t& pos, std::string& name, std::string& value, uint32 flags,
+                               bool* size_update) {
     return_t ret = errorcode_t::success;
     const size_t cursor = pos;
+    if (size_update) {
+        *size_update = false;
+    }
+    name.clear();
+    value.clear();
     __try2 {
         if ((nullptr == dyntable) || (nullptr == source) || (pos >= size)) {
             ret = errorcode_t::invalid_parameter;
@@ -80,6 +90,7 @@ return_t hpack_encoder::decode(http_dynamic_table* dyntable, const byte_t* sourc
         uint8 mask = 0;
         uint8 prefix = 0;
         uint32 decode_flags = 0;
+        bool dynamic_table_size_update = false;
         if (0x80 & b) {
             mask = 0x80;
             prefix = 7;
@@ -99,8 +110,12 @@ return_t hpack_encoder::decode(http_dynamic_table* dyntable, const byte_t* sourc
             prefix = 4;
             decode_flags |= hpack_wo_indexing;
             decode_flags |= (0x0f & b) ? hpack_layout_indexed_name : hpack_layout_name_value;
+        } else if ((b & 0xe0) == 0x20) {
+            // RFC 7541 6.3: Dynamic Table Size Update (001xxxxx).
+            mask = 0x20;
+            prefix = 5;
+            dynamic_table_size_update = true;
         } else {
-            // Dynamic table size updates are handled by the HTTP/2 SETTINGS path.
             ret = errorcode_t::bad_request;
             __leave2;
         }
@@ -139,6 +154,25 @@ return_t hpack_encoder::decode(http_dynamic_table* dyntable, const byte_t* sourc
             }
             return errorcode_t::bad_request;
         };
+
+        if (dynamic_table_size_update) {
+            size_t capacity = 0;
+            ret = decode_integer(mask, prefix, capacity);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            // The server does not advertise a smaller SETTINGS_HEADER_TABLE_SIZE;
+            // RFC 7541's initial maximum therefore remains 4096 octets.
+            if (capacity > 4096) {
+                ret = errorcode_t::bad_request;
+                __leave2;
+            }
+            dyntable->set_capacity(capacity);
+            if (size_update) {
+                *size_update = true;
+            }
+            __leave2;
+        }
 
         auto decode_literal = [&](std::string& output) -> return_t {
             if (pos >= size) {

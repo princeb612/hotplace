@@ -5,7 +5,7 @@
 #
 
 set (module tls)
-file (GLOB SOURCE_FILES CONFIGURE_DEPENDS
+file (GLOB SOURCE_FILES
     *.cpp
     gpt/certificate/*.cpp
     gpt/common/*.cpp
@@ -17,7 +17,7 @@ file (GLOB SOURCE_FILES CONFIGURE_DEPENDS
     gpt/renegotiation/*.cpp
     gpt/transport/*.cpp
 )
-file (GLOB HEADER_FILES CONFIGURE_DEPENDS
+file (GLOB HEADER_FILES
     *.hpp
     gpt/certificate/*.hpp
     gpt/common/*.hpp

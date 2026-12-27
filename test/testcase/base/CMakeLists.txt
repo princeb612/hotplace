@@ -7,6 +7,7 @@
 set (module base)
 file (GLOB SOURCE_FILES
     *.cpp
+    gpt/*.cpp
     basic/*.cpp
     graph/*.cpp
     nostd/*.cpp

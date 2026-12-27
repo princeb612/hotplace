@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1149                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -90,11 +90,13 @@ UDP -> packet authentication/decryption -> frame parser
   -> STREAM: QUIC stream handling
 ```
 
-This layer boundary explains why a frame parser does not directly invoke the HTTP router. The current HTTP/3 components are not evidence of a complete end-to-end HTTP/3 server.
+This layer boundary explains why a frame parser does not directly invoke the HTTP router. For HTTP/3 unidirectional streams, the stream consumer retains raw absolute offsets and incrementally identifies the stream type only after offset zero is contiguous. QPACK encoder/decoder stream parsing uses a non-destructive complete-instruction prefix before invoking the existing decoder. In an Insert Without Name Reference instruction, the declared name length covers raw name bytes; the following value is a separate string literal. A partial name or value is left for a later receive rather than passed to the decoder.
+
+The current HTTP/3 components are not evidence of a complete end-to-end HTTP/3 server.
 
 ## 4. Relationships
 - `quic_frame.hpp/.cpp`, `quic_frame_builder.hpp/.cpp`, `quic_frames.hpp/.cpp`.
-- `quic_frame_ack.*`, `quic_frame_crypto.*`, `quic_frame_stream.*`, `quic_frame_http3_stream.*`.
+- `quic_frame_ack.*`, `quic_frame_crypto.*`, `quic_frame_stream.*`, `quic_frame_http3_stream.*`, and the internal `quic_qpack_stream_preflight.hpp` helper.
 - `quic_frame_connection_close.*`, `quic_frame_reset_stream.*`, `quic_frame_stop_sending.*`.
 - [QUIC overview](../README.md) and [packet implementation](../packet/README.md).
 - [QUIC packet publisher](../../quic_packet_publisher.md) and [TLS session support](../../session/README.md).

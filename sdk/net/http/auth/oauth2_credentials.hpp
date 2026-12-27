@@ -312,6 +312,8 @@ class HOTPLACE_NET_API oauth2_credentials {
      * @param[in] expire - (uint16 optional)
      */
     return_t grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, uint16 expire = 60 * 60);
+    /** @brief Issue an access token and optionally a refresh token for the selected grant profile. */
+    return_t grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, uint16 expire, bool issue_refresh_token);
     /**
      * @brief   Revoke an access token and its associated token state.
      * @param[in] access_token - (const std::string&)
@@ -330,6 +332,9 @@ class HOTPLACE_NET_API oauth2_credentials {
      * @param[in] expire - (uint16 optional)
      */
     return_t refresh(std::string& next_access_token, std::string& next_refresh_token, const std::string& refresh_token, uint16 expire = 60 * 60);
+    /** @brief Rotate a refresh token only when it belongs to the supplied client identifier. */
+    return_t refresh(std::string& next_access_token, std::string& next_refresh_token, const std::string& refresh_token, const std::string& client_id,
+                     uint16 expire = 60 * 60);
 
     void revoke_if_expired();
 

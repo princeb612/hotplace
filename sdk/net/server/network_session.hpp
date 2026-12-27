@@ -19,7 +19,6 @@
 #include <hotplace/sdk/io/system/mlfq.hpp>
 #include <hotplace/sdk/io/system/multiplexer.hpp>
 #include <hotplace/sdk/net/basic/types.hpp>
-#include <hotplace/sdk/net/http/http2/http2_session.hpp>       // http2_session
 #include <hotplace/sdk/net/server/network_protocol_group.hpp>  // network_protocol_group, network_protocol
 #include <hotplace/sdk/net/server/network_stream.hpp>          // network_stream
 #include <hotplace/sdk/net/server/types.hpp>
@@ -63,7 +62,7 @@ struct network_datagram_peer_options_t {
  *              session->release();
  *          }
  */
-class HOTPLACE_NET_API network_session {
+class HOTPLACE_NET_API network_session : public network_protocol_extstate_provider {
     friend class network_server;
     friend class network_session_manager;
     friend class network_session_lifecycle_test_access;
@@ -210,7 +209,6 @@ class HOTPLACE_NET_API network_session {
 
     server_socket* get_server_socket();
     network_session_data* get_session_data();
-    http2_session* get_http2_session();
 
     return_t dgram_get_sockaddr(sockaddr_storage_t* addr);
 
@@ -224,7 +222,7 @@ class HOTPLACE_NET_API network_session {
 
    private:
     /** Peer-isolated parser and completed-message queues for shared Plain UDP listeners. */
-    struct datagram_peer_state_t {
+    struct datagram_peer_state_t : public network_protocol_extstate_provider {
         datagram_peer_state_t() : last_activity(std::chrono::steady_clock::now()) {}
         ~datagram_peer_state_t() {
             for (netstream_data* datagram : pending_datagrams) {
@@ -250,7 +248,6 @@ class HOTPLACE_NET_API network_session {
     network_datagram_peer_options_t _datagram_peer_options;
     critical_section _dgram_peer_lock;
     datagram_peer_state_map_t _dgram_peer_states;
-    http2_session* _http2_session;
 
     t_shared_reference<network_session> _shared;
     critical_section _lock;

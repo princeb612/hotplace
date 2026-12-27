@@ -40,7 +40,13 @@
     * CBOR
 
 * details
+  * Revision 1158
   * Revision 1157
+    * Windows IOCP shutdown now admits late-starting Producers to drain outstanding completions while rejecting new operations.
+  * Revision 1149
+    * Restructured project documentation into source-tree references, study materials, and architecture reviews.
+  * Revision 1148
+    * Refined timing-scope testcase grouping and updated build revision metadata.
   * Revision 1147
     * Reduce unnecessary delays during TLS connection shutdown
   * Revision 1145

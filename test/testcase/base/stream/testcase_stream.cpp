@@ -297,7 +297,7 @@ void test_stream_binary_stream_erase() {
     stream.erase(1, 2);
     _test_case.assert((binary_t{0x10, 0x40} == stream.get()), __FUNCTION__, "erase a middle byte range");
 
-    stream.erase(0, 1).erase(stream.size() - 1, 1);
+    stream.erase(0, 1).erase(0, 1);
     _test_case.assert(stream.empty(), __FUNCTION__, "chain erasures at the beginning and end");
 
     binary_stream empty;
@@ -670,7 +670,7 @@ void test_stream_split2() {
 
 void test_stream_split3() {
     _test_case.begin("stream");
-    // sketch dtls_record_publisher::publish(tls_records*, ...)
+    // Model bounded segment packing analogous to the splitter used by dtls_record_publisher.
 
     uint16 segment_size = 500;
     std::list<uint16> temp;

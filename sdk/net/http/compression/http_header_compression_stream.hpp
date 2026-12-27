@@ -82,7 +82,8 @@ namespace net {
 template <typename DYNAMIC_T, typename ENCODER_T>
 class http_header_compression_stream {
    public:
-    http_header_compression_stream() : _dyntable(nullptr), _flags(hpack_indexing | hpack_huffman), _autocommit(false) {}
+    http_header_compression_stream()
+        : _dyntable(nullptr), _flags(hpack_indexing | hpack_huffman), _autocommit(false), _decode_status(errorcode_t::success), _decode_status_valid(false) {}
     ~http_header_compression_stream() {}
 
     /**
@@ -157,15 +158,31 @@ class http_header_compression_stream {
      *          hp.commit();
      */
     http_header_compression_stream<DYNAMIC_T, ENCODER_T>& decode_header(const byte_t* source, size_t size, size_t& pos, std::string& name, std::string& value) {
-        if (_dyntable) {
+        _decode_status_valid = true;
+        if (nullptr == _dyntable) {
+            _decode_status = errorcode_t::invalid_parameter;
+            name.clear();
+            value.clear();
+        } else {
             ENCODER_T encoder;
-            encoder.decode_header(_dyntable, source, size, pos, name, value);
-            if (_autocommit) {
+            _decode_status = encoder.decode(_dyntable, source, size, pos, name, value);
+            if ((errorcode_t::success == _decode_status) && _autocommit) {
                 commit();
             }
         }
         return *this;
     }
+
+    /**
+     * @brief   Return the result of the most recent decode_header call.
+     * @return  error code (see error.hpp); valid after decode_header().
+     */
+    return_t get_decode_status() const { return _decode_status; }
+
+    /**
+     * @brief   Whether decode_header() has been called on this stream.
+     */
+    bool has_decode_status() const { return _decode_status_valid; }
 
     http_header_compression_stream<DYNAMIC_T, ENCODER_T>& autocommit(bool enable = true) {
         _autocommit = enable;
@@ -233,6 +250,8 @@ class http_header_compression_stream {
     uint32 _flags;
     binary_t _bin;
     bool _autocommit;
+    return_t _decode_status;
+    bool _decode_status_valid;
 };
 
 typedef http_header_compression_stream<hpack_dynamic_table, hpack_encoder> hpack_stream;

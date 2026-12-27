@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -36,10 +36,12 @@ splitter<DESCRIPTOR_T>
 └── _lock
 ```
 
-- `add(binary_t&&, descriptor, flags)` moves the byte buffer into the splitter.
-- `add(pointer, size, descriptor, flags)` normally copies the bytes into owned storage.
-- With `splitter_noalloc`, the pointer overload stores the caller's pointer instead of copying. The caller must keep that memory valid through `run()`.
-- The implementation guards list operations and `run()` with a critical-section guard. `run()` clears the registered list after traversal, so the object behaves as a batch collector.
+- `add(binary_t&&, descriptor, flags)` moves the byte buffer into splitter-owned storage. The descriptor is also moved into the stored item. The pointer-only `splitter_noalloc` flag is ignored by this owning overload.
+- `add(pointer, size, descriptor, flags)` normally copies the bytes into splitter-owned storage at registration time. Later changes to the caller's source buffer do not change that copy.
+- With `splitter_noalloc`, the pointer overload stores the caller's pointer and size without copying. The caller must keep the buffer alive and readable until `run()` completes. The bytes are read when `run()` executes, so changes made after `add()` and before `run()` are visible; leave the buffer unchanged when stable snapshot behavior is required.
+- Descriptors are moved into splitter-owned items for both overloads. The callback receives a const reference to the stored descriptor; do not retain that reference beyond the callback.
+- The callback's data pointer refers either to the stored owned bytes or to the borrowed caller buffer. Treat it as valid only during the callback; in particular, splitter-owned storage is released when `run()` clears the batch.
+- The implementation guards list operations and `run()` with a critical-section guard. After normal traversal, `run()` clears the registered list, so the object behaves as a batch collector. A subsequent `add()` begins a new batch.
 
 ## 3. Behavior Model
 
@@ -60,7 +62,7 @@ add(block, descriptor) ─► queued source groups
                  callback(data, offsets, flags, descriptor)
 ```
 
-The ownership rules above are central to safe use: the normal pointer overload copies its input, while `splitter_noalloc` retains a non-owning pointer. `run()` consumes the queued batch and clears the registered list after traversal. The documented boundary case uses input groups of 100, 210, and 30 bytes with an 80-byte segment size; group boundaries therefore do not coincide with output segment boundaries, and the callback's fragment/group metadata is needed to reconstruct the relationship.
+The ownership rules above are central to safe use: the normal pointer overload copies its input, while `splitter_noalloc` retains a non-owning pointer only for the pointer overload. The caller must preserve the borrowed buffer's lifetime through `run()`; because the implementation does not snapshot it, the caller must not modify it before or during dispatch. `run()` consumes the queued batch and clears the registered list after normal traversal. A later `add()` starts a new batch. The documented boundary case uses input groups of 100, 210, and 30 bytes with an 80-byte segment size; group boundaries therefore do not coincide with output segment boundaries, and the callback's fragment/group metadata is needed to reconstruct the relationship.
 
 ### DTLS handshake fragmentation in `dtls_record_publisher::publish()`
 

@@ -6,7 +6,7 @@ The documents here are not replacements for the source-tree `README.md` files an
 
 ## Source Baseline
 
-- Source revision: 1157 (incremental review; each document records its own verified coverage)
+- Source revision: 1158 (incremental review; each document records its own verified coverage)
 - Review scope: source-tree architecture and development relationships
 - Companion study area: `/docs`
 - Source-tree documentation: directory/module `README.md` and topic Markdown files
@@ -331,9 +331,9 @@ multiplexer
 
 The review separates hotplace's transport/session abstraction from protocol-specific stream semantics. In particular, a QUIC stream is not automatically identical to a hotplace `network_stream`.
 
-**Current source basis: Revision 1149**
+**Current source basis: Revision 1158**
 
-The common `network_server` path actively manages stream and DTLS datagram sessions, while the generic QUIC accessor is declaration-only and is not wired into this manager. The audit also records a protocol-registry removal defect: `network_protocol_group::remove()` releases the stored reference without erasing the entry, so it is not a safe unregister path in the current source.
+The Revision 1158 recheck adds the Wire-to-Adapter transfer boundary: detached Wire batches remain ordered, Adapter processing runs without the Session lock while an operation reference pins the socket context, and Send reservations participate in the same retirement accounting. The earlier QUIC session-manager and HTTP/3 listener/request-dispatch observations remain explicitly tied to their historical source revisions in the detailed review.
 
 ---
 

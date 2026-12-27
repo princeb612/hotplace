@@ -57,12 +57,18 @@ class t_btree {
     size_t size() const { return _size; }
     void for_each(const_visitor visit) { walk(_root, visit); }
 
-    void clear() { clear(_root); }
+    void clear() {
+        clear(_root);
+        _size = 0;
+    }
     void insert(const key_t& x, visitor visit = nullptr) { insert(x, _root, visit); }
     void insert(key_t&& x, visitor visit = nullptr) { insert(std::move(x), _root, visit); }
     void remove(const key_t& x) { remove(x, _root); }
 
     t_btree& operator=(const t_btree& other) {
+        if (this == &other) {
+            return *this;
+        }
         clear();
         _root = clone(other._root);
         _size = other._size;
@@ -70,6 +76,9 @@ class t_btree {
         return *this;
     }
     t_btree& operator=(t_btree&& other) {
+        if (this == &other) {
+            return *this;
+        }
         clear();
         std::swap(_root, other._root);
         std::swap(_size, other._size);

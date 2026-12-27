@@ -57,7 +57,7 @@ return_t network_protocol_dispatcher::read_protocol(network_protocol* protocol, 
     if (nullptr == protocol || nullptr == from || nullptr == target) {
         return errorcode_t::invalid_parameter;
     }
-    return dispatch_protocol(from, protocol, target);
+    return dispatch_protocol(from, protocol, target, nullptr);
 }
 
 return_t network_protocol_dispatcher::read_protocol_once(network_protocol* protocol, network_stream* from, protocol_stream* target,
@@ -73,18 +73,19 @@ return_t network_protocol_dispatcher::read_protocol_once(network_protocol* proto
     if (input._read_queue.empty()) {
         return errorcode_t::empty;
     }
-    return do_writep(from, nullptr, protocol, target, parse_result);
+    return do_writep(from, nullptr, protocol, target, parse_result, nullptr);
 }
 
-return_t network_protocol_dispatcher::read(network_protocol_group* protocol_group, network_stream* from, protocol_stream* target) {
+return_t network_protocol_dispatcher::read(network_protocol_group* protocol_group, network_stream* from, protocol_stream* target,
+                                           network_protocol_extstate_provider* extstate_provider) {
     if (nullptr == from || nullptr == target || nullptr == protocol_group) {
         return errorcode_t::invalid_parameter;
     }
-    return dispatch(from, protocol_group, target);
+    return dispatch(from, protocol_group, target, extstate_provider);
 }
 
 return_t network_protocol_dispatcher::read_once(network_protocol_group* protocol_group, network_stream* from, protocol_stream* target,
-                                                network_protocol_parse_result_t* parse_result) {
+                                                network_protocol_parse_result_t* parse_result, network_protocol_extstate_provider* extstate_provider) {
     if (nullptr == from || nullptr == target || nullptr == protocol_group) {
         return errorcode_t::invalid_parameter;
     }
@@ -99,10 +100,11 @@ return_t network_protocol_dispatcher::read_once(network_protocol_group* protocol
     if (protocol_group->empty()) {
         return do_write(from, target);
     }
-    return do_writep(from, protocol_group, nullptr, target, parse_result);
+    return do_writep(from, protocol_group, nullptr, target, parse_result, extstate_provider);
 }
 
-return_t network_protocol_dispatcher::dispatch(network_stream* from, network_protocol_group* protocol_group, protocol_stream* target) {
+return_t network_protocol_dispatcher::dispatch(network_stream* from, network_protocol_group* protocol_group, protocol_stream* target,
+                                               network_protocol_extstate_provider* extstate_provider) {
     return_t ret = errorcode_t::success;
 
     __try2 {
@@ -127,7 +129,7 @@ return_t network_protocol_dispatcher::dispatch(network_stream* from, network_pro
             };
             for (;;) {
                 size_t before = queued_bytes();
-                ret = do_writep(from, protocol_group, nullptr, target);
+                ret = do_writep(from, protocol_group, nullptr, target, nullptr, extstate_provider);
                 size_t after = queued_bytes();
                 /* more_data means either an incomplete unit or a completed
                  * unit with a retained successor. Continue only on progress. */
@@ -142,7 +144,8 @@ return_t network_protocol_dispatcher::dispatch(network_stream* from, network_pro
     return ret;
 }
 
-return_t network_protocol_dispatcher::dispatch_protocol(network_stream* from, network_protocol* protocol, protocol_stream* target) {
+return_t network_protocol_dispatcher::dispatch_protocol(network_stream* from, network_protocol* protocol, protocol_stream* target,
+                                                        network_protocol_extstate_provider* extstate_provider) {
     if (nullptr == from || nullptr == protocol || nullptr == target) {
         return errorcode_t::invalid_parameter;
     }
@@ -163,7 +166,7 @@ return_t network_protocol_dispatcher::dispatch_protocol(network_stream* from, ne
     return_t ret = errorcode_t::success;
     for (;;) {
         size_t before = queued_bytes();
-        ret = do_writep(from, nullptr, protocol, target);
+        ret = do_writep(from, nullptr, protocol, target, nullptr, extstate_provider);
         size_t after = queued_bytes();
         if ((errorcode_t::more_data != ret) || (after >= before)) {
             break;
@@ -195,16 +198,13 @@ return_t network_protocol_dispatcher::do_write(read_queue* from, protocol_stream
     return ret;
 }
 
-return_t network_protocol_dispatcher::do_writep(network_stream* from, network_protocol_group* protocol_group, network_protocol* protocol, protocol_stream* target) {
-    return do_writep(from, protocol_group, protocol, target, nullptr);
-}
-
 return_t network_protocol_dispatcher::do_writep(network_stream* from, network_protocol_group* protocol_group, network_protocol* selected_protocol,
-                                                protocol_stream* target, network_protocol_parse_result_t* parse_result) {
+                                                protocol_stream* target, network_protocol_parse_result_t* parse_result,
+                                                network_protocol_extstate_provider* extstate_provider) {
     if (nullptr == from) {
         return errorcode_t::invalid_parameter;
     }
-    return from->dispatch_protocol_read(protocol_group, selected_protocol, target, parse_result);
+    return from->dispatch_protocol_read(protocol_group, selected_protocol, target, extstate_provider, parse_result);
 }
 
 }  // namespace net

@@ -61,12 +61,18 @@ class t_avltree {
     size_t size() const { return _size; }
     void for_each(const_visitor visit) { walk(_root, visit); }
 
-    void clear() { clear(_root); }
+    void clear() {
+        clear(_root);
+        _size = 0;
+    }
     void insert(const key_t& x, visitor visit = nullptr) { insert(x, _root, visit); }
     void insert(key_t&& x, visitor visit = nullptr) { insert(x, _root, visit); }
     void remove(const key_t& x) { remove(x, _root); }
 
     t_avltree& operator=(const t_avltree& other) {
+        if (this == &other) {
+            return *this;
+        }
         clear();
         _root = clone(other._root);
         _size = other._size;
@@ -196,7 +202,7 @@ class t_avltree {
     node_t* clone(node_t* t) const {
         node_t* item = nullptr;
         if (t) {
-            item = new node_t(t->_key, clone(t->_left), clone(t->_right));
+            item = new node_t(t->_key, clone(t->_left), clone(t->_right), t->_height);
         }
         return item;
     }
@@ -253,6 +259,7 @@ class t_avltree {
 
    public:
     // added
+    node_t* root() const { return _root; }
     node_t* first() const { return find_min(_root); }
 };
 

@@ -162,6 +162,62 @@ void test_btree() {
             });
         }
     }
+    // case.6 - special-member and container-state behavior
+    {
+        auto contents = [](t_btree<int>& tree) {
+            std::string result;
+            tree.for_each([&](int const& value) -> void { result += std::to_string(value) + ","; });
+            return result;
+        };
+
+        t_btree<int> source;
+        for (int value : {4, 2, 6, 1, 3, 5, 7}) {
+            source.insert(value);
+        }
+        const std::string expected = "1,2,3,4,5,6,7,";
+        _test_case.assert(expected == contents(source), __FUNCTION__, "t_btree special-member source");
+
+        t_btree<int> copied(source);
+        _test_case.assert(7 == copied.size() && expected == contents(copied), __FUNCTION__, "t_btree copy construction");
+        copied.insert(8);
+        _test_case.assert(7 == source.size() && false == source.contains(8), __FUNCTION__, "t_btree copy independence");
+
+        t_btree<int> assigned;
+        assigned.insert(99);
+        assigned = source;
+        _test_case.assert(7 == assigned.size() && expected == contents(assigned), __FUNCTION__, "t_btree copy assignment");
+        assigned = assigned;
+        _test_case.assert(7 == assigned.size() && expected == contents(assigned), __FUNCTION__, "t_btree self-copy assignment");
+
+        t_btree<int> chain_left;
+        t_btree<int> chain_right;
+        chain_left = chain_right = source;
+        _test_case.assert(expected == contents(chain_left) && expected == contents(chain_right), __FUNCTION__, "t_btree chained copy assignment");
+
+        t_btree<int> moved(std::move(source));
+        _test_case.assert(expected == contents(moved), __FUNCTION__, "t_btree move construction destination");
+        _test_case.assert(true == source.empty() && 0 == source.size(), __FUNCTION__, "t_btree move construction source empty");
+        source.insert(42);
+        _test_case.assert(1 == source.size() && true == source.contains(42), __FUNCTION__, "t_btree moved-from reuse");
+
+        t_btree<int> move_source;
+        move_source.insert(10);
+        move_source.insert(20);
+        t_btree<int> move_target;
+        move_target.insert(90);
+        move_target.insert(91);
+        move_target = std::move(move_source);
+        _test_case.assert("10,20," == contents(move_target), __FUNCTION__, "t_btree move assignment destination");
+        _test_case.assert(true == move_source.empty() && 0 == move_source.size(), __FUNCTION__, "t_btree move assignment source empty");
+        auto* self_move_target = &move_target;
+        move_target = std::move(*self_move_target);
+        _test_case.assert("10,20," == contents(move_target) && 2 == move_target.size(), __FUNCTION__, "t_btree self-move assignment");
+
+        move_target.clear();
+        _test_case.assert(true == move_target.empty() && 0 == move_target.size(), __FUNCTION__, "t_btree clear resets size");
+        move_target.insert(100);
+        _test_case.assert(1 == move_target.size() && true == move_target.contains(100), __FUNCTION__, "t_btree insert after clear");
+    }
 }
 
 void testcase_btree() { test_btree(); }

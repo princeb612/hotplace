@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1125                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -56,6 +56,8 @@ component-specific pointer handling
 ```
 
 These flows cross several utility families, but do not imply a shared base class or shared lifetime rule. In particular, Base16/Base64 reserve/commit and Huffman preempt/push are distinct output protocols. Pointer helpers are caller-selected facilities, not a directory-wide ownership policy. The `t_value<T>` type is only a value/name holder; it does not provide deferred evaluation.
+
+For Base16/Base64, the wrapper may truncate an existing destination before its sizing pass unless `encoding_notrunc` requests append behavior. A sizing-pass failure therefore does not restore the previous contents. A successful Base64URL encode can reserve the padded Base64 capacity and then shrink the unused tail during `commit()`. Huffman instead emits output units through `push()` after a capacity hint; it has no matching commit stage.
 
 The range/set facilities are more than general-purpose containers: ASN.1 constraint evaluation consumes them to represent and evaluate permitted numeric or string values. The exact constraint semantics remain the responsibility of the ASN.1 layer.
 

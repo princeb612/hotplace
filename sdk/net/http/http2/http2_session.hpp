@@ -2,8 +2,7 @@
 /**
  * @file   http2_session.hpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc   Per-connection HTTP/2 state for frame processing, request assembly,
- *         stream metadata, and HPACK dynamic-table management.
+ * @desc   Per-connection HTTP/2 state for request assembly and HPACK management.
  *
  * Revision History
  * Date         Name                Description
@@ -12,56 +11,28 @@
 #ifndef __HOTPLACE_SDK_NET_HTTP_HTTP2_HTTP2SESSION__
 #define __HOTPLACE_SDK_NET_HTTP_HTTP2_HTTP2SESSION__
 
+#include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/net/http/hpack/hpack_dynamic_table.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
 #include <hotplace/sdk/net/http/types.hpp>
+#include <hotplace/sdk/net/server/network_protocol.hpp>
 
 namespace hotplace {
 namespace net {
 
 /**
- * @brief HTTP/2 connection session state.
- * @details Keep one session per HTTP/2 connection. consume() processes received frames,
- *          maintains request fragments by stream identifier, and exposes a completed
- *          http_request only when its header/body state is ready.
- * @example
- *          http2_session session;
- *          http_request* request = nullptr;
- *          binary_t response_frames;
- *          session.consume(data, size, &request, response_frames);
+ * @brief HTTP/2 connection state shared with its stateless protocol interpreter.
  */
-class HOTPLACE_NET_API http2_session {
+class HOTPLACE_NET_API http2_session : public network_protocol_extstate {
    public:
     http2_session();
 
-    /**
-     * @brief   Process a multiplexer event and dispatch any completed HTTP/2 request.
-     * @param[in] type - (uint32)
-     * @param[in] data_count - (uint32)
-     * @param[in] data_array - (void*[]) Array of callback data values.
-     * @param[in] server - (http_server*)
-     * @param[out] request - (http_request** optional) can be nullptr if END_HEADERS, END_STREAM is not set
-     */
-    http2_session& consume(uint32 type, uint32 data_count, void* data_array[], http_server* server, http_request** request);
-    /** @brief Parse a byte sequence of HTTP/2 frames and collect generated response frames. */
-    return_t consume(const byte_t* buf, size_t bufsize, http_request** request, binary_t& bin_resp);
+    hpack_dynamic_table& get_hpack_dyntable() { return _hpack_dyntable; }
+    hpack_dynamic_table& get_hpack_encoder_dyntable() { return _hpack_encoder_dyntable; }
+    bool is_push_enabled() const { return _enable_push; }
 
-    /** @brief Access this connection's HPACK dynamic table. */
-    hpack_dynamic_table& get_hpack_dyntable();
-
-    /**
-     * @brief   enable push
-     * @remarks
-     *          RFC 7540 6.5.2.  Defined SETTINGS Parameters
-     *            SETTINGS_ENABLE_PUSH (0x2):
-     *              This setting can be used to disable server push (Section 8.2).
-     *              An endpoint MUST NOT send a PUSH_PROMISE frame if it receives this parameter set to a value of 0.
-     */
-    http2_session& enable_push(bool enable);
-    bool is_push_enabled();
-
-   protected:
    private:
+    friend class http2_protocol;
     critical_section _lock;
     typedef std::map<uint32, http_request> headers_t;
     typedef std::map<uint32, bool> header_block_trailer_t;
@@ -69,13 +40,16 @@ class HOTPLACE_NET_API http2_session {
     typedef std::map<uint32, uint64> data_octets_t;
     typedef std::map<uint32, bool> end_stream_t;
     typedef std::map<uint32, bool> invalid_headers_t;
-    headers_t _headers;  // map<stream_identifier, http_request>
+    typedef std::map<uint32, bool> header_block_field_seen_t;
+    headers_t _headers;
     header_block_trailer_t _header_block_trailer;
     initial_headers_complete_t _initial_headers_complete;
     data_octets_t _data_octets;
     end_stream_t _end_stream;
     invalid_headers_t _invalid_headers;
+    header_block_field_seen_t _header_block_field_seen;
     hpack_dynamic_table _hpack_dyntable;
+    hpack_dynamic_table _hpack_encoder_dyntable;
     bool _enable_push;
 };
 

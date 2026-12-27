@@ -136,7 +136,52 @@ struct testvector_qpack {
     },
 };
 
+void test_qpack_instruction_preflight() {
+    _test_case.begin("HTTP/3 QPACK instruction preflight");
+
+    const binary_t complete_insert_without_name_reference = {0x41, 0x6e, 0x01, 0x76};
+    const binary_t missing_name = {0x41};
+    const binary_t missing_value_length = {0x41, 0x6e};
+    const binary_t missing_value_bytes = {0x41, 0x6e, 0x02, 0x76};
+
+    auto complete = hotplace::net::detail::qpack_complete_prefix(complete_insert_without_name_reference, 0, h3_qpack_encoder_stream);
+    _test_case.assert(complete == complete_insert_without_name_reference.size(), __FUNCTION__, "Insert Without Name Reference includes both name and value strings");
+
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(missing_name, 0, h3_qpack_encoder_stream) == 0, __FUNCTION__,
+                      "incomplete name literal is not exposed to the decoder");
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(missing_value_length, 0, h3_qpack_encoder_stream) == 0, __FUNCTION__,
+                      "missing value literal is not exposed to the decoder");
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(missing_value_bytes, 0, h3_qpack_encoder_stream) == 0, __FUNCTION__,
+                      "truncated value literal is not exposed to the decoder");
+
+    const binary_t insert_with_name_reference = {0x80, 0x01, 0x76};
+    const binary_t set_capacity = {0x20};
+    const binary_t duplicate = {0x00};
+    const binary_t section_acknowledgment = {0x80};
+    const binary_t stream_cancellation = {0x40};
+    const binary_t insert_count_increment = {0x00};
+
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(insert_with_name_reference, 0, h3_qpack_encoder_stream) == insert_with_name_reference.size(),
+                      __FUNCTION__, "Insert With Name Reference preflights its value literal");
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(set_capacity, 0, h3_qpack_encoder_stream) == set_capacity.size(), __FUNCTION__,
+                      "Set Dynamic Table Capacity instruction boundary");
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(duplicate, 0, h3_qpack_encoder_stream) == duplicate.size(), __FUNCTION__,
+                      "Duplicate instruction boundary");
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(section_acknowledgment, 0, h3_qpack_decoder_stream) == section_acknowledgment.size(), __FUNCTION__,
+                      "Section Acknowledgment decoder instruction boundary");
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(stream_cancellation, 0, h3_qpack_decoder_stream) == stream_cancellation.size(), __FUNCTION__,
+                      "Stream Cancellation decoder instruction boundary");
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(insert_count_increment, 0, h3_qpack_decoder_stream) == insert_count_increment.size(), __FUNCTION__,
+                      "Insert Count Increment decoder instruction boundary");
+
+    binary_t complete_then_partial = complete_insert_without_name_reference;
+    complete_then_partial.insert(complete_then_partial.end(), missing_value_bytes.begin(), missing_value_bytes.end());
+    _test_case.assert(hotplace::net::detail::qpack_complete_prefix(complete_then_partial, 0, h3_qpack_encoder_stream) == complete_insert_without_name_reference.size(),
+                      __FUNCTION__, "complete prefix stops before the next partial instruction");
+}
+
 void test_qpack_stream() {
+    test_qpack_instruction_preflight();
     _test_case.begin("HTTP/3 QPACK STREAM");
 
     return_t ret = errorcode_t::success;

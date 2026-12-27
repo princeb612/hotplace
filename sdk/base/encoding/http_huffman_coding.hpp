@@ -25,6 +25,16 @@ class HOTPLACE_BASE_API http_huffman_coding : public huffman_coding {
    public:
     static http_huffman_coding* get_instance();
 
+    template <typename T, typename std::enable_if<custom::encoder_stream_traits<T>::value, int>::type = 0>
+    return_t decode(T& streambuf, const byte_t* source, size_t size, uint32 flags = 0) const {
+        return huffman_coding::decode(streambuf, source, size, flags | huffman_coding_flags::rfc7541_decode);
+    }
+
+    template <typename T, typename std::enable_if<custom::encoder_stream_traits<T>::value, int>::type = 0>
+    return_t decoding(T& streambuf, std::string& que, const byte_t* source, size_t size) const {
+        return huffman_coding::decoding(streambuf, que, source, size, huffman_coding_flags::rfc7541_decode);
+    }
+
    protected:
     http_huffman_coding();
 

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -26,7 +26,7 @@ The principal classes are `hpack_encoder`, `hpack_static_table`, and `hpack_dyna
 | `hpack_static_table` | Protocol-defined, fixed HPACK entries |
 | `hpack_dynamic_table` | Mutable entries and capacity/insertion state for the relevant HTTP/2 compression context |
 | `hpack_encoder` | Indexed and literal field representations plus encoder options |
-| `http2_session` | Owns the HPACK dynamic-table state used while assembling per-stream request headers |
+| `http2_session` | Owns separate inbound-decoder and outbound-encoder dynamic tables; each directional table is connection-scoped and shared across streams |
 | `http_header` | Shared HTTP header collection receiving decoded name/value fields |
 
 The encoder uses the shared `http_header_compression` interface and common table infrastructure, but HPACK static entries and dynamic-table semantics are protocol-specific. The table state is associated with the corresponding HTTP/2 compression context; it is not a global dictionary to reuse across unrelated connections.
@@ -61,7 +61,7 @@ HPACK's dynamic table is associated with the relevant HTTP/2 compression context
 
 ### Practical example: test the field codec separately
 
-Use the focused cases in `test/testcase/net/hpack/` to follow the encoder and decoder with known header fields and inspect the representation/table state. For an end-to-end consumer, compare `test/applet/httpserver2/run_server.cpp`: its callback receives a completed `http_request` and responds through the HTTP server, without directly constructing HPACK bytes.
+Use the RFC examples in `test/testcase/net/hpack/` to follow known header fields and inspect representation/table state. The independent decoder contracts are in `test/testcase/net/gpt/hpack/testcase_gpt_hpack_decoder.cpp`; connection-level direction, peer SETTINGS limits, and stream sharing are covered in `test/testcase/net/gpt/http2/testcase_gpt_http2_hpack_state.cpp`. For an end-to-end consumer, compare `test/applet/httpserver2/run_server.cpp`: its callback receives a completed `http_request` and responds through the HTTP server, without directly constructing HPACK bytes.
 
 ```text
 focused HPACK testcase: fields -> hpack encoder -> encoded block -> decoder -> fields
@@ -78,6 +78,8 @@ The split is intentional. HPACK tests isolate compression state and wire represe
 - [HTTP core model](../http-core-model.md) — decoded headers become part of the shared request model.
 - [QPACK](../qpack/README.md) — related goal for HTTP/3, but different wire format and state coordination.
 - `test/testcase/net/hpack/testcase_huffman.cpp`, `testcase_rfc7541.cpp`, and `testvector_hpack.cpp` — source-level HPACK/Huffman vectors and assertions.
+- `test/testcase/net/gpt/hpack/testcase_gpt_hpack_decoder.cpp` — independent decoder and dynamic-table contracts.
+- `test/testcase/net/gpt/http2/testcase_gpt_http2_hpack_state.cpp` — connection-scoped directional HPACK state.
 
 ## 5. References
 - [RFC 7541 — HPACK: Header Compression for HTTP/2](https://www.rfc-editor.org/rfc/rfc7541)

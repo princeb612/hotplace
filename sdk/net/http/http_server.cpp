@@ -12,6 +12,7 @@
 #include <hotplace/sdk/base/basic/dump_memory.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
+#include <hotplace/sdk/net/http/http2/http2_session.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
 #include <hotplace/sdk/net/http/http_server.hpp>
 #include <hotplace/sdk/net/server/network_session.hpp>
@@ -531,7 +532,14 @@ return_t http_server::consume(uint32 type, uint32 data_count, void* data_array[]
         } else if (get_server_conf().get(netserver_config_t::serverconf_enable_h2)) {
             network_session* session = (network_session*)data_array[3];
             if (session) {
-                session->get_http2_session()->consume(type, data_count, data_array, this, &h2request);
+                http2_session* h2state = static_cast<http2_session*>(session->get_protocol_extstate(&get_http2_protocol()));
+                if (h2state) {
+                    binary_t bin_resp;
+                    get_http2_protocol().consume(h2state, reinterpret_cast<const byte_t*>(buf), bufsize, &h2request, bin_resp);
+                    if (false == bin_resp.empty()) {
+                        session->send(bin_resp.data(), bin_resp.size());
+                    }
+                }
             }
             dispatch_data[4] = h2request;
         }

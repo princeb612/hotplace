@@ -64,9 +64,11 @@ class HOTPLACE_NET_API http2_frame {
      * @param[in] buf - (const byte_t*) binary stream
      * @param[in] size - (size_t) size of binary stream
      * @param[in] v - (std::function<void(const std::string&, const std::string&)>)
+     * @param[in,out] header_field_seen - (bool* optional) preserve field state across header-block fragments
      */
-    virtual return_t read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v);
-    virtual return_t read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v);
+    virtual return_t read_compressed_header(const byte_t* buf, size_t size, std::function<void(const std::string&, const std::string&)> v,
+                                            bool* header_field_seen = nullptr);
+    virtual return_t read_compressed_header(const binary_t& b, std::function<void(const std::string&, const std::string&)> v, bool* header_field_seen = nullptr);
     /**
      * @brief   write header
      * @param[out] frag - (binary_t&)

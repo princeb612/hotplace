@@ -1,8 +1,8 @@
 # HPACK
 
-Edition 1 · Based on hotplace Revision 1132
+Edition 1 · Based on hotplace Revision 1158
 
-> Source base : Revision 1132
+> Source base : Revision 1158
 
 > This document follows the [Document Guide](../guide/document-guide.md).
 
@@ -148,7 +148,9 @@ representation
 Current source anchors:
 
 - `sdk/net/http/hpack/`
-- `test/testcase/net/hpack/`
+- `test/testcase/net/hpack/` — RFC 7541 examples and known-answer vectors.
+- `test/testcase/net/gpt/hpack/` — independent HPACK decoder and dynamic-table regression scenarios.
+- `test/testcase/net/gpt/http2/` — HTTP/2 connection-level HPACK state scenarios.
 - HPACK Huffman wrapper/fixed RFC table: `sdk/base/encoding/http_huffman_coding.hpp/.cpp`
 - HPACK Huffman known-answer tests: `test/testcase/net/hpack/testcase_huffman.cpp`
 - Generic Huffman and chunked stream tests: `sdk/base/encoding/huffman_coding.hpp`, `test/testcase/encode/testcase_huffman.cpp`
@@ -244,6 +246,20 @@ The key study sequence is:
 ```text
 insert → size update → capacity check → eviction → new index state
 ```
+
+A dynamic table belongs to an HTTP/2 connection, not to an individual stream. The connection maintains separate directional contexts: an inbound decoder table and an outbound encoder table. Streams on that connection use the same context for their direction, while request-side entries do not become response-side entries. The peer's `SETTINGS_HEADER_TABLE_SIZE` constrains the local outbound encoder's table size; it does not resize the inbound decoder table.
+
+```text
+HTTP/2 connection
+   ├── inbound decoder table  ← peer request header blocks
+   └── outbound encoder table → peer response header blocks
+        (shared across streams within each direction)
+```
+
+Focused source examples:
+
+- `test/testcase/net/gpt/hpack/testcase_gpt_hpack_decoder.cpp` — independent decoder/table error, capacity and update contracts.
+- `test/testcase/net/gpt/http2/testcase_gpt_http2_hpack_state.cpp` — directional connection contexts, stream sharing, peer SETTINGS direction and CONTINUATION placement.
 
 ### Test Vector
 

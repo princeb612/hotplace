@@ -64,8 +64,7 @@ return_t make_datagram_peer_key(const sockaddr_storage_t* addr, binary_t& key) {
 }  // namespace
 
 network_session::network_session(server_socket* serversocket, const sockaddr_storage_t* addr)
-    : _http2_session(nullptr),
-      _retiring(false),
+    : _retiring(false),
       _operation_admission_closed(false),
       _socket_context_retirement_requested(false),
 #if defined _WIN32 || defined _WIN64
@@ -87,9 +86,6 @@ network_session::network_session(server_socket* serversocket, const sockaddr_sto
 }
 
 network_session::~network_session() {
-    if (_http2_session) {
-        delete _http2_session;
-    }
     if (_session.netsock.event_handle) {
         _session.netsock.event_handle->owner_session.store(nullptr);
         get_server_socket()->close(_session.netsock.event_handle);
@@ -1716,7 +1712,7 @@ return_t network_session::drain_datagram_peers(network_protocol_group* protocol_
             current->release();
             if (errorcode_t::success == ret) {
                 network_protocol_dispatcher dispatcher;
-                ret = dispatcher.read(protocol_group, &peer->stream, &peer->protocol_send);
+                ret = dispatcher.read(protocol_group, &peer->stream, &peer->protocol_send, peer.get());
                 return_t parse_ret = peer->protocol_send.consume(&peer_completed);
                 if (errorcode_t::success == parse_ret) {
                     append_completed(peer_completed);
@@ -1832,7 +1828,7 @@ return_t network_session::consume(network_protocol_group* protocol_group, netstr
     /* Classify the current accumulated input for every parse invocation. Deliver one
      * completed request before parsing a pipelined successor so callback and interim
      * response ordering remain deterministic. */
-    return_t ret = dispatcher.read_once(protocol_group, &_network_stream, &_protocol_stream, parse_result);
+    return_t ret = dispatcher.read_once(protocol_group, &_network_stream, &_protocol_stream, parse_result, this);
 
     /*
      * Transport Send data may already be staged while input is being consumed.
@@ -1860,16 +1856,6 @@ return_t network_session::consume(network_protocol_group* protocol_group, netstr
 server_socket* network_session::get_server_socket() { return _session.svr_socket; }
 
 network_session_data* network_session::get_session_data() { return &_session_data; }
-
-http2_session* network_session::get_http2_session() {
-    if (nullptr == _http2_session) {
-        critical_section_guard guard(_lock);
-        if (nullptr == _http2_session) {
-            _http2_session = new http2_session;
-        }
-    }
-    return _http2_session;
-}
 
 return_t network_session::dgram_get_sockaddr(sockaddr_storage_t* addr) {
     return_t ret = errorcode_t::success;

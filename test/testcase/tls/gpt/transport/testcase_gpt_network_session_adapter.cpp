@@ -59,11 +59,11 @@ class network_session_tls_output_test_socket : public server_socket {
         }
         _plaintext.append(data, size);
         /*
-         * get_http2_session() takes the Session lock. This callback must be able
+         * is_server_managed() takes the Session lock. This callback must be able
          * to complete while outbound Adapter preparation is in progress.
          */
         if (_session) {
-            (void)_session->get_http2_session();
+            (void)_session->is_server_managed();
             _session_lock_reentry_completed = true;
         }
         *prepared = size;
@@ -142,12 +142,13 @@ class network_session_tls_input_error_test_socket : public server_socket {
         ++_cleartext_reads;
         _cleartext_buffer = data;
         /*
-         * This lookup takes the Session lock. Adapter processing must not hold
-         * that lock: a TLS callback can wait for Send completion while the
+         * is_server_managed() takes the Session lock. Adapter processing must not
+         * hold that lock: a TLS callback can wait for Send completion while the
          * completion path needs the same Session lock.
          */
         if (_session) {
-            _session_lock_reentry_completed = (nullptr != _session->get_http2_session());
+            (void)_session->is_server_managed();
+            _session_lock_reentry_completed = true;
         }
         *cbread = 0;
         return errorcode_t::disconnect;

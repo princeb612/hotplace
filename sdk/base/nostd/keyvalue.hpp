@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <deque>
 #include <functional>
 #include <hotplace/sdk/base/basic/types.hpp>
@@ -35,8 +36,14 @@ enum key_value_flag_t : uint32 {
 enum key_value_mode_t { kv_move = 0, kv_update, kv_keep };
 
 /**
- * @brief key-value configuation
+ * @brief String-keyed value container.
+ * @tparam TYPE Mapped value type; defaults to std::string.
  * @remarks
+ * Configure key comparison flags in the constructor or with set(uint32)
+ * before inserting entries. Changing flags while entries are present is
+ * unsupported because stored keys and ordering indexes are not rebuilt.
+ * In case-insensitive mode, keys are normalized to lowercase for storage,
+ * lookup, removal, and ordered iteration.
  */
 template <typename TYPE = std::string>
 class t_stringkey_value {
@@ -60,8 +67,12 @@ class t_stringkey_value {
     ~t_stringkey_value() {}
 
     /**
-     * @brief set
-     * @param[in] flags - (uint32)
+     * @brief Configure key comparison flags.
+     * @param[in] flags Key-value flags, including key_value_case_sensitive.
+     * @return This container.
+     * @remarks Call before inserting entries. Changing flags while the
+     *          container contains entries is unsupported; existing keys and
+     *          ordering indexes are not re-normalized.
      */
     t_stringkey_value& set(uint32 flags) {
         _flags = flags;
@@ -85,7 +96,7 @@ class t_stringkey_value {
         __try2 {
             std::string key(name);
             if (0 == (key_value_flag_t::key_value_case_sensitive & _flags)) {
-                std::transform(key.begin(), key.end(), key.begin(), tolower);
+                std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
             }
 
             critical_section_guard guard(_lock);
@@ -99,8 +110,8 @@ class t_stringkey_value {
                 }
             } else {
                 ++_order;
-                _order_map.insert({_order, name});  // c++11, Aggregate initialization
-                _reverse_order_map.insert({name, _order});
+                _order_map.insert({_order, key});  // c++11, Aggregate initialization
+                _reverse_order_map.insert({key, _order});
             }
         }
         __finally2 {}
@@ -116,9 +127,11 @@ class t_stringkey_value {
      */
     return_t update(const std::string& name, const TYPE& value) { return set(name, value, key_value_mode_t::kv_update); }
     /**
-     * @brief   remove
-     * @param[in] name - (const std::string&)
-     * @return  error code (see error.hpp)
+     * @brief Remove an entry by key.
+     * @param[in] name Key to remove.
+     * @return errorcode_t::success.
+     * @remarks Removing a key that does not exist is a successful no-op.
+     *          Repeated removal has the same behavior.
      */
     return_t remove(const std::string& name) {
         return_t ret = errorcode_t::success;
@@ -126,7 +139,7 @@ class t_stringkey_value {
         __try2 {
             std::string key(name);
             if (0 == (key_value_flag_t::key_value_case_sensitive & _flags)) {
-                std::transform(key.begin(), key.end(), key.begin(), tolower);
+                std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
             }
 
             critical_section_guard guard(_lock);
@@ -176,7 +189,7 @@ class t_stringkey_value {
         __try2 {
             std::string key(name);
             if (0 == (key_value_flag_t::key_value_case_sensitive & _flags)) {
-                std::transform(key.begin(), key.end(), key.begin(), tolower);
+                std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
             }
 
             critical_section_guard guard(_lock);
@@ -189,12 +202,12 @@ class t_stringkey_value {
         return ret_value;
     }
     /**
-     * @brief   return value by key
-     * @param[in] name - (const std::string&) Key to look up.
-     * @remarks
-     *          kv.update ("key", "value");
-     *          value = kv ["key"]; // "value"
-     *          value = kv ["value"]; // nullptr
+     * @brief Return a mapped value by key.
+     * @param[in] name Key to look up.
+     * @return A copy of the mapped value, or a default-constructed TYPE when
+     *         the key does not exist.
+     * @remarks TYPE must be default-constructible and copy-assignable for
+     *          this operation. Key normalization follows the configured flags.
      */
     TYPE operator[](const std::string& name) const {
         TYPE ret_value = TYPE();
@@ -202,13 +215,13 @@ class t_stringkey_value {
         __try2 {
             std::string key(name);
             if (0 == (key_value_flag_t::key_value_case_sensitive & _flags)) {
-                std::transform(key.begin(), key.end(), key.begin(), tolower);
+                std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
             }
 
             critical_section_guard guard(_lock);
             auto iter = _keyvalues.find(key);
             if (_keyvalues.end() != iter) {
-                ret_value = iter->second.c_str();
+                ret_value = iter->second;
             }
         }
         __finally2 {}
@@ -230,7 +243,7 @@ class t_stringkey_value {
         __try2 {
             std::string key(name);
             if (0 == (key_value_flag_t::key_value_case_sensitive & _flags)) {
-                std::transform(key.begin(), key.end(), key.begin(), tolower);
+                std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
             }
 
             critical_section_guard guard(_lock);
@@ -311,7 +324,9 @@ class t_stringkey_value {
         critical_section_guard guard(_lock);
         for (const auto& pair : _order_map) {
             auto iter = _keyvalues.find(pair.second);
-            func(iter->first, iter->second, param);
+            if (_keyvalues.end() != iter) {
+                func(iter->first, iter->second, param);
+            }
         }
     }
 

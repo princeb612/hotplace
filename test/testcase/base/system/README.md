@@ -3,7 +3,7 @@
 ```text
 hotplace source tree
 Edition 2 · Revision 1106
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
 — source structure, implementation & tests
 ```
@@ -67,12 +67,12 @@ The tests use different verification styles. Some compare exact numeric or byte-
 
 2. The test then performs this sequence:
 
-1. Calls `create()` four times to fill the configured concurrency limit. The following `assert(true, "threads created")` is unconditional: it does not verify the result of each creation.
+1. Calls `create()` four times to fill the configured concurrency limit and checks that each call returns `errorcode_t::success`.
 2. Calls `create()` once more and explicitly checks that it returns `errorcode_t::max_reached`.
-3. Sleeps for three seconds, then calls `join()` to let the configured signal/join behavior release the waiting workers.
+3. Sleeps for three seconds as a scheduling delay, then calls `join()` to let the configured signal/join behavior release the waiting workers. `msleep()` has no observable return status, so reaching the next line is not asserted as a separate operation result.
 4. Calls `signal_and_wait_all()` and checks that `threads.running()` is zero afterward.
 
-3. The final running-count assertion and the fifth-create error assertion are the substantive result checks. The “threads created” and “msleep” assertions only mark that execution reached those points; the sleep itself is timing, not synchronization evidence. The test exercises one configured limit (four), one over-limit attempt, and the selected wait/signal/join path; it does not establish behavior for every concurrency limit or failure timing.
+3. Each worker creation, the fifth-create limit error, and the final running count are now checked explicitly. The sleep remains timing only; it is not treated as synchronization evidence. The test exercises one configured limit (four), one over-limit attempt, and the selected wait/signal/join path; it does not establish behavior for every concurrency limit or failure timing.
 
 4. At the suite entry point, this testcase is invoked only when the `-thread` option is supplied. A source-level testcase therefore does not establish that a standard CTest run executed it. Likewise, `__SIZEOF_INT128__` controls the optional 128-bit endian path.
 

@@ -24,7 +24,7 @@ namespace net {
  *          dispositions remain distinct.
  */
 template <typename T>
-class HOTPLACE_NET_API netstream_queue : public read_queue, public send_queue<T> {
+class netstream_queue : public read_queue, public send_queue<T> {
    public:
     using read_queue_type = read_queue;
     using send_queue_type = send_queue<T>;

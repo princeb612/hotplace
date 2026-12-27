@@ -15,7 +15,7 @@
 
 namespace hotplace {
 
-huffman_coding::huffman_coding() {}
+huffman_coding::huffman_coding() : _import_status(errorcode_t::success) {}
 
 huffman_coding::~huffman_coding() { reset(); }
 
@@ -25,6 +25,7 @@ void huffman_coding::reset() {
     _codetable.clear();
     _trie.reset();
     _range.reset();
+    _import_status = errorcode_t::success;
     memset(_encode_cache, 0, sizeof(_encode_cache));
 }
 
@@ -165,11 +166,45 @@ void huffman_coding::build(typename btree_t::node_t*& p) {
     }
 }
 
-huffman_coding& huffman_coding::imports(const hc_code_t* table) {
-    _codetable.clear();
+return_t huffman_coding::validate_imports(const codetable_t& table) const {
+    reverse_codetable_t reverse;
 
-    _trie.reset();
-    _range.reset();
+    for (const auto& item : table) {
+        const auto& code = item.second;
+        if (code.empty()) {
+            return errorcode_t::bad_data;
+        }
+
+        for (const auto ch : code) {
+            if ('0' != ch && '1' != ch) {
+                return errorcode_t::bad_data;
+            }
+        }
+
+        auto inserted = reverse.emplace(code, item.first);
+        if (false == inserted.second) {
+            return errorcode_t::bad_data;
+        }
+    }
+
+    auto previous = reverse.begin();
+    if (previous != reverse.end()) {
+        auto current = previous;
+        ++current;
+        while (current != reverse.end()) {
+            if (0 == current->first.compare(0, previous->first.size(), previous->first)) {
+                return errorcode_t::bad_data;
+            }
+            previous = current;
+            ++current;
+        }
+    }
+
+    return errorcode_t::success;
+}
+
+huffman_coding& huffman_coding::imports(const hc_code_t* table) {
+    codetable_t imported;
 
     for (size_t i = 0; table; i++) {
         const hc_code_t* item = table + i;
@@ -177,36 +212,28 @@ huffman_coding& huffman_coding::imports(const hc_code_t* table) {
             break;
         }
 
-        const auto& sym = item->sym;
-        const auto& code = item->code;
-        std::string code_string = code;
-        size_t size = code_string.size();
-
-        _trie.insert(code, size, sym);
-        _range.sampling(size);
-        build_cache(sym, code_string);
-        _codetable.emplace(sym, std::move(code_string));
+        auto inserted = imported.emplace(item->sym, item->code);
+        if (false == inserted.second) {
+            _import_status = errorcode_t::bad_data;
+            return *this;
+        }
     }
 
-#if defined DEBUG
-    dump();
-#endif
+    _import_status = validate_imports(imported);
+    if (errorcode_t::success != _import_status) {
+        return *this;
+    }
 
-    return *this;
-}
-
-huffman_coding& huffman_coding::imports(const std::map<uint8, std::string>& m) {
-    _codetable.clear();
-
+    _codetable.swap(imported);
     _trie.reset();
     _range.reset();
+    memset(_encode_cache, 0, sizeof(_encode_cache));
 
-    for (const auto& item : m) {
+    for (const auto& item : _codetable) {
         const auto& sym = item.first;
         const auto& code = item.second;
-        size_t size = code.size();
+        const size_t size = code.size();
 
-        _codetable.emplace(sym, code);
         _trie.insert(code.c_str(), size, sym);
         _range.sampling(size);
         build_cache(sym, code);
@@ -218,6 +245,36 @@ huffman_coding& huffman_coding::imports(const std::map<uint8, std::string>& m) {
 
     return *this;
 }
+
+huffman_coding& huffman_coding::imports(const std::map<uint8, std::string>& m) {
+    _import_status = validate_imports(m);
+    if (errorcode_t::success != _import_status) {
+        return *this;
+    }
+
+    _codetable = m;
+    _trie.reset();
+    _range.reset();
+    memset(_encode_cache, 0, sizeof(_encode_cache));
+
+    for (const auto& item : _codetable) {
+        const auto& sym = item.first;
+        const auto& code = item.second;
+        const size_t size = code.size();
+
+        _trie.insert(code.c_str(), size, sym);
+        _range.sampling(size);
+        build_cache(sym, code);
+    }
+
+#if defined DEBUG
+    dump();
+#endif
+
+    return *this;
+}
+
+return_t huffman_coding::import_status() const { return _import_status; }
 
 return_t huffman_coding::expect(const char* source, size_t& size_expected) const {
     return_t ret = errorcode_t::success;

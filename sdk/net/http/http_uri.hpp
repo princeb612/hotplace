@@ -71,6 +71,8 @@ class HOTPLACE_NET_API http_uri {
      * @remarks
      */
     size_t countof_query() const;
+    /** @brief Count occurrences of a parsed query/form parameter name. */
+    size_t countof_query(const std::string& key) const;
 
     /**
      * @brief   Convert a query string into key/value entries.
@@ -107,6 +109,9 @@ class HOTPLACE_NET_API http_uri {
     std::string _uripath;
     std::string _query;
     skey_value _query_kv;
+    std::map<std::string, size_t> _query_multiplicity;
+
+    static return_t parse_query(const std::string& value, skey_value& kv, std::map<std::string, size_t>* multiplicity);
 
     t_shared_reference<http_uri> _shared;
 };

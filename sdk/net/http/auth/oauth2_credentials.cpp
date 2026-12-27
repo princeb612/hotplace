@@ -17,7 +17,7 @@ namespace hotplace {
 namespace net {
 
 access_token_t::access_token_t(const std::string& client_id, const std::string& access_token, const std::string& refresh_token, uint16 expire)
-    : _client_id(client_id), _access_token(access_token), _refresh_token(refresh_token) {
+    : _client_id(client_id), _access_token(access_token), _refresh_token(refresh_token), _expire(expire) {
     _shared.make_share(this);
 }
 
@@ -76,6 +76,12 @@ return_t oauth2_credentials::insert(const std::string& client_id, const std::str
                                     const std::string& redirect_uri, std::list<std::string> scope) {
     return_t ret = errorcode_t::success;
     __try2 {
+        if (client_id.empty() || (std::string::npos != redirect_uri.find('#'))) {
+            // RFC 6749 §§3.1.2 and 3.1.2.2: registered redirect endpoint URIs must not contain fragments.
+            ret = errorcode_t::invalid_request;
+            __leave2;
+        }
+
         critical_section_guard guard(_lock);
 
         webapp_t webapp;
@@ -128,7 +134,8 @@ return_t oauth2_credentials::check(const std::string& client_id, const std::stri
     __try2 {
         critical_section_guard guard(_lock);
 
-        if (client_id.empty() || redirect_uri.empty()) {
+        if (client_id.empty() || redirect_uri.empty() || (std::string::npos != redirect_uri.find('#'))) {
+            // RFC 6749 §§3.1.2 and 3.1.2.2: redirect endpoint URIs must not contain fragments.
             ret = errorcode_t::invalid_request;
             __leave2;
         }
@@ -283,11 +290,17 @@ return_t oauth2_credentials::clear_grant_codes() {
 }
 
 return_t oauth2_credentials::grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, uint16 expire) {
+    return grant(access_token, refresh_token, client_id, expire, true);
+}
+
+return_t oauth2_credentials::grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, uint16 expire, bool issue_refresh_token) {
     return_t ret = errorcode_t::success;
     access_token_t* token = nullptr;
     __try2 {
         critical_section_guard guard(_lock);
 
+        access_token.clear();
+        refresh_token.clear();
         if (client_id.empty()) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
@@ -304,16 +317,33 @@ return_t oauth2_credentials::grant(std::string& access_token, std::string& refre
         return_t test = errorcode_t::success;
         while (1) {
             atoken = prng.rand(16, encoding_t::encoding_base64url, false);
+            if (atoken.empty()) {
+                ret = errorcode_t::failed;
+                break;
+            }
             test = _access_tokens.find(atoken);
             if (errorcode_t::not_found == test) {
                 break;
             }
         }
-        while (1) {
-            rtoken = prng.rand(16, encoding_t::encoding_base64url, false);
-            test = _refresh_tokens.find(rtoken);
-            if (errorcode_t::not_found == test) {
-                break;
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        if (issue_refresh_token) {
+            while (1) {
+                rtoken = prng.rand(16, encoding_t::encoding_base64url, false);
+                if (rtoken.empty()) {
+                    ret = errorcode_t::failed;
+                    break;
+                }
+                test = _refresh_tokens.find(rtoken);
+                if (errorcode_t::not_found == test) {
+                    break;
+                }
+            }
+            if (errorcode_t::success != ret) {
+                __leave2;
             }
         }
 
@@ -322,7 +352,9 @@ return_t oauth2_credentials::grant(std::string& access_token, std::string& refre
         auto lambda_access = [](access_token_t* object) -> void {};
         auto lambda_addref = [](access_token_t* object) -> void { object->addref(); };
         _access_tokens.insert(atoken, token, lambda_access);
-        _refresh_tokens.insert(atoken, token, lambda_addref);           // refcounter++
+        if (false == rtoken.empty()) {
+            _refresh_tokens.insert(rtoken, token, lambda_addref);  // refcounter++
+        }
         _expirable.insert(token->expire_time(), token, lambda_addref);  // refcounter++
 
         access_token = atoken;
@@ -349,7 +381,7 @@ return_t oauth2_credentials::revoke(const std::string& access_token) {
             }
         }
 
-        {
+        if (false == refresh_token.empty()) {
             auto lambda = [](access_token_t* object) -> void { object->release(); };
             ret = _refresh_tokens.remove(refresh_token, lambda);
             if (errorcode_t::success != ret) {
@@ -394,11 +426,18 @@ return_t oauth2_credentials::isvalid(const std::string& access_token) {
 }
 
 return_t oauth2_credentials::refresh(std::string& next_access_token, std::string& next_refresh_token, const std::string& refresh_token, uint16 expire) {
-    // 6.  Refreshing an Access Token
+    return refresh(next_access_token, next_refresh_token, refresh_token, std::string(), expire);
+}
+
+return_t oauth2_credentials::refresh(std::string& next_access_token, std::string& next_refresh_token, const std::string& refresh_token, const std::string& client_id,
+                                     uint16 expire) {
+    // RFC 6749 §6: validate the refresh-token/client binding and rotate atomically.
     return_t ret = errorcode_t::success;
     __try2 {
         critical_section_guard guard(_lock);
 
+        next_access_token.clear();
+        next_refresh_token.clear();
         access_token_t* token = nullptr;
         ret = _refresh_tokens.find(refresh_token, &token);
         if (errorcode_t::success != ret) {
@@ -406,10 +445,30 @@ return_t oauth2_credentials::refresh(std::string& next_access_token, std::string
         }
 
         std::string access_token = token->access_token();
-        std::string clientid = token->client_id();
+        std::string token_client_id = token->client_id();
+        if (false == client_id.empty() && client_id != token_client_id) {
+            ret = errorcode_t::invalid_client;
+            __leave2;
+        }
+        if (token->expired()) {
+            revoke(access_token);
+            ret = errorcode_t::expired;
+            __leave2;
+        }
 
-        revoke(access_token);
-        ret = grant(next_access_token, next_refresh_token, clientid, expire);
+        // Issue the replacement before retiring the old pair. If issuance fails,
+        // the current refresh token remains usable.
+        ret = grant(next_access_token, next_refresh_token, token_client_id, expire, true);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        ret = revoke(access_token);
+        if (errorcode_t::success != ret) {
+            revoke(next_access_token);
+            next_access_token.clear();
+            next_refresh_token.clear();
+        }
     }
     __finally2 {}
     return ret;

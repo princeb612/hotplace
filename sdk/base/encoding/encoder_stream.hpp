@@ -165,6 +165,7 @@ class HOTPLACE_BASE_API encoder_stream {
     binary_t _bin;
     encbuf_t _encbuf;
     bitbuf_t _bitbuf;
+    bool _finalized;
 };
 
 }  // namespace hotplace

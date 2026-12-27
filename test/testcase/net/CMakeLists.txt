@@ -14,6 +14,7 @@ file (GLOB SOURCE_FILES
     gpt/http/*.cpp
     gpt/http1/*.cpp
     gpt/http2/*.cpp
+    gpt/hpack/*.cpp
     gpt/session/*.cpp
     qpack/*.cpp
 )
@@ -25,7 +26,7 @@ file (GLOB SOURCE_FILES_LINUX
 file (GLOB SOURCE_FILES_WINDOWS
     gpt/windows/*.cpp
 )
-file (GLOB HEADER_FILES *.hpp ${PROJECT_SOURCE_DIR}/*.hpp gpt/*.hpp gpt/http/*.hpp gpt/http1/*.hpp gpt/http2/*.hpp)
+file (GLOB HEADER_FILES *.hpp ${PROJECT_SOURCE_DIR}/*.hpp gpt/*.hpp gpt/http/*.hpp gpt/http1/*.hpp gpt/http2/*.hpp gpt/hpack/*.hpp)
 
 file (GLOB DATA_FILES
     *.yml

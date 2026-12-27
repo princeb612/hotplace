@@ -199,6 +199,7 @@
 #include <hotplace/sdk/net/tls/quic/frame/quic_frame_reset_stream.hpp>
 #include <hotplace/sdk/net/tls/quic/frame/quic_frame_stop_sending.hpp>
 #include <hotplace/sdk/net/tls/quic/frame/quic_frame_stream.hpp>
+#include <hotplace/sdk/net/tls/quic/frame/quic_qpack_stream_preflight.hpp>
 #include <hotplace/sdk/net/tls/quic/frame/quic_frames.hpp>
 
 /* tls/tls */

@@ -3,7 +3,7 @@
 ~~~text
 hotplace source tree
 Edition 1 · Revision 1107
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
 — source structure, implementation & behavior
 ~~~
@@ -110,15 +110,25 @@ The implementation uses integer weights and a Dijkstra priority queue but does n
 
 topological_sort(sorted_list) is independent of the graph_search builder flow. It clears the output, calculates in-degrees, queues vertices with zero in-degree, then repeatedly emits a vertex and decrements its neighbors' in-degrees. If fewer vertices are emitted than the graph contains, the method clears the list and returns false to signal a cycle; an empty graph returns true with an empty list.
 
-## 4. Relationships
+## 4. Callback and lifetime contract
 
-- `test/testcase/base/graph/testcase_graph.cpp` constructs integer, character, and string-valued graphs; its helpers call `learn().infer()`, invoke traversal callbacks, and delete each heap-allocated search object. The adjacency/DFS/BFS and Dijkstra helpers end with unconditional `assert(true, ...)`, so printed routes and traversal order are diagnostic rather than compared with expected results. The topological-sort helper does compare the complete returned list with expected orders for two fixtures.
+`graph_search::visitor_t` is `std::function<void(const T&, const T&, int, const std::list<T>&)>`. The callback is observational; it cannot continue, prune, or stop the algorithm. For adjacency, DFS, and BFS, `from` and `to` are both the selected start vertex and the integer is zero. For Dijkstra, the endpoints identify the reported route and the integer is its total distance.
+
+All callback arguments except the integer are borrowed references to values stored by the search object. They are valid during the callback invocation only. Copy endpoint values or the path list when retaining data beyond the callback. The callback must not retain references or pointers into the supplied list.
+
+Each `build_*()` method returns a newly allocated search object as a raw pointer; the caller owns it and must `delete` it. The search object holds a reference to the source `t_graph<T>`, so the graph must outlive the search object. Keep graph topology and edge weights unchanged while the search object is in use: `learn()` constructs a cached neighbor view and Dijkstra reads weights from the source graph during learning, while no mutation notification or cache invalidation is provided. Construct a new search object after changing the graph.
+
+The implementation provides no synchronization for concurrent graph mutation or concurrent use of one search object. Treat those operations as unsupported.
+
+## 5. Relationships
+
+- `test/testcase/base/graph/testcase_graph.cpp` retains the original integer, character, and string-valued examples. Its adjacency/DFS/BFS and Dijkstra helpers end with unconditional `assert(true, ...)`, so their printed routes and traversal order remain diagnostic in that file. The supplemental `test/testcase/base/gpt/testcase_gpt_graph.cpp` adds result-oriented checks: adjacency/DFS/BFS compare callback metadata and vertex sets against edge-derived expectations; Dijkstra compares every reachable distance with an independent Bellman-Ford oracle and validates each path's endpoints, edges, and total weight. Additional cases cover disconnected components, empty and isolated graphs, and cycle rejection with cleared output.
 - [Graph module overview](README.md) explains how the general graph differs from the graph-structured stack.
 - [Graph testcase suite](../../../test/testcase/base/graph/README.md) documents fixtures and the strength/limits of their assertions.
 - basic_stream.hpp is used by testcase callbacks to format adjacency lists, routes, and distances; it is not part of the graph's topology model.
 - CHANGELOG.md records project revision history. Consult it for revision chronology rather than inferring chronology from file timestamps.
 
-## 5. References
+## 6. References
 
 - [Dijkstra's algorithm](https://en.wikipedia.org/wiki/Dijkstra%27s_algorithm) — background for weighted shortest-path search.
 - [Graph Online](https://graphonline.ru/en/) — graph visualization resource referenced by the original source documentation.

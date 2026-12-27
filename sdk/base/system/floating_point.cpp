@@ -14,6 +14,20 @@
 
 namespace hotplace {
 
+namespace {
+
+bignumber scale_by_power_of_ten(const bignumber& value, size_t exponent) {
+    if (value == 0 || exponent == 0) {
+        return value;
+    }
+
+    std::string digits = value.str();
+    digits.append(exponent, '0');
+    return bignumber(digits);
+}
+
+}  // namespace
+
 floating_point::floating_point(int64 value) : _type(fp_type_t::decimal_type) { _storage._d = new decimal_float(value, 0); }
 
 floating_point::floating_point(const floating_point& other) : _type(other._type) {
@@ -140,22 +154,20 @@ floating_point floating_point::add(const floating_point& lhs, const floating_poi
     if (lhs._type == fp_type_t::decimal_type && rhs._type == fp_type_t::decimal_type) {
         auto d1 = *lhs._storage._d;
         auto d2 = *rhs._storage._d;
-        auto diff = d1._exp - d2._exp;
 
-        const int32 MAX_PRECISION = 1024;
-        if (diff > MAX_PRECISION) {
+        if (d1._mant == 0) {
+            fp = rhs;
+        } else if (d2._mant == 0) {
             fp = lhs;
-        } else if (diff < -MAX_PRECISION) {
-            decimal_float temp(bignumber(0) - d2._mant, d2._exp);
-            fp = std::move(temp);
         } else {
+            const int64 diff = static_cast<int64>(d1._exp) - static_cast<int64>(d2._exp);
             bignumber ml = d1._mant;
             bignumber mr = d2._mant;
 
             if (diff > 0) {
-                ml *= bignumber::pow10(diff);
+                ml = scale_by_power_of_ten(ml, static_cast<size_t>(diff));
             } else if (diff < 0) {
-                mr *= bignumber::pow10(-diff);
+                mr = scale_by_power_of_ten(mr, static_cast<size_t>(-diff));
             }
 
             decimal_float temp(ml + mr, std::min(d1._exp, d2._exp));
@@ -178,22 +190,21 @@ floating_point floating_point::subtract(const floating_point& lhs, const floatin
     if (lhs._type == fp_type_t::decimal_type && rhs._type == fp_type_t::decimal_type) {
         auto d1 = *lhs._storage._d;
         auto d2 = *rhs._storage._d;
-        auto diff = d1._exp - d2._exp;
 
-        const int32 MAX_PRECISION = 1024;
-        if (diff > MAX_PRECISION) {
-            fp = lhs;
-        } else if (diff < -MAX_PRECISION) {
+        if (d1._mant == 0) {
             decimal_float temp(bignumber(0) - d2._mant, d2._exp);
             fp = std::move(temp);
+        } else if (d2._mant == 0) {
+            fp = lhs;
         } else {
+            const int64 diff = static_cast<int64>(d1._exp) - static_cast<int64>(d2._exp);
             bignumber ml = d1._mant;
             bignumber mr = d2._mant;
 
             if (diff > 0) {
-                ml *= bignumber::pow10(diff);
+                ml = scale_by_power_of_ten(ml, static_cast<size_t>(diff));
             } else if (diff < 0) {
-                mr *= bignumber::pow10(-diff);
+                mr = scale_by_power_of_ten(mr, static_cast<size_t>(-diff));
             }
 
             decimal_float temp(ml - mr, std::min(d1._exp, d2._exp));

@@ -121,6 +121,7 @@
 #include <hotplace/sdk/base/system/bignumber.hpp>
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/datetime.hpp>
+#include <hotplace/sdk/base/system/datetime_clock_compat.hpp>
 #include <hotplace/sdk/base/system/decimal_float.hpp>
 #include <hotplace/sdk/base/system/dir.hpp>
 #include <hotplace/sdk/base/system/endian.hpp>

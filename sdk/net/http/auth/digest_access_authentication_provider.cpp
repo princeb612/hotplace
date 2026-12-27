@@ -300,6 +300,42 @@ return_t digest_access_authentication_provider::auth_digest_access(network_sessi
         // }
 
         if (digest_response == kv.get("response")) {
+            if (false == qop.empty()) {
+                // RFC 7616 3.4.1: the nonce-count is unique for a username and
+                // server nonce. Insert only after the response digest is valid,
+                // so an unauthenticated request cannot consume a legitimate count.
+                std::string normalized_nc = kv.get("nc");
+                for (char& ch : normalized_nc) {
+                    if (('A' <= ch) && ('F' >= ch)) {
+                        ch = static_cast<char>(ch - 'A' + 'a');
+                    }
+                }
+
+                const std::string username = kv.get("username");
+                const std::string realm = get_realm();
+                rfc2617_digest nonce_count_digest;
+                nonce_count_digest.add(std::to_string(realm.size()))
+                    .add(":")
+                    .add(realm)
+                    .add(":")
+                    .add(kv.get("nonce"))
+                    .add(":")
+                    .add(std::to_string(username.size()))
+                    .add(":")
+                    .add(username)
+                    .add(":")
+                    .add(normalized_nc)
+                    .digest("SHA-256");
+                const std::string nonce_count_key = "digest-nc-" + nonce_count_digest.get();
+                return_t nonce_count_result = session->get_session_data()->set(nonce_count_key, "1", key_value_mode_t::kv_keep);
+                if (errorcode_t::success != nonce_count_result) {
+                    if (errorcode_t::already_exist != nonce_count_result) {
+                        ret = nonce_count_result;
+                    }
+                    __leave2;
+                }
+            }
+
             ret = errorcode_t::success;
 
             // RFC2617 3.2.3 The Authentication-Info Header

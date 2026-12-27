@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -30,7 +30,7 @@ Supported paths include Base16, Base64, Base64URL, RFC-style Base16 encoding, an
 - `encbuf_t` retains up to two pending input bytes for Base64/Base64URL.
 - `bitbuf_t` accumulates Huffman code bits until a complete byte can be emitted.
 - `_use_bigendian` controls the byte order used when integral values are inserted; it defaults to big-endian.
-- `_maxsize` defaults to 32 KiB and is configurable with `set_maxsize()`. The implementation's size check uses the text-output buffer, so this setting should not be read as a uniform cap over every internal output path.
+- `_maxsize` defaults to 32 KiB and is configurable with `set_maxsize()`. It limits the final encoded output size in bytes, including output expansion and bytes that pending Base64/Huffman state would emit at finalization. Set the limit before writing; lowering it does not discard output already accumulated.
 
 The stream accepts raw bytes and common hotplace containers. Integral values are converted to bytes before being passed to the selected encoder.
 
@@ -58,18 +58,22 @@ For HTTP/2 Huffman, each input symbol is looked up in the fixed code table. Bits
 
 ### Finalization and retrieval
 
-`str()` calls `flush()` and returns `_buffer`; `bin()` calls `flush()` and returns `_bin`. Base64 finalization encodes any remaining input bytes. Huffman finalization pads a partial output byte with one-bits before appending it. Base16 has no pending-unit finalization.
+`str()` and `bin()` both call `flush()` and are terminal finalization/readout operations. The first call emits any pending Base64 tail or Huffman bits and marks the stream finalized; repeated calls return the same stored output. A subsequent `write()` returns `errorcode_t::premature_state` and leaves the stream unchanged. Call `clear()` to discard both output buffers and all pending state, reset finalization, and start a new stream. Base64 finalization encodes one- or two-byte tails using the selected Base64 alphabet's normal final form. HTTP/2 Huffman finalization pads a partial output byte with one-bits. Base16 has no pending-unit finalization.
 
 ```text
-write(chunk 1) ─┐
-write(chunk 2) ─┼──► persistent stream state
-write(chunk n) ─┘            │
-                             ▼
-                       str() / bin()
-                             │
-                            flush
-                             ▼
-                       finalized output
+write(chunk 1..n)
+       │
+       ▼
+ persistent state ──► projected final output <= _maxsize?
+       │                         │
+       │                         ├── no: reject chunk; state unchanged
+       │                         └── yes: commit chunk
+       ▼
+ str() / bin()  ──► flush once; finalized output
+       │
+       ├── repeated accessor: same output
+       ├── write(): premature_state
+       └── clear(): discard output/state; reusable
 ```
 
 ### Concrete caller path: split input at arbitrary boundaries
@@ -87,7 +91,7 @@ if (errorcode_t::success == ret) {
 }
 ```
 
-The first write intentionally need not contain a complete three-byte Base64 group. The stream retains the incomplete suffix, completes groups as later bytes arrive, and encodes the final remainder when `str()` calls `flush()`. The full testcase iterates through chunk sizes 1 to 16 and compares against the one-shot encoded result. The snippet is a reduced illustration of that sequence; production callers should also handle any status returned by finalization if their chosen API exposes one.
+The first write intentionally need not contain a complete three-byte Base64 group. The stream retains the incomplete suffix, completes groups as later bytes arrive, and encodes the final remainder when `str()` finalizes the stream. Each `write()` stages its state changes and checks the projected final encoded size, so an overflow returns `errorcode_t::exceed` without consuming part of the input chunk. The full chunking testcase iterates through chunk sizes 1 to 16 and compares against the one-shot encoded result. The lifecycle tests cover repeated access, write-after-finalize, clear/reuse, and output-size boundaries.
 
 Source: `test/testcase/encode/testcase_base64.cpp`.
 

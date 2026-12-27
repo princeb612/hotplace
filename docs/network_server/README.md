@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 2 · Revision 1157            │
-│ Source base : Revision 1157          │
+│ Edition 2 · Revision 1158            │
+│ Source base : Revision 1158          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘
@@ -1238,6 +1238,8 @@ cleartext Network bytes; Protocol processing then converts those bytes into
 complete logical units. A transport read, TLS record, Network buffer, and
 Protocol message are not interchangeable boundaries.
 
+`network_session::consume()` also preserves the order of detached Wire batches. It acquires an operation reference while checking admission under the Session lock, then performs Adapter transfer without holding that lock. The reference is released only after the transfer-order lock is gone. This matters when TLS control-Send handling waits for an IOCP completion whose settlement needs the Session lock: Adapter work must not hold that lock while waiting.
+
 ### Send direction
 
 The reverse direction is a separate sequence of output queues and
@@ -1273,6 +1275,8 @@ FIFO order, partial progress, ownership, and completion/retirement rules
 when following an item across these boundaries.
 
 `network_session::send()` returning success means the bytes were accepted into the ordered Session/Adapter Send path; it does not mean the peer has received them. Native delivery is a later Wire Queue progression and completion boundary.
+
+On Windows, the Session reserves its operation lifetime before Adapter preparation can proceed outside the Session lock. The reservation is settled when native submission succeeds or the preparation/submission path rolls back. Retirement therefore waits for both in-flight native operations and a Send reservation that has not yet reached submission.
 
 ### Queue ownership and inspection guide
 

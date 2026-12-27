@@ -24,6 +24,8 @@ namespace net {
  */
 class HOTPLACE_NET_API hpack_encoder : public http_header_compression {
    public:
+    using http_header_compression::decode;
+
     hpack_encoder();
     virtual ~hpack_encoder();
 
@@ -38,13 +40,14 @@ class HOTPLACE_NET_API hpack_encoder : public http_header_compression {
      */
     virtual return_t encode(http_dynamic_table* dyntable, binary_t& target, const std::string& name, const std::string& value, uint32 flags = 0);
     /**
-     * @brief   Decode one header field from an HPACK block and advance the cursor.
+     * @brief   Decode one HPACK representation and advance the block cursor.
      * @param[in] dyntable - (http_dynamic_table*) dynamic table
      * @param[in] source - (const byte_t*)
      * @param[in] size - (size_t)
      * @param[in] pos - (size_t&)
      * @param[in] name - (std::string&)
      * @param[in] value - (std::string&)
+     * @param[out] size_update - (bool* optional) true when the representation updates the dynamic table capacity
      * @return  error code (see error.hpp)
      * @sample
      *          pos = 0;
@@ -56,6 +59,8 @@ class HOTPLACE_NET_API hpack_encoder : public http_header_compression {
      *          dyntable->commit();
      */
     virtual return_t decode(http_dynamic_table* dyntable, const byte_t* source, size_t size, size_t& pos, std::string& name, std::string& value, uint32 flags = 0);
+    virtual return_t decode(http_dynamic_table* dyntable, const byte_t* source, size_t size, size_t& pos, std::string& name, std::string& value, uint32 flags,
+                            bool* size_update);
 
     /**
      * @brief   encode (header compression)

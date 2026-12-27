@@ -8,10 +8,12 @@
  * Date         Name                Description
  */
 
+#include <hotplace/sdk/net/http/http2/http2_session.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
 #include <hotplace/sdk/net/http/http_resource.hpp>
 #include <hotplace/sdk/net/http/http_response.hpp>
 #include <hotplace/sdk/net/http/http_router.hpp>
+#include <hotplace/sdk/net/http/http_server.hpp>
 #include <hotplace/sdk/net/server/network_session.hpp>
 
 namespace hotplace {
@@ -139,9 +141,13 @@ return_t http_router::route(network_session* session, http_request* request, htt
                 return_t check = get_html_documents().compose(uri, response);
                 if (errorcode_t::success == check) {
                     auto server = get_http_server();
+                    http2_session* h2session = nullptr;
+                    if (nullptr != session && nullptr != server) {
+                        h2session = static_cast<http2_session*>(session->get_protocol_extstate(&server->get_http2_protocol()));
+                    }
                     // RFC 7540 6.5.2.  Defined SETTINGS Parameters
                     // SETTINGS_ENABLE_PUSH (0x2)
-                    if (session->get_http2_session()->is_push_enabled()) {
+                    if (nullptr != h2session && h2session->is_push_enabled()) {
                         if (get_http2_serverpush().is_promised(request, server)) {
                             get_http2_serverpush().push_promise(request, server, session);
                             get_http2_serverpush().push(request, server, session);

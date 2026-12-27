@@ -24,6 +24,59 @@ namespace net {
 
 namespace {
 
+std::string oauth2_encode_query_value(const std::string& value) {
+    static const char hex[] = "0123456789ABCDEF";
+    std::string encoded;
+    for (unsigned char ch : value) {
+        if (((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || ('-' == ch) || ('.' == ch) || ('_' == ch) || ('~' == ch)) {
+            encoded.push_back(static_cast<char>(ch));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(hex[ch >> 4]);
+            encoded.push_back(hex[ch & 0x0f]);
+        }
+    }
+    return encoded;
+}
+
+std::string oauth2_append_query(const std::string& redirect_uri, const std::string& query) {
+    if (query.empty()) {
+        return redirect_uri;
+    }
+
+    std::string response_uri = redirect_uri;
+    if (std::string::npos == response_uri.find('?')) {
+        response_uri.push_back('?');
+    } else if (('?' != response_uri.back()) && ('&' != response_uri.back())) {
+        response_uri.push_back('&');
+    }
+    response_uri.append(query);
+    return response_uri;
+}
+
+bool oauth2_has_duplicate_parameters(http_request* request, const char* const* names, size_t count) {
+    if (nullptr == request) {
+        return false;
+    }
+    const http_uri& uri = request->get_http_uri();
+    for (size_t i = 0; i < count; ++i) {
+        if (uri.countof_query(names[i]) > 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool oauth2_has_duplicate_authorization_parameters(http_request* request) {
+    static const char* names[] = {"response_type", "client_id", "redirect_uri", "scope", "state"};
+    return oauth2_has_duplicate_parameters(request, names, sizeof(names) / sizeof(names[0]));
+}
+
+bool oauth2_has_duplicate_token_parameters(http_request* request) {
+    static const char* names[] = {"grant_type", "code", "redirect_uri", "client_id", "client_secret", "username", "password", "scope", "refresh_token"};
+    return oauth2_has_duplicate_parameters(request, names, sizeof(names) / sizeof(names[0]));
+}
+
 void set_oauth2_token_success_fields(json_t* root, const std::string& access_token, const std::string& refresh_token, uint16 expire, bool include_refresh_token) {
     json_object_set_new(root, "access_token", json_string(access_token.c_str()));
     json_object_set_new(root, "token_type", json_string("Bearer"));
@@ -65,8 +118,6 @@ void oauth2_authorization_code_grant_provider::authorization_handler(network_ses
     std::string client_id = kv.get("client_id");
     std::string redirect_uri = kv.get("redirect_uri");
     std::string state = kv.get("state");
-    basic_stream response_location;
-
     std::string signpage_uri = router->get_oauth2_provider().get(oauth2_provider_key_t::oauth2_signpage);
 
     return_t check = router->get_authenticate_resolver().get_oauth2_credentials().check(client_id, redirect_uri);
@@ -78,15 +129,9 @@ void oauth2_authorization_code_grant_provider::authorization_handler(network_ses
         session->get_session_data()->set("redirect_uri", redirect_uri);
         session->get_session_data()->set("state", state);
     } else {
-        // 4.1.2.1.  Error Response
-        // HTTP/1.1 302 Found
-        // Location: https://client.example.com/cb?error=access_denied&state=xyz
-        std::string errorcode;
-        error_advisor* advisor = error_advisor::get_instance();
-        advisor->error_code(check, errorcode);
-        response_location << redirect_uri << "?error=" << errorcode << "&state=" << state;
-        response->get_http_header().add("Location", response_location.c_str());
-        response->compose(302);
+        // RFC 6749 §4.1.2.1: do not redirect when the client or redirect URI
+        // cannot be validated. The request-supplied redirect_uri is untrusted.
+        response->compose(400);
     }
 }
 
@@ -171,19 +216,15 @@ void oauth2_implicit_grant_provider::authorization_handler(network_session* sess
         std::string refresh_token;
         uint16 expire = 60 * 60;
 
-        router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, client_id, expire);
+        router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, client_id, expire, false);
 
         response->get_http_header().clear().add("Cache-Control", "no-store").add("Pragma", "no-cache");
-        response_location << redirect_uri << "#access_token=" << access_token << "&state=" << state << "&expire_in=" << expire;
+        response_location << redirect_uri << "#access_token=" << access_token << "&state=" << oauth2_encode_query_value(state) << "&expire_in=" << expire;
         response->get_http_header().add("Location", response_location.c_str());
         response->compose(302);
     } else {
-        std::string errorcode;
-        error_advisor* advisor = error_advisor::get_instance();
-        advisor->error_code(check, errorcode);
-        response_location << redirect_uri << "?error=" << errorcode << "&state=" << state;
-        response->get_http_header().add("Location", response_location.c_str());
-        response->compose(302);
+        // RFC 6749 §4.2.2.1: never send an authorization error to an unvalidated redirect URI.
+        response->compose(400);
     }
 }
 
@@ -277,7 +318,7 @@ void oauth2_client_credentials_grant_provider::token_handler(network_session* se
         std::string refresh_token;
         uint16 expire = 60 * 60;
 
-        router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, kv.get("client_id"), expire);
+        router->get_authenticate_resolver().get_oauth2_credentials().grant(access_token, refresh_token, kv.get("client_id"), expire, false);
         response->get_http_header().clear().add("Cache-Control", "no-store").add("Pragma", "no-cache");
 
         set_oauth2_token_success_fields(root, access_token, refresh_token, expire, false);
@@ -302,6 +343,60 @@ std::string oauth2_client_credentials_grant_provider::grant_type() { return "cli
 
 oauth2_grant_t oauth2_client_credentials_grant_provider::type() { return oauth2_grant_t::oauth2_client; }
 
+oauth2_refresh_token_grant_provider::oauth2_refresh_token_grant_provider() : oauth2_grant_provider() {}
+
+oauth2_refresh_token_grant_provider::~oauth2_refresh_token_grant_provider() {}
+
+void oauth2_refresh_token_grant_provider::token_handler(network_session* session, http_request* request, http_response* response, http_router* router) {
+    // RFC 6749 §6. Refreshing an Access Token.
+    skey_value& kv = request->get_http_uri().get_query_keyvalue();
+    basic_stream body;
+    json_t* root = nullptr;
+    response->get_http_header().clear().add("Cache-Control", "no-store").add("Pragma", "no-cache");
+
+    __try2 {
+        root = json_object();
+        if (nullptr == root) {
+            __leave2;
+        }
+
+        std::string access_token;
+        std::string refresh_token;
+        std::string presented_refresh_token = kv.get("refresh_token");
+        std::string client_id = kv.get("client_id");
+        uint16 expire = 60 * 60;
+
+        return_t test = errorcode_t::invalid_parameter;
+        if (false == presented_refresh_token.empty() && false == client_id.empty()) {
+            test = router->get_authenticate_resolver().get_oauth2_credentials().refresh(access_token, refresh_token, presented_refresh_token, client_id, expire);
+        }
+        if (errorcode_t::success == test) {
+            set_oauth2_token_success_fields(root, access_token, refresh_token, expire, true);
+        } else {
+            // Keep OAuth error/status mapping in the separate HTTP-IG-14 scope.
+            json_object_set_new(root, "error", json_string("invalid_grant"));
+        }
+    }
+    __finally2 {
+        if (root) {
+            char* contents = json_dumps(root, JOSE_JSON_FORMAT);
+            if (contents) {
+                body = contents;
+                free(contents);
+            }
+            json_decref(root);
+        } else {
+            body << R"({"error":"server_error"})";
+        }
+    }
+
+    response->compose(200, "application/json", body.c_str());
+}
+
+std::string oauth2_refresh_token_grant_provider::grant_type() { return "refresh_token"; }
+
+oauth2_grant_t oauth2_refresh_token_grant_provider::type() { return oauth2_grant_t::oauth2_refresh_token; }
+
 oauth2_unsupported_provider::oauth2_unsupported_provider() : oauth2_grant_provider() {}
 
 oauth2_unsupported_provider::~oauth2_unsupported_provider() {}
@@ -311,12 +406,20 @@ oauth2_grant_t oauth2_unsupported_provider::type() { return oauth2_grant_t::oaut
 void oauth2_unsupported_provider::authorization_handler(network_session* session, http_request* request, http_response* response, http_router* router) {
     skey_value& kv = request->get_http_uri().get_query_keyvalue();
 
+    std::string client_id = kv.get("client_id");
     std::string redirect_uri = kv.get("redirect_uri");
     std::string state = kv.get("state");
     basic_stream response_location;
-    response_location << redirect_uri << "?error="
-                      << "unsupported_response_type"
-                      << "&state=" << state;
+
+    return_t check = router->get_authenticate_resolver().get_oauth2_credentials().check(client_id, redirect_uri);
+    if (errorcode_t::success != check) {
+        // RFC 6749 §4.1.2.1: unsupported response types do not make an
+        // unvalidated redirect URI safe to use.
+        response->compose(400);
+        return;
+    }
+
+    response_location << oauth2_append_query(redirect_uri, "error=unsupported_response_type&state=" + oauth2_encode_query_value(state));
     response->get_http_header().add("Location", response_location.c_str());
     response->compose(302);
 }
@@ -349,7 +452,7 @@ void oauth2_unsupported_provider::token_handler(network_session* session, http_r
     response->compose(200, "application/json", body.c_str());
 }
 
-oauth2_provider::oauth2_provider() : _token_endpoint_authentication(nullptr) {
+oauth2_provider::oauth2_provider() : _token_endpoint_authentication(nullptr), _token_endpoint_authentication_registered(false) {
     set(oauth2_provider_key_t::oauth2_authorization_endpoint, "/auth/authorize");
     set(oauth2_provider_key_t::oauth2_token_endpoint, "/auth/token");
     set(oauth2_provider_key_t::oauth2_signpage, "/auth/signpage");
@@ -421,6 +524,9 @@ oauth2_provider& oauth2_provider::apply(http_router& router) {
         .add(get(oauth2_provider_key_t::oauth2_signin), [&](network_session* session, http_request* request, http_response* response, http_router* router) -> void {
             signin_handler(session, request, response, router);
         });
+    if (_token_endpoint_authentication) {
+        _token_endpoint_authentication_registered = true;
+    }
     return *this;
 }
 
@@ -465,6 +571,31 @@ return_t oauth2_provider::choose(oauth2_grant_provider_ref_map_t& object, const 
 }
 
 void oauth2_provider::authorization_handler(network_session* session, http_request* request, http_response* response, http_router* router) {
+    if (oauth2_has_duplicate_authorization_parameters(request)) {
+        http_uri& uri = request->get_http_uri();
+        if ((uri.countof_query("client_id") > 1) || (uri.countof_query("redirect_uri") > 1)) {
+            response->compose(400);
+            return;
+        }
+
+        skey_value& parameters = uri.get_query_keyvalue();
+        const std::string client_id = parameters.get("client_id");
+        const std::string redirect_uri = parameters.get("redirect_uri");
+        return_t check = router->get_authenticate_resolver().get_oauth2_credentials().check(client_id, redirect_uri);
+        if (errorcode_t::success != check) {
+            response->compose(400);
+            return;
+        }
+
+        std::string error_query = "error=invalid_request";
+        if (1 == uri.countof_query("state")) {
+            error_query += "&state=" + oauth2_encode_query_value(parameters.get("state"));
+        }
+        response->get_http_header().add("Location", oauth2_append_query(redirect_uri, error_query));
+        response->compose(302);
+        return;
+    }
+
     return_t ret = errorcode_t::success;
     skey_value& kv = request->get_http_uri().get_query_keyvalue();
     std::string response_type = kv.get("response_type");
@@ -486,6 +617,12 @@ void oauth2_provider::authorization_handler(network_session* session, http_reque
 }
 
 void oauth2_provider::token_handler(network_session* session, http_request* request, http_response* response, http_router* router) {
+    if (oauth2_has_duplicate_token_parameters(request)) {
+        response->get_http_header().clear().add("Cache-Control", "no-store").add("Pragma", "no-cache");
+        response->compose(400, "application/json", R"({"error":"invalid_request"})");
+        return;
+    }
+
     return_t ret = errorcode_t::success;
     skey_value& kv = request->get_http_uri().get_query_keyvalue();
     std::string grant_type = kv.get("grant_type");
@@ -494,6 +631,16 @@ void oauth2_provider::token_handler(network_session* session, http_request* requ
     __try2 {
         ret = choose(_token_providers, grant_type, &provider);
         if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        // RFC 6749 §§3.2.1 and 4.4.2 require client authentication for the
+        // Client Credentials grant. Refresh-token exchange also requires the
+        // registered-client authentication profile so the resolver can bind
+        // the authenticated identity to the request client_id.
+        if (((oauth2_grant_t::oauth2_client == provider->type()) || (oauth2_grant_t::oauth2_refresh_token == provider->type())) &&
+            (false == _token_endpoint_authentication_registered)) {
+            response->compose(401, "application/json", R"({"error":"invalid_client"})");
             __leave2;
         }
 
@@ -533,7 +680,7 @@ void oauth2_provider::signin_handler(network_session* session, http_request* req
         std::string code;
         return_t issue = router->get_authenticate_resolver().get_oauth2_credentials().grant_code(code, client_id, redirect_uri);
         if (errorcode_t::success == issue) {
-            resp << redirect_uri << "?code=" << code << "&state=" << state;
+            resp << oauth2_append_query(redirect_uri, "code=" + code + "&state=" + oauth2_encode_query_value(state));
             response->get_http_header().add("Location", resp.c_str());
             response->compose(302);
 
@@ -542,7 +689,7 @@ void oauth2_provider::signin_handler(network_session* session, http_request* req
             response->compose(400);
         }
     } else {
-        resp << redirect_uri << "?error=access_denied&state=" << state;
+        resp << oauth2_append_query(redirect_uri, "error=access_denied&state=" + oauth2_encode_query_value(state));
         response->get_http_header().add("Location", resp.c_str());
         response->compose(302);
     }

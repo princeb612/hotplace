@@ -45,7 +45,7 @@ void test_yaml_testvector_http2() {
                     auto content_size = buffer_object->size();
                     http_request* request = nullptr;
                     binary_t bin_resp;
-                    ret = h2sess.consume(content, content_size, &request, bin_resp);
+                    ret = http2_prot->consume(&h2sess, content, content_size, &request, bin_resp);
                     _test_case.test(ret, __FUNCTION__, "consume %s", text_item.c_str());
                     if (request) {
                         request->release();

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1146                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -18,7 +18,7 @@
 
 ## 2. Data Model
 
-The main type is `t_stringkey_value<TYPE>`. It stores values by string key, protects access with a `critical_section`, and maintains separate ordering maps alongside the value map. The default value type is `std::string`; `operator[]` uses string-specific conversion, so callers should not assume every `TYPE` behaves as a fully generic mapped value.
+The main type is `t_stringkey_value<TYPE>`. It stores values by string key, protects access with a `critical_section`, and maintains separate ordering maps alongside the value map. The default value type is `std::string`, while `TYPE` may be another default-constructible, copy-assignable mapped type. `operator[]` returns a copy of the stored `TYPE`; a missing key produces a default-constructed value.
 
 The same header also defines the separate generic `t_key_value<KEY, TYPE>` map. Unlike the string-key wrapper, it does not maintain insertion-order indexes; it provides typed-key storage, atomic access/increment operations, copy/assignment operations, and an optional instance-local observation hook.
 
@@ -39,10 +39,11 @@ Duplicate-key behavior depends on the selected mode; see the operation rules bel
 
 - set(name, value, mode) inserts a new key or applies the selected duplicate-key policy. kv_update replaces an existing value; kv_keep and kv_move are copy/merge modes and do not overwrite an existing value through set().
 - update() is shorthand for set(..., kv_update).
-- exist(), query(), get(), and operator[] provide lookup paths. query() returns not_found when the key is absent; get() returns a default-constructed value if lookup fails.
-- remove() removes a key, and clear() resets values and ordering state.
+- exist(), query(), get(), and operator[] provide lookup paths. query() returns not_found when the key is absent; get() and operator[] return a default-constructed value if lookup fails.
+- remove() removes a key. Removing an absent key is a successful no-op, including repeated removal. clear() resets values and ordering state.
 - copy(), copyfrom(), and copyto() transfer entries between maps. kv_move clears the destination before copying, kv_update overwrites duplicate keys, and kv_keep preserves existing destination values.
-- key_value_case_sensitive controls whether lookup keys are normalized to lowercase. The default constructor enables case-sensitive keys.
+- key_value_case_sensitive enables case-sensitive keys; without this flag, keys are normalized byte-by-byte with `std::tolower()` using the active C locale. Each input byte is converted to `unsigned char` before the call, avoiding undefined behavior from passing a negative signed `char`. The input is not decoded as UTF-8 and this is not Unicode case folding; the exact single-byte mappings can depend on the active C locale. Configure the flags in the constructor or with set(uint32) before inserting entries. Changing flags while entries exist is unsupported; existing keys and ordering indexes are not rebuilt.
+- In case-insensitive mode, the normalized key is used consistently for storage, lookup, removal, and ordered iteration.
 
 ### Generic typed map and observation hook
 

@@ -318,11 +318,13 @@ class HOTPLACE_IO_API multiplexer_epoll {
     return_t event_loop_run(multiplexer_context_t* handle, TYPE_CALLBACK_HANDLEREXV lpfnEventHandler, void* user_context);
     /** Retrieve the backend lifecycle state under its lifecycle gate. */
     return_t get_lifecycle_state(multiplexer_context_t* handle, multiplexer_lifecycle_state_t* state);
+#if defined __linux__
     /** Legacy source-compatible overload; listenfd is ignored and has no backend meaning. */
     return_t event_loop_run(multiplexer_context_t* handle, handle_t listenfd, TYPE_CALLBACK_HANDLEREXV lpfnEventHandler, void* user_context) {
         (void)listenfd;
         return event_loop_run(handle, lpfnEventHandler, user_context);
     }
+#endif
     /**
      * @brief   break event_loop_run method
      * @param[in] handle - (multiplexer_context_t*)

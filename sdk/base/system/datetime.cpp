@@ -20,18 +20,108 @@
 #include <sys/time.h>
 #include <unistd.h>
 #endif
+#include <errno.h>
 #include <time.h>
+
+#include <limits>
 
 namespace hotplace {
 
-#ifndef __to_int64
-#define __to_int64(a, b) ((int64)(((int64)((int32)(a))) * ((int32)(b))))
-#endif
-#ifndef __to_uint64
-#define __to_uint64(a, b) ((uint64)(((uint)((uint32)(a))) * ((uint)(b))))
-#endif
+static const uint64 FILETIME_EPOCH_OFFSET = 116444736000000000ULL;
+static const uint64 FILETIME_TICKS_PER_SECOND = 10000000ULL;
 
-datetime::datetime() { update(); }
+static return_t datetime_timespec_to_filetime_ticks(const struct timespec& ts, uint64& ticks) {
+    ticks = 0;
+    if ((ts.tv_nsec < 0) || (ts.tv_nsec >= 1000000000L)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    const uint64 fraction = static_cast<uint64>(ts.tv_nsec / 100);
+    const int64 seconds = static_cast<int64>(ts.tv_sec);
+    if (seconds >= 0) {
+        const uint64 positive = static_cast<uint64>(seconds);
+        const uint64 maximum = std::numeric_limits<uint64>::max();
+        if (positive > ((maximum - FILETIME_EPOCH_OFFSET - fraction) / FILETIME_TICKS_PER_SECOND)) {
+            return errorcode_t::overflow;
+        }
+        ticks = FILETIME_EPOCH_OFFSET + positive * FILETIME_TICKS_PER_SECOND + fraction;
+    } else {
+        const uint64 magnitude = static_cast<uint64>(-(seconds + 1)) + 1;
+        const uint64 epoch_seconds = FILETIME_EPOCH_OFFSET / FILETIME_TICKS_PER_SECOND;
+        if (magnitude > epoch_seconds) {
+            return errorcode_t::out_of_range;
+        }
+        ticks = FILETIME_EPOCH_OFFSET - magnitude * FILETIME_TICKS_PER_SECOND + fraction;
+    }
+    return errorcode_t::success;
+}
+
+static return_t datetime_filetime_ticks_to_timespec(uint64 ticks, struct timespec& ts) {
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (ticks >= FILETIME_EPOCH_OFFSET) {
+        const uint64 delta = ticks - FILETIME_EPOCH_OFFSET;
+        const uint64 seconds = delta / FILETIME_TICKS_PER_SECOND;
+        if (seconds > static_cast<uint64>(std::numeric_limits<time_t>::max())) {
+            return errorcode_t::out_of_range;
+        }
+        ts.tv_sec = static_cast<time_t>(seconds);
+        ts.tv_nsec = static_cast<long>((delta % FILETIME_TICKS_PER_SECOND) * 100);
+    } else {
+        const uint64 magnitude = FILETIME_EPOCH_OFFSET - ticks;
+        const uint64 whole = magnitude / FILETIME_TICKS_PER_SECOND;
+        const uint64 remainder = magnitude % FILETIME_TICKS_PER_SECOND;
+        const int64 seconds = -static_cast<int64>(whole) - ((0 != remainder) ? 1 : 0);
+        if (seconds < static_cast<int64>(std::numeric_limits<time_t>::min())) {
+            return errorcode_t::out_of_range;
+        }
+        ts.tv_sec = static_cast<time_t>(seconds);
+        ts.tv_nsec = static_cast<long>((0 != remainder) ? (FILETIME_TICKS_PER_SECOND - remainder) * 100 : 0);
+    }
+    return errorcode_t::success;
+}
+
+static return_t datetime_calendar_to_timespec(int mode, struct tm& tm, struct timespec& ts) {
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    errno = 0;
+
+    time_t value = static_cast<time_t>(-1);
+    if (0 == mode) {
+#if defined _WIN32 || defined _WIN64
+        value = _mkgmtime(&tm);
+#elif defined __linux__
+        value = timegm(&tm);
+#else
+        return errorcode_t::not_supported;
+#endif
+    } else if (1 == mode) {
+        value = mktime(&tm);
+    } else {
+        return errorcode_t::invalid_parameter;
+    }
+
+    if (static_cast<time_t>(-1) == value) {
+        if (0 != errno) {
+            return errno;
+        }
+#if defined _MSC_VER
+        // The MSVC CRT calendar conversion range starts at 1970-01-01, so -1
+        // is only its failure sentinel. POSIX timegm(), in contrast, can
+        // represent the valid instant 1969-12-31 23:59:59 when errno is zero.
+        return errorcode_t::out_of_range;
+#endif
+    }
+    ts.tv_sec = value;
+    return errorcode_t::success;
+}
+
+static inline bool datetime_adjust_timespec(struct timespec& value, const timespan_t& ts, bool subtract);
+
+datetime::datetime() {
+    _timespec = {0, 0};
+    refresh();
+}
 
 datetime::datetime(const datetime& other) { _timespec = other._timespec; }
 
@@ -43,8 +133,10 @@ datetime::datetime(const time_t& t, long* nsec) {
 datetime::datetime(const struct timespec& ts) { _timespec = ts; }
 
 datetime::datetime(const datetime_t& dt, long* nsec) {
-    datetime_to_timespec(dt, _timespec);
-    _timespec.tv_nsec = (nsec) ? *nsec : 0;
+    return_t ret = datetime_to_timespec(dt, _timespec);
+    if ((errorcode_t::success == ret) && (nullptr != nsec)) {
+        _timespec.tv_nsec = *nsec;
+    }
 }
 
 datetime::datetime(const filetime_t& ft) { filetime_to_timespec(ft, _timespec); }
@@ -53,35 +145,59 @@ datetime::datetime(const systemtime_t& st) { systemtime_to_timespec(st, _timespe
 
 datetime::~datetime() {}
 
-void datetime::update() { system_gettime(CLOCK_REALTIME, _timespec); }
+void datetime::update() { refresh(); }
 
-bool datetime::update_if_elapsed(unsigned long msecs) {
-    bool ret = false;
-
-    datetime now;
-    datetime temp(_timespec);
-    timespan_t ts;
-
-    ts.milliseconds = msecs;
-    temp += ts;
-
-    if (now >= temp) {
-        _timespec = now._timespec;
-        ret = true;
+return_t datetime::refresh() {
+    struct timespec current = {};
+    return_t ret = system_gettime(CLOCK_REALTIME, current);
+    if (errorcode_t::success == ret) {
+        _timespec = current;
     }
-
     return ret;
 }
 
-bool datetime::elapsed(timespan_t ts) const {
-    bool ret = false;
-    datetime now;
-    datetime temp(_timespec);
-    temp += ts;
-    if (now > temp) {
-        ret = true;
+bool datetime::update_if_elapsed(unsigned long msecs) {
+    struct timespec current = {};
+    if (errorcode_t::success != system_gettime(CLOCK_REALTIME, current)) {
+        return false;
     }
-    return ret;
+
+    const uint64 milliseconds = static_cast<uint64>(msecs);
+    const uint64 days = milliseconds / (24ULL * 60 * 60 * 1000);
+    if (days > static_cast<uint64>(std::numeric_limits<int32>::max())) {
+        return false;
+    }
+    const uint64 remainder = milliseconds % (24ULL * 60 * 60 * 1000);
+    const timespan_t ts(static_cast<int32>(days), static_cast<int32>(remainder / 1000), static_cast<int32>(remainder % 1000));
+
+    struct timespec deadline = _timespec;
+    if (!datetime_adjust_timespec(deadline, ts, false)) {
+        return false;
+    }
+
+    datetime now(current);
+    datetime temp(deadline);
+    if (now >= temp) {
+        _timespec = current;
+        return true;
+    }
+    return false;
+}
+
+bool datetime::elapsed(timespan_t ts) const {
+    struct timespec current = {};
+    if (errorcode_t::success != system_gettime(CLOCK_REALTIME, current)) {
+        return false;
+    }
+
+    struct timespec deadline = _timespec;
+    if (!datetime_adjust_timespec(deadline, ts, false)) {
+        return false;
+    }
+
+    datetime now(current);
+    datetime temp(deadline);
+    return now > temp;
 }
 
 return_t datetime::gettimespec(struct timespec* ts) const {
@@ -140,7 +256,10 @@ return_t datetime::getgmtime(stream_t* stream) const {
         }
 
         datetime_t dt;
-        getgmtime(&dt);
+        ret = getgmtime(&dt);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
         stream->printf("%04d-%02d-%02dT%02d:%02d:%02dZ", dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
     }
     __finally2 {}
@@ -156,9 +275,14 @@ return_t datetime::getfiletime(filetime_t* ft) const {
             __leave2;
         }
 
-        int64 ll = __to_int64(_timespec.tv_sec, 10000000) + (_timespec.tv_nsec / 100) + 116444736000000000LL;
-        ft->low = (uint32)(ll & 0xFFFFFFFF);
-        ft->high = (uint32)((uint64)ll >> 32);
+        uint64 ticks = 0;
+        ret = datetime_timespec_to_filetime_ticks(_timespec, ticks);
+        if (errorcode_t::success != ret) {
+            *ft = filetime_t();
+            __leave2;
+        }
+        ft->low = static_cast<uint32>(ticks & 0xFFFFFFFFULL);
+        ft->high = static_cast<uint32>(ticks >> 32);
     }
     __finally2 {}
     return ret;
@@ -278,26 +402,64 @@ bool datetime::operator<(const datetime& other) const {
 #define EXP7 10000000
 #define EXP9 1000000000
 
+static inline void datetime_normalize_nanoseconds(long value, int64 delta, int64& seconds, long& nanoseconds) {
+    int64 remainder = static_cast<int64>(value);
+    seconds = remainder / EXP9;
+    remainder %= EXP9;
+    if (remainder < 0) {
+        --seconds;
+        remainder += EXP9;
+    }
+
+    remainder += delta;
+    int64 adjustment = remainder / EXP9;
+    remainder %= EXP9;
+    if (remainder < 0) {
+        --adjustment;
+        remainder += EXP9;
+    }
+    seconds += adjustment;
+    nanoseconds = static_cast<long>(remainder);
+}
+
+static inline bool datetime_adjust_seconds(time_t& value, int64 delta) {
+    const int64 current = static_cast<int64>(value);
+    const int64 minimum = static_cast<int64>(std::numeric_limits<time_t>::min());
+    const int64 maximum = static_cast<int64>(std::numeric_limits<time_t>::max());
+
+    if (((delta > 0) && (current > maximum - delta)) || ((delta < 0) && (current < minimum - delta))) {
+        return false;
+    }
+    value = static_cast<time_t>(current + delta);
+    return true;
+}
+
+static inline bool datetime_adjust_timespec(struct timespec& value, const timespan_t& ts, bool subtract) {
+    int64 sec_adjust = 0;
+    long nsec = 0;
+    const int64 milliseconds = static_cast<int64>(ts.milliseconds) * EXP6;
+    datetime_normalize_nanoseconds(value.tv_nsec, subtract ? -milliseconds : milliseconds, sec_adjust, nsec);
+
+    const int64 days_seconds = static_cast<int64>(ts.days) * 60 * 60 * 24;
+    const int64 duration_seconds = days_seconds + static_cast<int64>(ts.seconds);
+    const int64 seconds_adjustment = subtract ? -duration_seconds + sec_adjust : duration_seconds + sec_adjust;
+    time_t adjusted_seconds = value.tv_sec;
+    if (!datetime_adjust_seconds(adjusted_seconds, seconds_adjustment)) {
+        return false;
+    }
+
+    value.tv_sec = adjusted_seconds;
+    value.tv_nsec = nsec;
+    return true;
+}
+
 datetime& datetime::operator+=(const timespan_t& ts) {
-    _timespec.tv_sec += ts.days * 60 * 60 * 24;
-    _timespec.tv_sec += ts.seconds;
-    long nsec = _timespec.tv_nsec + (ts.milliseconds * EXP6);
-    _timespec.tv_sec += (nsec / EXP9);
-    _timespec.tv_nsec = nsec % EXP9;
+    datetime_adjust_timespec(_timespec, ts, false);
     return *this;
 }
 
 datetime& datetime::operator-=(const timespan_t& ts) {
-    _timespec.tv_sec -= ts.days * 60 * 60 * 24;
-    _timespec.tv_sec -= ts.seconds;
-    long nsec = _timespec.tv_nsec - (ts.milliseconds * EXP6);
-    if (nsec < 0) {
-        long sec_borrow = (-nsec + EXP9 - 1) / EXP9;
-        _timespec.tv_sec -= sec_borrow;
-        _timespec.tv_nsec = nsec + (sec_borrow * EXP9);
-    } else {
-        _timespec.tv_nsec = nsec;
-    }
+    datetime_adjust_timespec(_timespec, ts, true);
     return *this;
 }
 
@@ -306,6 +468,41 @@ datetime& datetime::operator-=(const timespan_t& ts) {
 #define gmtime_r(a, b) gmtime_s(b, a)
 #define localtime_r(a, b) localtime_s(b, a)
 #endif
+
+static return_t datetime_convert_tm(int mode, time_t value, struct tm* tm_ptr) {
+    if (nullptr == tm_ptr) {
+        return errorcode_t::invalid_parameter;
+    }
+    memset(tm_ptr, 0, sizeof(struct tm));
+    if ((0 != mode) && (1 != mode)) {
+        return errorcode_t::invalid_parameter;
+    }
+
+    return_t ret = errorcode_t::success;
+    errno = 0;
+#if defined _WIN32 || defined _WIN64
+    int error = (0 == mode) ? gmtime_r(&value, tm_ptr) : localtime_r(&value, tm_ptr);
+    if (0 != error) {
+        ret = (0 != errno) ? errno : error;
+    }
+#else
+    struct tm* result = (0 == mode) ? gmtime_r(&value, tm_ptr) : localtime_r(&value, tm_ptr);
+    if (nullptr == result) {
+        ret = (0 != errno) ? static_cast<return_t>(errno) : static_cast<return_t>(errorcode_t::internal_error);
+    }
+#endif
+    if (errorcode_t::success != ret) {
+        memset(tm_ptr, 0, sizeof(struct tm));
+    }
+    return ret;
+}
+
+static return_t datetime_validate_timespec_nanoseconds(const struct timespec& ts) {
+    if ((ts.tv_nsec < 0) || (ts.tv_nsec >= EXP9)) {
+        return errorcode_t::invalid_parameter;
+    }
+    return errorcode_t::success;
+}
 
 return_t datetime::timespec_to_tm(int mode, const struct timespec& ts, struct tm* tm_ptr, long* nsec) {
     return_t ret = errorcode_t::success;
@@ -316,13 +513,17 @@ return_t datetime::timespec_to_tm(int mode, const struct timespec& ts, struct tm
             __leave2;
         }
 
+        memset(tm_ptr, 0, sizeof(struct tm));
+        if (nullptr != nsec) {
+            *nsec = 0;
+        }
+        ret = datetime_validate_timespec_nanoseconds(ts);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
         struct tm tm;
-        if (0 == mode) {
-            gmtime_r(&ts.tv_sec, &tm);
-        } else if (1 == mode) {
-            localtime_r(&ts.tv_sec, &tm);
-        } else {
-            ret = errorcode_t::invalid_parameter;
+        ret = datetime_convert_tm(mode, ts.tv_sec, &tm);
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 
@@ -345,13 +546,17 @@ return_t datetime::timespec_to_datetime(int mode, const struct timespec& ts, dat
             __leave2;
         }
 
+        *dt = datetime_t();
+        if (nullptr != nsec) {
+            *nsec = 0;
+        }
+        ret = datetime_validate_timespec_nanoseconds(ts);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
         struct tm tm;
-        if (0 == mode) {
-            gmtime_r(&ts.tv_sec, &tm);
-        } else if (1 == mode) {
-            localtime_r(&ts.tv_sec, &tm);
-        } else {
-            ret = errorcode_t::invalid_parameter;
+        ret = datetime_convert_tm(mode, ts.tv_sec, &tm);
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 
@@ -380,13 +585,14 @@ return_t datetime::timespec_to_systemtime(int mode, const struct timespec& ts, s
             __leave2;
         }
 
+        *st = systemtime_t();
+        ret = datetime_validate_timespec_nanoseconds(ts);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
         struct tm tm;
-        if (0 == mode) {
-            gmtime_r(&ts.tv_sec, &tm);
-        } else if (1 == mode) {
-            localtime_r(&ts.tv_sec, &tm);
-        } else {
-            ret = errorcode_t::invalid_parameter;
+        ret = datetime_convert_tm(mode, ts.tv_sec, &tm);
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 
@@ -403,82 +609,76 @@ return_t datetime::timespec_to_systemtime(int mode, const struct timespec& ts, s
 }
 
 return_t datetime::datetime_to_timespec(const datetime_t& dt, struct timespec& ts) {
-    return_t ret = errorcode_t::success;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (dt.milliseconds > 999) {
+        return errorcode_t::invalid_parameter;
+    }
 
-    struct tm tm;
-
-    memset(&tm, 0, sizeof(struct tm));
-
-    tm.tm_year = dt.year - 1900;
-    tm.tm_mon = dt.month - 1;
+    struct tm tm = {};
+    tm.tm_year = static_cast<int>(dt.year) - 1900;
+    tm.tm_mon = static_cast<int>(dt.month) - 1;
     tm.tm_mday = dt.day;
     tm.tm_hour = dt.hour;
     tm.tm_min = dt.minute;
     tm.tm_sec = dt.second;
+    tm.tm_isdst = -1;
 
-    ts.tv_sec = mktime(&tm);
-    ts.tv_nsec = 0;
-
+    return_t ret = datetime_calendar_to_timespec(1, tm, ts);
+    if (errorcode_t::success == ret) {
+        ts.tv_nsec = static_cast<long>(dt.milliseconds) * EXP6;
+    }
     return ret;
 }
 
 return_t datetime::gmtime_to_timespec(const datetime_t& dt, struct timespec& ts) {
-    return_t ret = errorcode_t::success;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (dt.milliseconds > 999) {
+        return errorcode_t::invalid_parameter;
+    }
 
-    struct tm tm;
-
-    memset(&tm, 0, sizeof(struct tm));
-
-    tm.tm_year = dt.year - 1900;
-    tm.tm_mon = dt.month - 1;
+    struct tm tm = {};
+    tm.tm_year = static_cast<int>(dt.year) - 1900;
+    tm.tm_mon = static_cast<int>(dt.month) - 1;
     tm.tm_mday = dt.day;
     tm.tm_hour = dt.hour;
     tm.tm_min = dt.minute;
     tm.tm_sec = dt.second;
+    tm.tm_isdst = 0;
 
-#if defined _WIN32 || defined _WIN64
-    ts.tv_sec = _mkgmtime(&tm);
-#elif defined __linux__
-    ts.tv_sec = timegm(&tm);
-#endif
-    ts.tv_nsec = 0;
-
+    return_t ret = datetime_calendar_to_timespec(0, tm, ts);
+    if (errorcode_t::success == ret) {
+        ts.tv_nsec = static_cast<long>(dt.milliseconds) * EXP6;
+    }
     return ret;
 }
 
 return_t datetime::filetime_to_timespec(const filetime_t& ft, struct timespec& ts) {
-    return_t ret = errorcode_t::success;
-    int64 i64 = *(int64*)&ft;
-
-    i64 -= 116444736000000000LL;
-    int64 sec = i64 / 10000000;
-    int64 nsec = (i64 % 10000000) * 100;
-    if (nsec < 0) {
-        sec -= 1;
-        nsec += EXP9;
-    }
-    ts.tv_sec = sec;
-    ts.tv_nsec = nsec;
-    return ret;
+    const uint64 ticks = (static_cast<uint64>(ft.high) << 32) | static_cast<uint64>(ft.low);
+    return datetime_filetime_ticks_to_timespec(ticks, ts);
 }
 
 return_t datetime::systemtime_to_timespec(const systemtime_t& st, struct timespec& ts) {
-    return_t ret = errorcode_t::success;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (st.milliseconds > 999) {
+        return errorcode_t::invalid_parameter;
+    }
 
-    struct tm tm;
-
-    memset(&tm, 0, sizeof(struct tm));
-
-    tm.tm_year = st.year - 1900;
-    tm.tm_mon = st.month - 1;
+    struct tm tm = {};
+    tm.tm_year = static_cast<int>(st.year) - 1900;
+    tm.tm_mon = static_cast<int>(st.month) - 1;
     tm.tm_mday = st.day;
     tm.tm_hour = st.hour;
     tm.tm_min = st.minute;
     tm.tm_sec = st.second;
+    tm.tm_isdst = -1;
 
-    ts.tv_sec = mktime(&tm);
-    ts.tv_nsec = st.milliseconds * EXP6;
-
+    return_t ret = datetime_calendar_to_timespec(1, tm, ts);
+    if (errorcode_t::success == ret) {
+        ts.tv_nsec = static_cast<long>(st.milliseconds) * EXP6;
+    }
     return ret;
 }
 
@@ -487,7 +687,9 @@ void datetime::format(int mode, basic_stream& bs, const std::string& fmt) const 
     basic_stream fmtbs;
     valist va;
 
-    timespec_to_datetime(mode, _timespec, &dt);
+    if (errorcode_t::success != timespec_to_datetime(mode, _timespec, &dt)) {
+        return;
+    }
     for (const auto& item : fmt) {
         switch (item) {
             case 'Y':

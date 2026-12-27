@@ -39,17 +39,17 @@ return_t base128_decode(const byte_t* stream, size_t size, size_t& pos, uint64& 
     size_t byte_count = 0;
 
     while (pos < size) {
+        // Base128 uint64 values use at most ten groups. Validate before reading
+        // the next byte so malformed input is rejected without consuming it.
+        if (byte_count >= 10 || (byte_count >= 9 && (value > (0xFFFFFFFFFFFFFFFFULL >> 7)))) {
+            return errorcode_t::bad_format;
+        }
+
         byte_t b = stream[pos++];
         byte_count++;
 
         if (byte_count == 1 && b == 0x80) {
             return errorcode_t::bad_format;
-        }
-
-        if (byte_count > 9) {
-            if (byte_count > 10 || (value > (0xFFFFFFFFFFFFFFFFULL >> 7))) {
-                return errorcode_t::bad_format;
-            }
         }
 
         value = (value << 7) | (b & 0x7f);

@@ -155,9 +155,7 @@ void test_bufferio1() {
 
 void test_bufferio2() {
     _test_case.begin("bufferio");
-    // avoid c_str () return nullptr
-    // std::cout << nullptr
-    // printf ("%s", nullptr);
+    // With nonzero padding, an empty buffer exposes non-null storage and zero logical length.
     bufferio bio;
     bufferio_context_t* handle = nullptr;
     byte_t* data = nullptr;
@@ -165,11 +163,11 @@ void test_bufferio2() {
 
     bio.open(&handle, 8, 1);
     bio.get(handle, &data, &size_data);
-    _test_case.assert(nullptr != data, __FUNCTION__, "c_str () after constructor");
+    _test_case.assert((nullptr != data) && (0 == size_data), __FUNCTION__, "empty buffer storage after open");
     bio.printf(handle, "hello world");
     bio.clear(handle);
     bio.get(handle, &data, &size_data);
-    _test_case.assert(nullptr != data, __FUNCTION__, "c_str () after clear");
+    _test_case.assert((nullptr != data) && (0 == size_data), __FUNCTION__, "empty buffer storage after clear");
     bio.close(handle);
 }
 

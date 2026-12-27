@@ -9,6 +9,7 @@
  */
 
 #include <hotplace/test/testcase/base/sample.hpp>
+#include <limits>
 
 void test_floating_point() {
     _test_case.begin("floating point");
@@ -140,6 +141,41 @@ void test_floating_point() {
     lambda_arithmetic("1000000000000000.1", "1000000000000000.0", op_sub, "0.1");
     lambda_arithmetic("1000000000000000.1", "1000000000000000.0", op_mult, "1.0000000000000001e+30");
     lambda_arithmetic("1000000000000000.1", "1000000000000000.0", op_div, "1.0000000000000001");
+
+    // Exact decimal alignment must remain correct beyond the former 1024-digit guard.
+    const std::string large_sum_digits = "1" + std::string(1024, '0') + "1";
+    const std::string large_difference_digits(1025, '9');
+    floating_point large("1e+1025");
+    floating_point unit("1");
+    floating_point large_sum(large_sum_digits);
+    floating_point large_difference(large_difference_digits);
+    floating_point negative_large_difference("-" + large_difference_digits);
+    floating_point negative_large_sum("-" + large_sum_digits);
+
+    _test_case.assert((large + unit) == large_sum, __FUNCTION__, "add with exponent gap 1025");
+    _test_case.assert((unit + large) == large_sum, __FUNCTION__, "reversed add with exponent gap 1025");
+    _test_case.assert((large - unit) == large_difference, __FUNCTION__, "subtract with exponent gap 1025");
+    _test_case.assert((unit - large) == negative_large_difference, __FUNCTION__, "reversed subtract with exponent gap 1025");
+    _test_case.assert((floating_point("-1e+1025") + unit) == negative_large_difference, __FUNCTION__, "negative large operand addition");
+    _test_case.assert((unit + floating_point("-1e+1025")) == negative_large_difference, __FUNCTION__, "negative large operand reversed addition");
+    _test_case.assert((floating_point("-1e+1025") - unit) == negative_large_sum, __FUNCTION__, "negative large operand subtraction");
+
+    // The exact boundary itself must also use the same arithmetic path.
+    const std::string boundary_sum_digits = "1" + std::string(1023, '0') + "1";
+    _test_case.assert((floating_point("1e+1024") + unit) == floating_point(boundary_sum_digits), __FUNCTION__, "add with exponent gap 1024");
+
+    // Comparison must not subtract extreme int exponents or expand either mantissa.
+    floating_point max_exponent(bignumber(1), std::numeric_limits<int>::max());
+    floating_point min_exponent(bignumber(1), std::numeric_limits<int>::min());
+    floating_point negative_max_exponent(bignumber(-1), std::numeric_limits<int>::max());
+    floating_point negative_min_exponent(bignumber(-1), std::numeric_limits<int>::min());
+    _test_case.assert(max_exponent > min_exponent, __FUNCTION__, "compare opposite extreme exponents");
+    _test_case.assert(min_exponent < max_exponent, __FUNCTION__, "reverse compare opposite extreme exponents");
+    _test_case.assert(negative_max_exponent < negative_min_exponent, __FUNCTION__, "compare negative opposite extreme exponents");
+    _test_case.assert(negative_min_exponent > negative_max_exponent, __FUNCTION__, "reverse compare negative opposite extreme exponents");
+    floating_point zero(0);
+    _test_case.assert((zero + max_exponent) == max_exponent, __FUNCTION__, "zero add avoids extreme exponent alignment");
+    _test_case.assert((max_exponent - zero) == max_exponent, __FUNCTION__, "zero subtract avoids extreme exponent alignment");
 }
 
 void testcase_floatingpoint() { test_floating_point(); }

@@ -3,7 +3,7 @@
 ~~~text
 hotplace source tree
 Edition 1 · Revision 1107
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
 — source structure, implementation & behavior
 ~~~
@@ -143,15 +143,27 @@ The assertions verify that both branches produce three-node paths beginning at `
 
 backtrack_string() walks from the supplied node toward its first parent until it reaches a node without parents, then prints states in root-to-head order. When a node has multiple parents, this helper follows only parents[0]; it is a single-path diagnostic and is not a complete representation of all GSS branches.
 
-## 4. Relationships
+## 4. Callback and node-lifetime contract
 
-- `test/testcase/base/graph/testcase_gss.cpp` builds a four-node fork-and-merge graph and checks that `traverse_all()` visits all four unique nodes, a linear retrace returns `[B, A, Root]` at depth two, and a fork-and-merge retrace returns two three-node paths. It does not assert every intermediate state of every traversal helper; the testcase README records those limits.
+GSS callbacks receive borrowed references to callback arguments, but the node handles themselves are reference-counted:
+
+- `traverse*()` passes `const node_ptr&` to a `shared_ptr` handle for the current node. The reference is valid only for the callback invocation. Copy the `node_ptr` when the node must be retained.
+- `retrace_paths()` passes `const std::vector<node_ptr>&` to its callback. The vector is the traversal's working path and is modified as recursion unwinds. Copy the vector (or the individual `node_ptr` handles) to retain the path after the callback.
+- Each copied `node_ptr` keeps its node alive. Parent links are also `shared_ptr`, so retaining a child can keep its ancestors alive through the parent chain.
+
+`t_gss` stores every node created by `create_node()` in `node_map`; this index retains those nodes until the GSS object is destroyed. `clear_heads()` removes only head registrations and does not clear `node_map`. A node can outlive the GSS object when an external `node_ptr` still owns it. Conversely, a raw pointer or reference obtained from a node is not extended by reference counting and must not outlive its owning `node_ptr`.
+
+The node's `parents` vector and node fields are public and mutable. The implementation does not synchronize access. Do not mutate parent links or node state/value while traversing or retracing, and do not concurrently mutate or traverse the same GSS. The node visitor callbacks return `void` and do not control traversal. The `traverse_where()` predicate is different: its `bool` result selects the first matching node encountered from the registered heads; it does not prune the search. `traverse_by_state()` starts a separate traversal for each indexed node with that state, so a shared ancestor can be reported more than once across those separate traversals.
+
+## 5. Relationships
+
+- `test/testcase/base/graph/testcase_gss.cpp` retains the original fork-and-merge and retrace examples. The supplemental `test/testcase/base/gpt/testcase_gpt_gss.cpp` verifies exact node sets and visit counts for `traverse_all()`, `traverse_from()`, `traverse_where()`, and `traverse_by_state()`, plus path length/order and path counts for linear and fork-and-merge retracing. The tests cover these selected graph shapes, not every arbitrary-depth or cyclic ancestry shape.
 - [Graph module overview](README.md) distinguishes the GSS from the general weighted graph t_graph<T>.
 - [Graph testcase suite](../../../test/testcase/base/graph/README.md) explains the exact node/path assertions and the unconditional assertions used for some traversal calls.
 - sdk/io/parser/glr_parser.cpp is the parser-side GLR implementation; the GSS remains generic and has no dependency on parse-tree semantics.
 - When VALUE is parse_treenode*, GSS node lifetime and parse-tree object lifetime are separate concerns.
 
-## 5. References
+## 6. References
 
 - [Graph-structured stack](https://en.wikipedia.org/wiki/Graph-structured_stack) — background on the shared-ancestry stack model.
 - [Cloning a directed acyclic graph](https://www.geeksforgeeks.org/dsa/clone-directed-acyclic-graph/) — graph traversal and shared-node background referenced by the source header.

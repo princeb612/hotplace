@@ -28,6 +28,7 @@ namespace hotplace {
 enum huffman_coding_flags : uint32 {
     manual_decode = 0x01,
     stream_decode = 0x02,
+    rfc7541_decode = 0x04,
 };
 
 /*
@@ -125,6 +126,11 @@ class HOTPLACE_BASE_API huffman_coding {
      */
     huffman_coding& imports(const hc_code_t* table);
     huffman_coding& imports(const std::map<uint8, std::string>& m);
+    /**
+     * @brief   result of the most recent imports() call
+     * @remarks imports() keeps its fluent huffman_coding& return type; query this accessor to inspect validation.
+     */
+    return_t import_status() const;
     /**
      * @brief   export hufman codes
      * @sample
@@ -286,17 +292,29 @@ class HOTPLACE_BASE_API huffman_coding {
         }
 
         std::string que;
-        ret = decoding(streambuf, que, source, size);
+        ret = decoding(streambuf, que, source, size, flags);
         if (errorcode_t::success != ret) {
             return ret;
         }
 
-        for (const auto& e : que) {
-            if ('1' != e) {
-                if (0 == (huffman_coding_flags::manual_decode & flags)) {
+        if (0 != (huffman_coding_flags::rfc7541_decode & flags)) {
+            // RFC 7541 5.2: terminal padding is at most seven EOS-prefix bits.
+            if (que.size() > 7) {
+                return errorcode_t::bad_data;
+            }
+            for (const auto& e : que) {
+                if ('1' != e) {
                     return errorcode_t::bad_data;
                 }
-                break;
+            }
+        } else {
+            for (const auto& e : que) {
+                if ('1' != e) {
+                    if (0 == (huffman_coding_flags::manual_decode & flags)) {
+                        return errorcode_t::bad_data;
+                    }
+                    break;
+                }
             }
         }
         return ret;
@@ -305,7 +323,7 @@ class HOTPLACE_BASE_API huffman_coding {
      * @brief   stream decoding
      */
     template <typename T, typename std::enable_if<custom::encoder_stream_traits<T>::value, int>::type = 0>
-    return_t decoding(T& streambuf, std::string& que, const byte_t* source, size_t size) const {
+    return_t decoding(T& streambuf, std::string& que, const byte_t* source, size_t size, uint32 flags = 0) const {
         typedef custom::encoder_stream_traits<T> traits;
         typedef typename traits::value_type value_type;
         return_t ret = errorcode_t::success;
@@ -325,21 +343,20 @@ class HOTPLACE_BASE_API huffman_coding {
                 size_t pos = 0;
                 int rc = _trie.scan(que.c_str(), que.size(), pos);  // scan first occurrence
                 if (-1 == rc) break;
-
                 traits::push(streambuf, (value_type)rc);
                 que.erase(0, pos);
             }
         };
+        auto valid_prefix = [this, &que, flags]() -> bool { return (0 == (huffman_coding_flags::rfc7541_decode & flags)) || _trie.prefix(que.c_str(), que.size()); };
 
         lambda();
+        if (false == valid_prefix()) return errorcode_t::bad_data;
 
         for (size_t i = 0; i < size; ++i) {
             uint8 b = source[i];
-            for (int n = 7; n >= 0; --n) {
-                que.push_back((b & (1 << n)) ? '1' : '0');
-            }
-
+            for (int n = 7; n >= 0; --n) que.push_back((b & (1 << n)) ? '1' : '0');
             lambda();
+            if (false == valid_prefix()) return errorcode_t::bad_data;
         }
 
         return ret;
@@ -369,6 +386,7 @@ class HOTPLACE_BASE_API huffman_coding {
     void build_cache(uint8 sym, const std::string code);
 
    private:
+    return_t validate_imports(const codetable_t& table) const;
     measure_tree_t _measure;
     btree_t _btree;
     codetable_t _codetable;
@@ -376,6 +394,7 @@ class HOTPLACE_BASE_API huffman_coding {
 
     t_trie<char> _trie;
     t_sampling_range<size_t> _range;
+    return_t _import_status;
 };
 
 }  // namespace hotplace

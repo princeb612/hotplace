@@ -35,6 +35,7 @@ enum oauth2_grant_t {
     oauth2_implicit = (1 << 1),
     oauth2_resource_owner_password = (1 << 2),
     oauth2_client = (1 << 3),
+    oauth2_refresh_token = (1 << 4),
 
     oauth2_unsupported = (1 << 31),  // reserved
 };
@@ -113,6 +114,17 @@ class HOTPLACE_NET_API oauth2_client_credentials_grant_provider : public oauth2_
     virtual oauth2_grant_t type();
 };
 
+class HOTPLACE_NET_API oauth2_refresh_token_grant_provider : public oauth2_grant_provider {
+   public:
+    oauth2_refresh_token_grant_provider();
+    virtual ~oauth2_refresh_token_grant_provider();
+
+    virtual void token_handler(network_session* session, http_request* request, http_response* response, http_router* router);
+
+    virtual std::string grant_type();  // refresh_token
+    virtual oauth2_grant_t type();
+};
+
 class HOTPLACE_NET_API oauth2_unsupported_provider : public oauth2_grant_provider {
    public:
     oauth2_unsupported_provider();
@@ -141,6 +153,7 @@ enum oauth2_provider_key_t {
  *                .add(new oauth2_implicit_grant_provider)
  *                .add(new oauth2_resource_owner_password_credentials_grant_provider)
  *                .add(new oauth2_client_credentials_grant_provider)
+ *                .add(new oauth2_refresh_token_grant_provider)
  *                .add(new oauth2_unsupported_provider)
  *                .set(oauth2_authorization_endpoint, "/auth/authorize")
  *                .set(oauth2_token_endpoint, "/auth/token")
@@ -167,7 +180,10 @@ class HOTPLACE_NET_API oauth2_provider {
     /** @brief Set an authorization, token, sign-page, or sign-in endpoint path. */
     oauth2_provider& set(oauth2_provider_key_t key, const std::string& value);
     std::string get(oauth2_provider_key_t key);
-    /** @brief Configure authentication required at the token endpoint. */
+    /** @brief Configure token-endpoint authentication before apply(); required for Client Credentials and refresh-token grants.
+     *  @details The configured provider's resolver must validate the client credentials and bind
+     *           the authenticated client identity to any client_id supplied in the request.
+     */
     oauth2_provider& set_token_endpoint_authentication(http_authentication_provider* auth);
     /** @brief Register the configured OAuth 2.0 endpoints with an HTTP router. */
     oauth2_provider& apply(http_router& router);
@@ -195,6 +211,7 @@ class HOTPLACE_NET_API oauth2_provider {
     std::map<oauth2_provider_key_t, std::string> _values;
 
     http_authentication_provider* _token_endpoint_authentication;
+    bool _token_endpoint_authentication_registered;
 };
 
 }  // namespace net

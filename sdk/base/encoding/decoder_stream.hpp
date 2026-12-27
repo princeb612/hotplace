@@ -50,7 +50,20 @@ class HOTPLACE_BASE_API decoder_stream {
     size_t get_maxsize() const;
     encoding_t get_encoding() const;
 
+    /**
+     * @brief   retrieve decoded bytes using the legacy flush behavior
+     * @remarks This does not finalize the decoder and does not expose the flush status.
+     */
     binary_t data();
+
+    /**
+     * @brief   finalize the decoder and retrieve output with an observable status
+     * @remarks This is an optional terminal operation. Existing write()/data() callers
+     *          do not need to call it; data() keeps its legacy behavior and does not
+     *          finalize the decoder. Use finalize() when the terminal status is needed.
+     *          A failed status is retained for repeated calls.
+     */
+    return_t finalize(binary_t& output);
 
     /**
      * @remarks max buffer size 32K
@@ -122,6 +135,8 @@ class HOTPLACE_BASE_API decoder_stream {
     encoding_t _encoding;
     size_t _maxsize;
     binary_t _buffer;
+    bool _finalized;
+    return_t _final_status;
     encbuf_t _encbuf;      // base16, base64
     std::string _huffbuf;  // huffman coding
 };

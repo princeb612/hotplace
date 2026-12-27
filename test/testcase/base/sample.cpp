@@ -124,6 +124,8 @@ int main(int argc, char** argv) {
     testcase_loglevel();
     testcase_unittest();
 
+    testcase_gpt();
+
     _logger->flush();
 
     _test_case.report(5);

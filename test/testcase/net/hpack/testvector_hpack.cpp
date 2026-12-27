@@ -21,23 +21,37 @@ void test_h2() {
 
     // [test vector] chrome generated header
 
-    auto lambda_decode = [&](hpack_dynamic_table* sess, std::multimap<std::string, std::string>& kv, const binary_t bin) -> void {
+    auto lambda_decode = [&](hpack_dynamic_table* sess, std::multimap<std::string, std::string>& kv, const binary_t& bin) -> return_t {
         size_t pos = 0;
         std::string name;
         std::string value;
+        return_t ret = errorcode_t::success;
         while (pos < bin.size()) {
-            encoder->decode_header(sess, bin.data(), bin.size(), pos, name, value);
+            const size_t previous = pos;
+            ret = encoder->decode(sess, bin.data(), bin.size(), pos, name, value);
+            if (errorcode_t::success != ret) {
+                break;
+            }
+            if (pos <= previous) {
+                ret = errorcode_t::bad_data;
+                break;
+            }
             kv.emplace(name, value);
             _logger->writeln("> %s: %s", name.c_str(), value.c_str());
             sess->commit();
         }
+        return ret;
     };
 
     auto lambda_test = [&](const char* text, hpack_dynamic_table* sess, const binary_t& bin, const std::multimap<std::string, std::string>& ekv) -> void {
         _logger->writeln(text);
 
         std::multimap<std::string, std::string> kv;
-        lambda_decode(sess, kv, bin);
+        return_t ret = lambda_decode(sess, kv, bin);
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "%s HPACK decode status", text);
+        if (errorcode_t::success != ret) {
+            return;
+        }
 
         sess->dump("dynamic table", dump_hpack_session_routine);
 

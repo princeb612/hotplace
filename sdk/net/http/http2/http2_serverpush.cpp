@@ -16,6 +16,7 @@
 #include <hotplace/sdk/net/http/http2/http2_frame_push_promise.hpp>
 #include <hotplace/sdk/net/http/http2/http2_protocol.hpp>
 #include <hotplace/sdk/net/http/http2/http2_serverpush.hpp>
+#include <hotplace/sdk/net/http/http2/http2_session.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
 #include <hotplace/sdk/net/http/http_resource.hpp>
 #include <hotplace/sdk/net/http/http_response.hpp>
@@ -24,6 +25,15 @@
 
 namespace hotplace {
 namespace net {
+
+namespace {
+http2_session* get_http2_session(http_server* server, network_session* session) {
+    if (nullptr == server || nullptr == session) {
+        return nullptr;
+    }
+    return static_cast<http2_session*>(session->get_protocol_extstate(&server->get_http2_protocol()));
+}
+}  // namespace
 
 http2_serverpush::http2_serverpush() {}
 
@@ -163,7 +173,12 @@ return_t http2_serverpush::do_push_promise(const std::string& promise, uint32 st
         ret = htmldocs.loadable(promise, content_type);  // do not load contents
         if (errorcode_t::success == ret) {
             auto& reqheader = request->get_http_header();
-            auto& hpsess = session->get_http2_session()->get_hpack_dyntable();
+            auto h2session = get_http2_session(server, session);
+            if (nullptr == h2session) {
+                ret = errorcode_t::not_specified;
+                __leave2;
+            }
+            auto& hpsess = h2session->get_hpack_encoder_dyntable();
             http_header header;
             auto method = reqheader.get(":method");
             auto scheme = reqheader.get(":scheme");
@@ -199,7 +214,12 @@ return_t http2_serverpush::do_push(const std::string& promise, uint32 streamid, 
 
         auto& htmldocs = server->get_http_router().get_html_documents();
         // auto &reqheader = request->get_http_header();
-        auto& hpsess = session->get_http2_session()->get_hpack_dyntable();
+        auto h2session = get_http2_session(server, session);
+        if (nullptr == h2session) {
+            ret = errorcode_t::not_specified;
+            __leave2;
+        }
+        auto& hpsess = h2session->get_hpack_encoder_dyntable();
 
         std::string content_type;
         binary_t content;

@@ -10,6 +10,7 @@
  *
  */
 
+#include <algorithm>
 #include <hotplace/sdk/base/system/decimal_float.hpp>
 
 namespace hotplace {
@@ -303,17 +304,40 @@ std::string decimal_float::fstr(size_t precision) const {
 }
 
 int decimal_float::compare(const decimal_float& lhs, const decimal_float& rhs) {
-    decimal_float a = lhs;
-    decimal_float b = rhs;
-    int diff = a._exp - b._exp;
-    if (diff > 0) {
-        a._mant *= bignumber::pow(10, diff);
-        a._exp = b._exp;
-    } else if (diff < 0) {
-        b._mant *= bignumber::pow(10, -diff);
-        b._exp = a._exp;
+    if (lhs._mant == 0 || rhs._mant == 0) {
+        return bignumber::compare(lhs._mant, rhs._mant);
     }
-    return bignumber::compare(a._mant, b._mant);
+
+    const bool lhs_negative = lhs._mant < 0;
+    const bool rhs_negative = rhs._mant < 0;
+    if (lhs_negative != rhs_negative) {
+        return lhs_negative ? -1 : 1;
+    }
+
+    std::string lhs_digits = lhs._mant.str();
+    std::string rhs_digits = rhs._mant.str();
+    if (lhs_negative) {
+        lhs_digits.erase(0, 1);
+        rhs_digits.erase(0, 1);
+    }
+
+    const int64 lhs_order = static_cast<int64>(lhs_digits.size()) + static_cast<int64>(lhs._exp);
+    const int64 rhs_order = static_cast<int64>(rhs_digits.size()) + static_cast<int64>(rhs._exp);
+    if (lhs_order != rhs_order) {
+        const int result = lhs_order < rhs_order ? -1 : 1;
+        return lhs_negative ? -result : result;
+    }
+
+    const size_t n = std::max(lhs_digits.size(), rhs_digits.size());
+    for (size_t i = 0; i < n; ++i) {
+        const char lhs_digit = i < lhs_digits.size() ? lhs_digits[i] : '0';
+        const char rhs_digit = i < rhs_digits.size() ? rhs_digits[i] : '0';
+        if (lhs_digit != rhs_digit) {
+            const int result = lhs_digit < rhs_digit ? -1 : 1;
+            return lhs_negative ? -result : result;
+        }
+    }
+    return 0;
 }
 
 }  // namespace hotplace

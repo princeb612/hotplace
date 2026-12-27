@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1156                    │
-│ Source Basis Revision: 1156                  │
+│ Edition 2 · Revision 1158                    │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — testcase inputs, procedures & verification │
 └──────────────────────────────────────────────┘
@@ -63,6 +63,9 @@ The remaining tests use inputs constructed directly in C++ rather than these two
 - **RFC 7541:** integer and header representations are checked against selected fixed encodings, decoded values, and dynamic-table state. The exact assertions vary by example.
 - **OAuth authorization-code lifecycle:** six isolated GPT scenarios exercise client/redirect binding, expiry, single-use redemption, replay rejection, mismatch retry preservation, and rejection of legacy unbound codes.
 - **OAuth successful token response:** three isolated GPT scenarios check the Authorization Code, Password, and Client Credentials success schemas, including Bearer token type, `expires_in`, cache headers, and grant-specific refresh-token presence.
+- **OAuth Client Credentials authentication:** five isolated route-level GPT scenarios verify fail-closed behavior when token-endpoint authentication is unconfigured, rejection when authentication is configured only after `apply()`, missing-credential challenge behavior, resolver acceptance for the matching client, and rejection of a mismatched `client_id`.
+- **OAuth refresh-token lifecycle:** eleven isolated GPT scenarios verify refresh-token indexing, access/refresh pair rotation, single-use and concurrent replay rejection, client binding, expiry, revocation, access-token-only issuance, authenticated token-endpoint dispatch, and invalid_grant cache headers.
+- **OAuth request-parameter multiplicity:** nine isolated route-level GPT scenarios reject repeated RFC 6749 authorization/token parameters across query and form-urlencoded inputs, preserve safe error redirects, reject ambiguous client/redirect targets, avoid echoing ambiguous state, and allow repeated unknown extension parameters.
 - **HTTP authentication scheme matching:** six isolated GPT scenarios verify case-insensitive complete-token dispatch for Basic, Digest, and Bearer; the default Bearer resolver preserves case-sensitive token lookup and rejects a longer `BearerExtra` scheme.
 - **RFC 6750 Bearer syntax and challenge policy:** sixteen isolated GPT scenarios validate the complete `b64token` grammar before resolver dispatch, reject repeated Authorization fields, distinguish `invalid_request` from `invalid_token`, and preserve application-owned `insufficient_scope` / mixed-scheme challenges.
 - **HTTP client request-target:** the URL-based client loopback regression verifies that a literal URI fragment is omitted, escaped `%23` path octets and GET query parameters are preserved, and the callback sees the decoded path/query without the fragment.
@@ -206,9 +209,11 @@ capacity / RFC 9204 test input
 - `test/testcase/net/gpt/testcase_gpt_http_header_fields.cpp` — ten HTTP field-occurrence/consumption scenarios, including HTTP/2 HEADERS/CONTINUATION, Cookie combination, PUSH_PROMISE field-block roundtrip, and response Set-Cookie serialization; also two adjacent malformed-HPACK checks.
 - `test/testcase/net/hpack/testvector_hpack.cpp` and `testvector_hpack.yml` — HPACK YAML consumer and vectors.
 - `test/testcase/net/hpack/testcase_huffman.cpp` — Huffman known-answer and round-trip checks.
-- `test/testcase/net/hpack/testcase_rfc7541.cpp` — RFC 7541 integer/header and dynamic-table assertions.
+- `test/testcase/net/hpack/testcase_rfc7541.cpp` — RFC 7541 integer/header representation examples.
+- `test/testcase/net/gpt/hpack/testcase_gpt_hpack_decoder.cpp` — independent malformed-input, dynamic-table capacity, size-update, and decode-status regressions.
 - `test/testcase/net/http/testvector_http2.cpp` and `testvector_http2.yml` — HTTP/2 YAML protocol-consumption path.
-- `test/testcase/net/http/testcase_http2_frame.cpp` — frame compose/read byte comparisons.
+- `test/testcase/net/http/testcase_http2_frame.cpp` — basic frame compose/read byte comparisons.
+- `test/testcase/net/gpt/http2/testcase_gpt_http2_hpack_state.cpp` — connection-level directional HPACK, peer SETTINGS_HEADER_TABLE_SIZE, and CONTINUATION state.
 - `test/testcase/net/qpack/` — RFC 9204, capacity, and stream test sources.
 
 ## 5. References

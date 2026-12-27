@@ -13,8 +13,11 @@
 #define __HOTPLACE_SDK_NET_SERVER_NETWORKPROTOCOL__
 
 #include <hotplace/sdk/base/stream/types.hpp>
+#include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/shared_instance.hpp>
 #include <hotplace/sdk/net/types.hpp>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace hotplace {
@@ -74,6 +77,12 @@ struct network_protocol_send_t {
     network_protocol_send_t() : kind(protocol_send_data) {}
 };
 
+/** Per-connection state owned by the transport execution unit, never by a shared protocol. */
+class HOTPLACE_NET_API network_protocol_extstate {
+   public:
+    virtual ~network_protocol_extstate() = default;
+};
+
 /**
  * @brief Shared, stateless base interface for an incremental network-protocol interpreter.
  * @details Registered Protocol definitions are shared across Network Sessions.
@@ -107,8 +116,9 @@ class HOTPLACE_NET_API network_protocol {
      * @param[out] priority - optional scheduling priority for the next retained input
      */
     virtual return_t read_stream(basic_stream* stream, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr);
-    /** Stateless parse-result entry point; the default adapts the legacy size/state/priority parameters. */
+    virtual return_t read_stream(basic_stream* stream, network_protocol_extstate* extstate, size_t* consumed_size, protocol_state_t* state, int* priority = nullptr);
     virtual return_t read_stream(basic_stream* stream, network_protocol_parse_result_t* result);
+    virtual return_t read_stream(basic_stream* stream, network_protocol_extstate* extstate, network_protocol_parse_result_t* result);
     /**
      * @brief   Set or retrieve a protocol-specific input constraint.
      */
@@ -119,6 +129,7 @@ class HOTPLACE_NET_API network_protocol {
      * @brief   Return the stable protocol identifier used for registration and lookup.
      */
     virtual const char* protocol_id() const = 0;
+    virtual network_protocol_extstate* create_extstate() const;
     /**
      *  bool is_h3 = false;
      *  if (protocol->use_alpn()) {
@@ -134,6 +145,18 @@ class HOTPLACE_NET_API network_protocol {
    private:
     t_shared_reference<network_protocol> _shared;
     std::vector<size_t> _constraints;
+};
+
+/** Owns lazily-created protocol state for one TCP session or one UDP peer. */
+class HOTPLACE_NET_API network_protocol_extstate_provider {
+   public:
+    network_protocol_extstate_provider() = default;
+    virtual ~network_protocol_extstate_provider();
+    network_protocol_extstate* get_protocol_extstate(network_protocol* protocol);
+
+   private:
+    critical_section _extstate_lock;
+    std::map<std::string, network_protocol_extstate*> _extstates;
 };
 
 }  // namespace net

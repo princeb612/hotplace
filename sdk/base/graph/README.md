@@ -3,7 +3,7 @@
 ~~~text
 hotplace source tree
 Edition 1 · Revision 1107
-Source base : Revision 1132
+Source base : Revision 1158
 Documented with GPT-6
 — source structure, implementation & behavior
 ~~~
@@ -60,7 +60,7 @@ Each builder returns a heap-allocated search object derived from graph_search. I
 | graph_bfs | BFS visitation sequence per starting vertex |
 | graph_dijkstra | Distances, predecessor alternatives, and reconstructed routes |
 
-The visitor callback exposes a result using endpoints, a weight/distance field, and a list representing the path or adjacency result.
+The visitor type is `std::function<void(const T&, const T&, int, const std::list<T>&)>`. It is a notification interface: the callback returns `void`, so it cannot request continuation, pruning, or early termination. The two endpoint references and the path-list reference refer to values owned by the search result and are valid for the callback invocation; copy the values or list if they must be retained. The integer is zero for adjacency, DFS, and BFS, and is the total route distance for Dijkstra.
 
 ### Graph-structured stack: shared ancestry
 
@@ -81,6 +81,15 @@ t_gss_node<STATE, VALUE> stores a state, a value, and shared pointers to parent 
 The GSS uses std::shared_ptr for node links, so a parent can remain shared by several paths. STATE and VALUE are caller-defined; the graph layer does not interpret them as parser states or parse-tree values. The node_map indexes nodes by state but does not imply that a state uniquely identifies one node.
 
 ## 3. Behavior Model
+
+### Visitor and search-object lifetime
+
+`build_adjacent()`, `build_dfs()`, `build_bfs()`, and `build_dijkstra()` each allocate a search object and return an owning raw pointer to the caller. The caller must delete that object. The search object stores a reference to its source `t_graph<T>`; the graph must therefore outlive the search object, not merely the call to `traverse()`.
+
+Keep the graph topology and edge weights unchanged while the search object is in use. `learn()` builds a neighbor view and algorithm results from the source graph; Dijkstra also reads edge weights from that graph while learning. The search object does not subscribe to graph mutations or invalidate its cached view. Build a new search object after changing the graph rather than relying on an existing object's results to refresh.
+
+The visitor receives borrowed references to the search object's stored result values. Those references must not be retained after the callback returns. Copy any endpoint value or path list that must survive the callback. A callback's `void` return value has no traversal-control meaning.
+
 
 ### General graph construction and search
 

@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1156
-Source Basis Revision: 1156
+Edition 2 · Revision 1158
+Source base : Revision 1158
 Documented with GPT-6
 — Network Session, Protocol, server lifecycle, and HTTP/1.x / HTTP/2 test scenarios
 ```
@@ -12,7 +12,7 @@ Documented with GPT-6
 
 ## 1. Purpose and scope
 
-The `gpt/` testcase tree contains focused regression scenarios for the shared Network Server / Session architecture, platform event lifetimes, and HTTP/1.1 integration. It is arranged as a study path: start with Session and Datagram Peer lifetime, follow the shared stateless Protocol input path and exact-prefix dispatch, examine Send queue ownership, then study direct Multiplexer behavior, Network Server admission and Session retirement, Worker start/stop, retryable close, and platform-specific completion/readiness. HTTP/2 request assembly follows the frame/HPACK boundary with Content-Length and trailer semantics. HTTP/1.1 progresses from message framing through legacy header continuation unfolding and semantic body decoding to client/server connection integration.
+The `gpt/` testcase tree contains focused regression scenarios for the shared Network Server / Session architecture, platform event lifetimes, and HTTP/1.1 integration. It is arranged as a study path: start with Session and Datagram Peer lifetime, follow the shared stateless Protocol input path and exact-prefix dispatch, examine Send queue ownership, then study direct Multiplexer behavior, Network Server admission and Session retirement, Worker start/stop, retryable close, and platform-specific completion/readiness. HTTP/2 study proceeds from independent HPACK decoder/table tests to basic frame serialization, then connection-scoped directional HPACK state and finally request assembly with Content-Length and trailer semantics. HTTP/1.1 progresses from message framing through legacy header continuation unfolding and semantic body decoding to client/server connection integration.
 
 The HTTP test sources are grouped by protocol scope: `http/` contains field-occurrence behavior shared across HTTP/1.1 and HTTP/2; `http1/` contains HTTP/1.x framing, semantics, authentication, and Plain TCP client/server integration; `http2/` contains HTTP/2 request assembly. The existing `session/`, `linux/`, and `windows/` directories retain their Network lifecycle and platform-specific roles.
 
@@ -32,7 +32,7 @@ The Network target's `sample.cpp` initializes the harness and invokes `testcase_
 8. Windows only: `testcase_network_session_iocp_lifetime()`
 9. Linux only: `testcase_network_epoll_fd_reuse()`
 
-This is a learning progression, not a dependency between test functions. The HTTP/1.1 groups run in dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, the Digest request-target binding regression `testcase_http_digest_uri_binding()`, the Digest directive validation group `testcase_gpt_http_digest_directives()`, the OAuth authorization-code lifecycle group `testcase_gpt_http_oauth_authorization_code()`, and the successful token-response schema group `testcase_gpt_http_oauth_token_response()`. The HTTP/2 frame compose/read group `testcase_http2_frame()` is followed by the inbound request assembly group `testcase_http2_request_message()`.
+This is a learning progression, not a dependency between test functions. The HTTP/1.1 groups run in dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, the Digest request-target binding regression `testcase_http_digest_uri_binding()`, the Digest directive validation group `testcase_gpt_http_digest_directives()`, the Digest nonce-count replay group `testcase_gpt_http_digest_replay()`, the OAuth authorization-code lifecycle group `testcase_gpt_http_oauth_authorization_code()`, the successful token-response schema group `testcase_gpt_http_oauth_token_response()`, the Client Credentials authentication group `testcase_gpt_http_oauth_client_authentication()`, the refresh-token lifecycle group `testcase_gpt_http_oauth_refresh_token()`, and the OAuth request-parameter multiplicity group `testcase_gpt_http_oauth_parameter_multiplicity()`. The HTTP/2 sequence follows the dispatcher: `testcase_gpt_hpack()` (independent HPACK decoder and table contracts), `testcase_http2_frame()` (basic frame compose/read), `testcase_gpt_http2_hpack_state()` (connection-level HPACK direction, peer SETTINGS, and CONTINUATION placement), then `testcase_http2_request_message()` (request assembly).
 
 | Order | Source | Scenarios | Study focus |
 |---|---|---:|---|
@@ -45,6 +45,50 @@ This is a learning progression, not a dependency between test functions. The HTT
 | 7 | `session/testcase_network_server_close_retry.cpp` | 5 functions | Listener-close failure, no duplicate disconnect delivery, preserved Session drain ownership during concurrent close, final Multiplexer close retry, and final resource teardown. |
 | 8 | `windows/testcase_network_iocp_lifetime.cpp` | 9 functions | Pending Receive/Send ownership, re-arm exclusion, FIFO ordering, completion barriers, submission failure, cancellation, and abort while Send is pending. |
 | 9 | `linux/testcase_network_epoll_fd_reuse.cpp` | 3 functions | Stale event rejection after descriptor reuse, writable-interest transitions, and event-batch ordering. |
+
+### HPACK codec and HTTP/2 connection state
+
+The HPACK learning path separates codec-local behavior from HTTP/2 connection behavior:
+
+1. `gpt/hpack/testcase_gpt_hpack_decoder.cpp` tests malformed Huffman/integer/string input, exact dynamic-table capacity, size-update placement, and fluent decode status. Every scenario owns a fresh decoder and dynamic table.
+2. `http/testcase_http2_frame.cpp` retains the basic SETTINGS, HEADERS, CONTINUATION, DATA, GOAWAY, and ALTSVC frame compose/read examples.
+3. `gpt/http2/testcase_gpt_http2_hpack_state.cpp` tests the connection's inbound decoder and outbound encoder contexts, peer SETTINGS direction, and size updates split across HEADERS/CONTINUATION.
+4. `http2/testcase_http2_request_message.cpp` then tests request-level Content-Length and trailer semantics after frame decoding.
+
+```text
+HPACK representation
+        |
+        v
+  decoder + table
+        |
+        +---- malformed input / cursor / output
+        |
+        +---- capacity boundary / eviction
+        |
+        +---- leading size updates
+                    |
+                    v
+             HTTP/2 header block
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+  inbound decoder      outbound encoder
+  request direction    response direction
+          ^                   ^
+          |                   |
+     peer SETTINGS_HEADER_TABLE_SIZE
+                    |
+                    +---- limits outbound only
+
+HEADERS -- CONTINUATION -- first field -- END_HEADERS
+   |            |
+   +-- size update allowed before first field
+                |
+                +-- size update rejected after first field
+```
+
+The tests intentionally distinguish two state scopes: a decoder test's table is local to that test, while multiple streams in one HTTP/2 scenario share the same connection-level table. Separate HTTP/2 scenarios construct new Session/Protocol fixtures so their results do not depend on the preceding scenario.
 
 ### Multiplexer event-loop boundary
 
@@ -662,7 +706,24 @@ Parse Authorization + saved challenge
                                 valid -> verify; invalid -> reject
 ```
 
-The regression group is dispatched immediately after the Digest request-target binding group. Nonce-count monotonicity and replay rejection are tracked separately by Digest nonce-count replay protection; this group validates directive presence and syntax only.
+The regression group is dispatched immediately after the Digest request-target binding group. Nonce-count replay detection is tracked separately by Digest nonce-count replay protection; this group validates directive presence and syntax only.
+
+### Digest nonce-count replay protection (HTTP-IG-28)
+
+RFC 7616 §3.4.1 defines `nc` as the number of requests sent with a server nonce and identifies a repeated count as a replay. The default Digest resolver records a count only after the response digest has been verified. The record is stored in the Network Session data and inserted with the key-value container's atomic keep-if-absent operation. Its identity includes the challenge nonce, username, and numeric nonce-count; hexadecimal letter case therefore does not create a second count.
+
+**Scenario matrix:**
+
+| Scenario | Expected result |
+|---|---|
+| First use of a nonce-count | Accept |
+| Repeat the same valid count | Reject |
+| Distinct counts arriving out of order | Accept each unseen count |
+| Same numeric count with upper/lowercase hexadecimal spelling | Reject the second use |
+| Invalid response digest followed by a valid request with the same count | Reject the invalid digest; accept the valid request |
+| Two concurrent requests with the same count | Exactly one succeeds |
+
+The isolated cases are implemented in `http1/testcase_gpt_http_digest_replay.cpp` and registered immediately after the Digest directive-validation group. Each request uses the same Session challenge while constructing its own request, response, and resolver. The concurrent case gives each thread independent request/response/resolver objects and uses a condition-variable barrier before both enter the shared provider/Session verification path. This verifies the built-in resolver path; an application-supplied `digest_resolver` callback owns its own replay policy. The legacy no-qop compatibility response has no nonce-count and is outside this check.
 
 
 ## 16. OAuth 2.0 authorization-code binding, expiry, and single-use redemption
@@ -702,7 +763,7 @@ Browser       Auth provider       Session       Credential store       Token end
    +-- tokens only after successful code consumption
 ```
 
-The six isolated cases are registered immediately after the Digest directive group and before HTTP response semantics. This is direct credential-store lifecycle coverage plus the built-in handler's binding integration; it does not cover PKCE, token-endpoint client authentication or routing, sign-in route method wiring, duplicate OAuth parameters, or token error/status mapping. Those remain separate requirements.
+The six isolated cases are registered immediately after the Digest directive group and before HTTP response semantics. This is direct credential-store lifecycle coverage plus the built-in handler's binding integration; it does not cover PKCE, token-endpoint client authentication or routing, sign-in route method wiring, or token error/status mapping. Duplicate standard request-parameter handling is covered separately in Section 24.
 
 
 ## 17. OAuth 2.0 successful token-response schema
@@ -717,7 +778,7 @@ RFC 6749 §5.1 requires successful token responses to include `access_token` and
 | Password | The same successful response schema, including the issued refresh token |
 | Client Credentials | Required successful response fields and cache headers; no `refresh_token` field |
 
-Every scenario also checks that the misspelled `expire_in`, placeholder `example_parameter`, and OAuth `error` field are absent. Each case creates a fresh router, client registration, request, response, and grant provider. The request opens as HTTP/1.1 POST and seeds the parsed parameter map directly so the assertions isolate grant-handler response serialization rather than token-endpoint routing or query/form-body parsing.
+Every scenario also checks that the misspelled `expire_in`, placeholder `example_parameter`, and OAuth `error` field are absent. Each case creates a fresh router, client registration, request, response, and grant provider. The request opens as HTTP/1.1 POST and seeds the parsed parameter map directly so the assertions isolate grant-handler response serialization rather than token-endpoint routing or query/form-body parsing. Duplicate standard-parameter rejection is exercised separately in Section 24.
 
 ```text
 Test             Grant handler       Credential store       HTTP response
@@ -734,8 +795,16 @@ Test             Grant handler       Credential store       HTTP response
  |<---------------- JSON 200 + no-store / no-cache ----------------|
 ```
 
-The three cases cover successful handler-level response fields and grant-specific refresh-token presence. They do not cover request-target/form-body parsing, endpoint route registration, client authentication, duplicate parameter rejection, OAuth error/status mapping, PKCE, refresh-token storage/rotation, or peer interoperability.
+The three cases cover successful handler-level response fields and grant-specific refresh-token presence. They do not cover request-target/form-body parsing, endpoint route registration, client authentication, OAuth error/status mapping, PKCE, refresh-token storage/rotation, or peer interoperability. Duplicate standard-parameter rejection is covered separately in Section 24.
 
+
+### Client Credentials authentication
+
+The Client Credentials token endpoint requires a configured authentication provider. When the grant is registered without `set_token_endpoint_authentication()`, the OAuth dispatcher returns HTTP 401 with `invalid_client` before invoking the grant handler. When configured, the HTTP router resolves the provider before dispatch; missing or rejected credentials stop the request before token issuance.
+
+The resolver callback owns credential verification and must bind the authenticated identity to a supplied `client_id`. The generic authentication provider only establishes whether its configured resolver accepts the request; it does not derive that identity relationship automatically.
+
+Five independent route-level scenarios cover missing endpoint configuration, late authentication configuration after `apply()`, missing credentials, successful resolver authentication for the matching client, and rejection when the requested `client_id` differs from the authenticated identity. The matching/mismatch cases use an application resolver callback as a focused boundary fixture. They do not claim that the built-in Basic credential store is automatically linked to OAuth client registration or that credentials are decoded by the OAuth helper.
 
 ## 18. Repeated HTTP field occurrences and field-specific consumption
 
@@ -912,13 +981,112 @@ Initial HEADERS / CONTINUATION
 
 Each scenario creates a fresh HTTP/2 session and HPACK encoder table. Frames within one scenario share the encoder state required for HPACK continuity. The HPACK dynamic table is connection-scoped, not stream-scoped; the decoder commits each decoded field before processing the next field so dynamic indices remain synchronized within a header block. Diagnostic frame dumps show the compressed fragment without decoding it against the live table, so tracing cannot mutate connection state. The regression group is implemented in `http2/testcase_http2_request_message.cpp` and is registered in `testcase_gpt.cpp`; its thirteen scenarios include interleaved GET/POST stream isolation, shared HPACK-table synchronization, and the diagnostic-state guard. It uses the Network testcase umbrella header and does not claim HTTP/2 response framing or general interoperability coverage.
 
-## 22. Related material
+## 22. OAuth authorization redirect validation
+
+RFC 6749 §4.1.2.1 prohibits automatically redirecting the user agent when the supplied redirect URI is missing, invalid, or does not match the client registration. The authorization endpoint validates the exact `client_id` / `redirect_uri` pair before using the URI. A failed check returns a local HTTP 400 response without a `Location` header.
+
+The same rule is applied to the Implicit and unsupported-response-type authorization handlers so an alternate response-type path cannot reintroduce an open redirect. The sign-in handler uses the redirect URI retained in the Session after the initial successful validation.
+
+### Scenario / Action / Expected
+
+| Scenario | Action | Expected |
+|---|---|---|
+| Unknown client | Send an Authorization Code request with an attacker-controlled redirect URI | Local HTTP 400; no Location header |
+| Redirect mismatch | Register one URI and request another | Local HTTP 400; no Location header |
+| Missing redirect URI | Omit redirect_uri for a registered client | Local HTTP 400; no Location header |
+| Valid Authorization Code request | Use the exact registered URI | Continue to the configured sign-in page |
+| Implicit redirect mismatch | Send an Implicit request for an unknown client | Local HTTP 400; no Location header |
+| Unsupported response type with invalid redirect | Send an unsupported response type and unknown client | Local HTTP 400; no Location header |
+| Unsupported response type with valid redirect | Send an unsupported response type using the exact registered URI | OAuth error redirect uses the registered URI |
+| Registered redirect URI with fragment | Attempt authorization using a registered URI containing `#fragment` | Local HTTP 400; no Location header |
+| Existing redirect query | Return an authorization error to a URI with an existing query | Preserve existing query and append OAuth parameters with `&` |
+| Reserved characters in state | Echo state containing spaces, reserved delimiters, and a literal percent-escape-like sequence | Percent-encode the opaque state value without decoding it |
+| Authorization Code success with existing query | Complete sign-in for a redirect URI with a query | Append code/state using `&` and encode state |
+| Authorization denial with existing query | Deny sign-in for a redirect URI with a query | Append error/state using `&` and encode state |
+
+
+Twelve isolated route-level scenarios are appended to `http1/testcase_gpt_http_oauth_authorization_code.cpp` and run within the existing OAuth authorization-code group. They exercise the built-in route dispatch and verify both status and Location behavior; they do not claim browser interoperability or a complete OAuth authorization-server implementation.
+
+## 23. OAuth 2.0 refresh-token lifecycle
+
+RFC 6749 §6 requires a refresh token to be bound to the client to which it was issued. A successful refresh issues a replacement access/refresh pair and retires the old pair; a refresh token must not be accepted again after rotation. The built-in provider requires token-endpoint authentication before route registration and checks the request `client_id` against the stored token owner. The application resolver must bind its authenticated identity to that request identifier.
+
+### Scenario / Action / Expected
+
+| Scenario | Action | Expected |
+|---|---|---|
+| Rotation and replay | Exchange a valid refresh token, then try the old value again | A new pair is returned; the old access token and refresh token are no longer valid |
+| Client binding | Exchange using a different `client_id`, then retry as the owner | Mismatch is rejected without consuming the rightful token |
+| Expiry | Exchange a zero-lifetime refresh token | No replacement credentials are returned |
+| Revocation | Revoke the access token associated with a refresh token | The refresh token is rejected |
+| Access-token-only issuance | Issue a grant without refresh-token support | No hidden refresh-token index entry is retained; access-token revocation still succeeds |
+| Missing endpoint authentication | Register the refresh grant without token-endpoint authentication | The dispatcher fails closed with `invalid_client` |
+| Missing credentials | Send the request without Authorization | The configured provider returns its Basic challenge |
+| Authenticated route | Send a matching authenticated request | The endpoint returns a new access/refresh pair with no-store/no-cache headers |
+| Authenticated identity mismatch | Present credentials for one client and name another | Resolver rejects the request before token rotation |
+| Concurrent replay | Exchange one refresh token concurrently from two callers | Exactly one rotation succeeds; the other receives no credentials |
+| Endpoint replay error | Replay a refresh token after a successful endpoint exchange | The endpoint returns `invalid_grant` with no-store/no-cache headers |
+
+The eleven isolated scenarios are implemented in `http1/testcase_gpt_http_oauth_refresh_token.cpp` and registered after Client Credentials authentication. Six scenarios exercise credential-store lifecycle directly, including concurrent replay; five exercise token-endpoint authentication, dispatch, replay error serialization, and cache headers. The tests use the Network testcase umbrella header and do not claim persistence, cross-process token storage, or external authorization-server interoperability. Duplicate standard-parameter rejection is covered separately in Section 24.
+
+## 24. OAuth 2.0 request-parameter multiplicity
+
+RFC 6749 §§3.1 and 3.2 prohibit including a parameter defined by the specification more than once. Verified Errata EID 5708 clarifies that this rule does not impose a blanket multiplicity restriction on unknown or extension-defined parameters.
+
+The URI parser retains the existing last-value `skey_value` view for compatibility and separately records the occurrence count for each parsed parameter name. When an HTTP request carries an `application/x-www-form-urlencoded` body, those body occurrences are accumulated with the request-target query occurrences, so the OAuth endpoint can detect a standard parameter repeated within either component or across both.
+
+The OAuth dispatcher checks the RFC 6749 authorization-request parameter set (`response_type`, `client_id`, `redirect_uri`, `scope`, and `state`) before provider selection. It checks the token-request parameter set (`grant_type`, `code`, `redirect_uri`, `client_id`, `client_secret`, `username`, `password`, `scope`, and `refresh_token`) before grant selection. Repeated authorization parameters produce `invalid_request` on the registered redirect only when `client_id` and `redirect_uri` are each unique and the pair validates. A repeated or unvalidated redirect target fails locally with HTTP 400 and no Location; an ambiguous repeated `state` is not echoed. Repeated token parameters receive HTTP 400 with `invalid_request` and no-store/no-cache headers. Unknown extension parameters are not rejected by this generic rule.
+
+### Scenario / Action / Expected
+
+| Scenario | Action | Expected |
+|---|---|---|
+| Authorization standard parameter | Repeat `response_type` with a unique, registered redirect URI | Redirect `invalid_request`; echo only a unique `state` |
+| Ambiguous authorization target | Repeat `redirect_uri` | Local HTTP 400; no Location header |
+| Ambiguous authorization client | Repeat `client_id` | Local HTTP 400; no Location header |
+| Ambiguous authorization state | Repeat `state` with a valid redirect URI | Redirect `invalid_request` without `state` |
+| Token grant selector | Repeat `grant_type` in the token query | HTTP 400; JSON `invalid_request`; no provider selected |
+| Form-body parameter | Repeat `username` in the form-urlencoded body | HTTP 400; JSON `invalid_request` |
+| Query/body collision | Supply `client_id` once in the query and once in the form body | HTTP 400; JSON `invalid_request` |
+| Authorization extension parameter | Repeat an unknown extension parameter | Valid authorization flow continues |
+| Token extension parameter | Repeat an unknown extension parameter | Valid token grant continues |
+
+The nine isolated route-level scenarios are implemented in `http1/testcase_gpt_http_oauth_parameter_multiplicity.cpp` and registered after the OAuth refresh-token group. They use raw HTTP/1.1 requests so the tests cover parsing, query/form-body aggregation, and OAuth endpoint dispatch rather than manually seeding the key/value map. The parser does not add percent-decoding or normalization of parameter names, and this generic policy does not implement extension-specific multiplicity rules.
+
+```text
+HTTP/1.1 request-target query ----+
+                                  |
+                                  v
+                         http_uri parameter parser
+                                  ^
+                                  |
+form-urlencoded request body ----+
+                                  |
+                                  v
+                     key/value view + occurrence counts
+                                  |
+                    +-------------+-------------+
+                    |                           |
+                    v                           v
+          OAuth authorization endpoint   OAuth token endpoint
+          RFC 6749 auth parameter set    RFC 6749 token parameter set
+                    |                           |
+              duplicate?                    duplicate?
+               /     \                       /     \
+             yes      no                   yes      no
+              |        |                    |        |
+           HTTP 400  provider             400 JSON  grant
+           no redirect selection         invalid_request selection
+```
+
+---
+## 25. Related material
 
 - [Network testcase overview](../README.md) — overall Network target dispatch, YAML vectors, HPACK, HTTP/2, and QPACK groups.
 - [Network SDK](../../../../sdk/net/README.md) — socket, server, TLS, and HTTP architecture.
 - [Network server](../../../../sdk/net/server/README.md) — event, Session, worker, and shutdown orchestration.
 - `test/testcase/net/sample.cpp` — executable Network target entry point and harness initialization; invokes `testcase_gpt()`.
-- `test/testcase/net/testcase_gpt.cpp` — ordered GPT group dispatcher for Session, Protocol, Send, Server lifecycle, Multiplexer lifecycle, Worker, close retry, platform regressions, and HTTP scenarios.
+- `test/testcase/net/testcase_gpt.cpp` — ordered GPT group dispatcher for Session, Protocol, Send, Server lifecycle, Multiplexer lifecycle, Worker, close retry, platform regressions, and HTTP scenarios, including OAuth refresh-token lifecycle and request-parameter multiplicity.
 - `session/testcase_network_session_lifetime.cpp` — manager leases, DTLS/UDP Peer lifecycle, capacity, expiry, and replacement.
 - `session/testcase_network_session_protocol.cpp` — Network Stream Read Queue, stateless Protocol classification, parser progress, and registry references.
 - `session/testcase_network_session_send.cpp` — Send FIFO, partial progress, Adapter preparation, and Send disposition.
@@ -927,5 +1095,9 @@ Each scenario creates a fresh HTTP/2 session and HPACK encoder table. Frames wit
 - `session/testcase_network_server_worker_lifecycle.cpp` — Worker primitives, start/stop, and concurrent close races.
 - `session/testcase_network_server_close_retry.cpp` — retryable close and final resource teardown.
 - `windows/testcase_network_iocp_lifetime.cpp` and `linux/testcase_network_epoll_fd_reuse.cpp` — platform-specific completion/readiness lifecycle.
+- `http1/testcase_gpt_http_oauth_parameter_multiplicity.cpp` — RFC 6749 standard-parameter duplicate rejection across query and form-urlencoded inputs, with extension-parameter compatibility.
 - `http1/testcase_http1_message_framing.cpp`, `http1/testcase_http1_message_semantics.cpp`, and `http1/testcase_http1_client_server_loopback.cpp` — HTTP/1.1 framing, body semantics, and connection integration.
+- `hpack/testcase_gpt_hpack_decoder.cpp` — independent HPACK malformed-input and dynamic-table contract scenarios.
+- `http2/testcase_gpt_http2_hpack_state.cpp` — HTTP/2 connection-scoped HPACK direction and SETTINGS/CONTINUATION scenarios.
+- `../http/testcase_http2_frame.cpp` — basic HTTP/2 frame serialization examples.
 - `network_session_test_support.hpp`, `network_server_lifecycle_test_support.hpp`, and `network_server_loopback.hpp` — shared test-only access/fixture declarations and TLS-neutral loopback support.

@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -72,9 +72,9 @@ Decimal operands remain decimal when the operation can be represented in the dec
 
 Division by zero is rejected. Decimal division that is not exactly representable as a decimal result can therefore become a rational result.
 
-The decimal implementation uses `bignumber::pow10()` to align exponents during addition/subtraction, but bounds this work with `MAX_PRECISION = 1024`. When the exponent difference is outside ±1024, it skips potentially expensive power-of-ten scaling and takes a fallback path instead of exact decimal alignment.
+Decimal addition and subtraction align both mantissas to the smaller exponent before combining them. The exponent difference is calculated in a wider signed type so subtracting two supported `int` exponents does not overflow. Scaling appends decimal zeroes to the mantissa representation directly; it does not populate every intermediate entry in the `bignumber::pow10()` cache.
 
-**Important implementation limitation:** the current fallback returns the left operand when `diff > 1024`; when `diff < -1024`, both `add()` and `subtract()` construct a result from the negated right-hand mantissa. These extreme-gap branches are not general exact-arithmetic results; the addition branch in particular should be reviewed before relying on its mathematical meaning. The 1024 bound is a performance guard with observable semantics, not an optimization that always preserves exactness.
+The alignment work is proportional to the number of digits required by the exact result. There is no fixed exponent-gap cutoff: a gap greater than 1024 does not silently discard an operand, approximate the result, or trigger a precision-policy exception. Zero operands are handled before alignment so they do not cause unnecessary expansion.
 
 ## 4. Relationships
 

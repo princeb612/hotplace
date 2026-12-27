@@ -17,6 +17,7 @@ Documented with GPT-6
 |---|---|
 | `testcase_http.cpp` | URI/query parsing, request/response fields, form-encoded body parameters, URL unescaping, Basic and Digest authentication |
 | `testcase_http2_frame.cpp` | Known-answer HTTP/2 frame composition and parse/compose comparisons |
+| `../gpt/http2/testcase_gpt_http2_hpack_state.cpp` | Connection-scoped HPACK direction, peer SETTINGS_HEADER_TABLE_SIZE, and CONTINUATION size-update placement |
 | `testvector_http2.cpp` | Feed YAML frame bytes through the network stream/protocol and HTTP/2 session path |
 | `testvector_http2.yml` | Capture-derived frame sequences, descriptions and direction metadata |
 
@@ -221,6 +222,45 @@ constructed frame
 
 **Assertion strength:** exact known-vector bytes and parse/compose byte equality for the listed frame examples.
 
+#### HPACK directional and connection context isolation
+
+`test_http2_hpack_connection_context_isolation()` in [the GPT HTTP/2 HPACK state file](../gpt/http2/testcase_gpt_http2_hpack_state.cpp) checks the connection-level compression state in both directions:
+
+- Inbound request HEADERS are decoded with the inbound decoder table; response serialization uses the independent outbound encoder table attached to the request's response context.
+- A request-only dynamic entry is deliberately repeated in a response. The test extracts the first complete HEADERS frame from the concatenated HEADERS/DATA response stream (the frame parser accepts one frame per read), then decodes it with a fresh peer response decoder to prove it does not reference the inbound-only index.
+- A response-direction indexed field is decoded by the peer context, and a repeated field resolves through the shared dynamic index.
+- Two streams on one HTTP/2 connection reuse the same inbound compression context.
+- A single provider reuses its `http2_session` for separate `http2_protocol` objects with the same protocol ID; separate providers receive distinct session objects, and inbound/outbound dynamic entries from one provider are absent from the other.
+
+These are in-process protocol/codec tests. The provider isolation case exercises the same extension-state allocation mechanism inherited by `network_session`; it does not create live sockets or claim end-to-end interoperability.
+
+The same GPT file contains two independent companion scenarios:
+
+- `test_http2_peer_settings_header_table_size()` verifies that a peer's `SETTINGS_HEADER_TABLE_SIZE` changes only the local outbound encoder capacity. It checks eviction on reduction, no inbound decoder mutation, ACK neutrality, restoration, the full 32-bit setting range, and zero capacity.
+- `test_http2_hpack_size_update_across_continuation()` verifies that leading dynamic-table size updates may span HEADERS and CONTINUATION, while a size update after the first field is rejected without changing the connection table capacity.
+
+```text
+                    one HTTP/2 connection
+                             |
+              +--------------+--------------+
+              |                             |
+              v                             v
+       inbound decoder                outbound encoder
+       peer -> endpoint               endpoint -> peer
+              ^                             ^
+              |                             |
+       request HEADERS              response HEADERS
+              |                             |
+        streams share                 streams share
+        this context                  this context
+
+peer SETTINGS_HEADER_TABLE_SIZE
+              |
+              +----> outbound encoder capacity only
+```
+
+Each HTTP/2 state scenario creates its own `http2_session` and `http2_protocol`. The two-stream case deliberately shares one connection context within that scenario; no state is carried from another testcase.
+
 #### HTTP/2 YAML vector consumption
 
 ```text
@@ -252,7 +292,8 @@ This documentation update did not execute tests.
 ## 5. References
 
 - `testcase_http.cpp`
-- `testcase_http2_frame.cpp`
+- `testcase_http2_frame.cpp` — basic HTTP/2 frame compose/read byte comparisons.
+- `../gpt/http2/testcase_gpt_http2_hpack_state.cpp` — directional connection tables, peer SETTINGS_HEADER_TABLE_SIZE, and HPACK size-update placement across CONTINUATION.
 - `testvector_http2.cpp` and `testvector_http2.yml`
 - RFC 7540 — HTTP/2.
 - [Test Report Snapshot](../../test-report-status.md)

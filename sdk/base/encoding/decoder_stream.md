@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -50,17 +50,17 @@ switch (_encoding)
                               append decoded bytes
 ```
 
-If a prior chunk left a partial Base16/Base64 unit, the next chunk first fills that unit. The decoder then processes the remaining complete groups and saves any incomplete suffix. Huffman input follows a separate bit-oriented path through `http_huffman_coding`.
+If a prior chunk left a partial Base16/Base64 unit, the next chunk first fills that unit. The decoder then processes the remaining complete groups and saves any incomplete suffix. Huffman input follows a separate bit-oriented path through `http_huffman_coding`. After each byte, the retained suffix is checked against the decoding trie; impossible prefixes return `bad_data` from `write()`, while viable incomplete prefixes are retained for the next chunk.
 
 ### Finalization
 
-`data()` invokes `flush()` and then returns the accumulated `_buffer`. The current implementation handles the retained state by encoding type:
+`finalize(binary_t&)` is an optional terminal operation. It invokes `flush()`, returns its status, and copies decoded output only on success. Only callers that explicitly invoke `finalize()` enter the terminal state; existing callers that continue using `write()` and `data()` do not need to change. The finalization result is retained for repeated calls, and later `write()` calls return `premature_state`. The legacy `data()` accessor still invokes `flush()` and returns the accumulated buffer without exposing the status or marking the decoder finalized. Its existing flush side effects are unchanged, so callers that need to observe terminal validation should call `finalize(output)` at the end instead of relying on `data()`. The current implementation handles the retained state by encoding type:
 
 - Base16 decodes a pending unit only when two characters are retained.
 - Base64/Base64URL discard a one-character suffix; other non-empty suffixes are passed to the Base64 decoder.
 - HTTP/2 Huffman checks the remaining padding state and may return `bad_data` from `flush()`.
 
-Important API detail: `data()` returns the byte buffer, not the status returned by its internal `flush()`. Callers needing explicit error handling should check each `write()` result and should not treat a returned buffer alone as proof that finalization succeeded.
+Callers that need to validate the terminal state must use `finalize(output)` and check its `return_t`. A failed finalization clears the supplied output while preserving the internal decoded prefix; the failure status remains observable on repeated finalization.
 
 ### Concrete caller path: chunked decode and final retrieval
 
@@ -73,11 +73,12 @@ if (errorcode_t::success == ret) {
     ret = decoder.write(encoded.data() + 2, encoded.size() - 2);
 }
 if (errorcode_t::success == ret) {
-    binary_t decoded = decoder.data();
+    binary_t decoded;
+    ret = decoder.finalize(decoded);
 }
 ```
 
-The split at two characters deliberately cuts across a four-character Base64 group. The decoder retains the suffix and combines it with the next write. Note the API caveat above: `data()` returns the buffer, not the status from its internal `flush()`; checking `write()` is necessary but is not a separate assertion that every final suffix was valid. The full testcase uses many chunk sizes and compares the decoded output with the original byte sequence.
+The split at two characters deliberately cuts across a four-character Base64 group. The decoder retains the suffix and combines it with the next write. The explicit finalization call makes terminal padding validation part of the caller-visible result. The full testcase uses many chunk sizes and compares the decoded output with the original byte sequence.
 
 Source: `test/testcase/encode/testcase_base64.cpp`.
 

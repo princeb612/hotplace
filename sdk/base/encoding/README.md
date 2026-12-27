@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -64,7 +64,7 @@ Pointer-and-length overloads preserve the specified range. C-string overloads co
 - **Decoder output:** `_buffer` accumulates decoded bytes.
 - **Decoder partial state:** `encbuf_t` stores incomplete textual units (one Base16 character or up to three Base64/Base64URL characters). `_huffbuf` stores the Huffman decoder's pending bit state.
 
-The stream classes default to a 32 KiB maximum-size setting, configurable with `set_maxsize()`. The exact check is implementation-specific; it should not be interpreted as a universal limit on every internal buffer or on every encoding path.
+The stream classes default to a 32 KiB maximum-size setting, configurable with `set_maxsize()`. For `encoder_stream`, the limit applies to final encoded output bytes, including encoding expansion and pending bytes emitted during finalization. The encoder checks a staged write against its projected final output so an overflow does not partially consume the input chunk. Set the limit before writing; lowering it does not discard output already accumulated. `decoder_stream` has its own input/output accounting contract.
 
 ### Base128 value and cursor
 
@@ -153,8 +153,11 @@ str() / bin()                                       │
 1. Validate the input pointer and apply the configured size check.
 2. For Base16, complete two-character units and retain a trailing character.
 3. For Base64/Base64URL, complete four-character units and retain the incomplete suffix.
-4. For HTTP/2 Huffman, pass the chunk to the fixed-table decoder and preserve its pending bit state in `_huffbuf`.
+4. For HTTP/2 Huffman, pass the chunk to the fixed-table decoder and preserve its pending bit state in `_huffbuf`. After each input byte, the decoder checks whether the unmatched suffix is still a valid trie prefix; impossible prefixes return `bad_data` from `write()`, while viable incomplete prefixes remain pending for the next chunk.
 5. When `data()` is requested, `flush()` checks or processes the remaining state before returning the decoded buffer.
+6. When the caller needs an observable terminal status, it may explicitly call `finalize(output)`. This invokes `flush()`, returns the final status, and makes the decoder terminal; later `write()` calls return `premature_state`.
+
+`finalize()` is optional. Existing callers that use only `write()` and `data()` retain their existing behavior. `data()` still invokes `flush()` but does not expose its status or mark the decoder finalized; its existing state-consuming behavior is unchanged. Callers that need to validate the final state should use `finalize(output)` at the end rather than relying on `data()`.
 
 The final state is not identical for all encodings. Base16 only decodes a pending unit when its retained length is two. Base64/Base64URL process a retained suffix, except that a one-character suffix is discarded by the current implementation. The HTTP/2 Huffman path checks pending padding state and can report `bad_data`. Callers should check the status of `write()`; `data()` itself returns the buffer and does not expose the return value from its internal `flush()`.
 

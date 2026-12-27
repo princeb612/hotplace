@@ -12,15 +12,19 @@
 #ifndef __HOTPLACE_SDK_NET_HTTP_HTTP2_HTTP2PROTOCOL__
 #define __HOTPLACE_SDK_NET_HTTP_HTTP2_HTTP2PROTOCOL__
 
+#include <hotplace/sdk/net/http/http_request.hpp>
+#include <hotplace/sdk/net/http/types.hpp>
 #include <hotplace/sdk/net/server/network_protocol.hpp>  // network_protocol
 
 namespace hotplace {
 namespace net {
 
+class http2_session;
+
 /**
  * @brief   HTTP/2 protocol interpreter.
  * @details Implements the network_protocol interface for HTTP/2 byte streams. The
- *          HTTP/2 frame/session layer performs frame parsing and stream-level processing.
+ *          Frame semantics use connection state supplied by the transport session.
  */
 class HOTPLACE_NET_API http2_protocol : public network_protocol {
    public:
@@ -51,6 +55,8 @@ class HOTPLACE_NET_API http2_protocol : public network_protocol {
      * @brief   id
      */
     virtual const char* protocol_id() const;
+    virtual network_protocol_extstate* create_extstate() const;
+    return_t consume(http2_session* session, const byte_t* buf, size_t bufsize, http_request** request, binary_t& bin_resp) const;
 };
 
 }  // namespace net

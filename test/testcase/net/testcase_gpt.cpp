@@ -31,9 +31,15 @@ void testcase_gpt_http_authentication();
 void testcase_http1_client_server_loopback();
 void testcase_http_digest_uri_binding();
 void testcase_gpt_http_digest_directives();
+void testcase_gpt_http_digest_replay();
 void testcase_gpt_http_oauth_authorization_code();
 void testcase_gpt_http_oauth_token_response();
+void testcase_gpt_http_oauth_client_authentication();
+void testcase_gpt_http_oauth_refresh_token();
+void testcase_gpt_http_oauth_parameter_multiplicity();
 void testcase_http2_frame();
+void testcase_gpt_hpack();
+void testcase_gpt_http2_hpack_state();
 void testcase_http2_request_message();
 
 void testcase_gpt() {
@@ -61,8 +67,14 @@ void testcase_gpt() {
     testcase_http1_client_server_loopback();
     testcase_http_digest_uri_binding();
     testcase_gpt_http_digest_directives();
+    testcase_gpt_http_digest_replay();
     testcase_gpt_http_oauth_authorization_code();
     testcase_gpt_http_oauth_token_response();
+    testcase_gpt_http_oauth_client_authentication();
+    testcase_gpt_http_oauth_refresh_token();
+    testcase_gpt_http_oauth_parameter_multiplicity();
+    testcase_gpt_hpack();
     testcase_http2_frame();
+    testcase_gpt_http2_hpack_state();
     testcase_http2_request_message();
 }

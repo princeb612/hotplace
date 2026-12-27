@@ -4,6 +4,7 @@
  * @author GPT
  * @desc   Repeated HTTP field occurrence and field-specific consumption scenarios.
  */
+
 #include <hotplace/test/testcase/net/sample.hpp>
 
 namespace {
@@ -155,6 +156,7 @@ void testcase_gpt_http_header_fields() {
 
     {
         http2_session session;
+        http2_protocol protocol;
         http2_frame_headers headers;
         binary_t fragment = {0x10, 0x7f};
         headers.set_flags(h2_flag_end_stream | h2_flag_end_headers).set_stream_id(3);
@@ -164,13 +166,14 @@ void testcase_gpt_http_header_fields() {
         headers.write(wire);
         http_request* request = nullptr;
         binary_t response_frames;
-        const return_t result = session.consume(wire.data(), wire.size(), &request, response_frames);
+        const return_t result = protocol.consume(&session, wire.data(), wire.size(), &request, response_frames);
         const bool valid = (errorcode_t::bad_request == result) && (nullptr == request);
         _test_case.assert(valid, __FUNCTION__, "HTTP/2 rejects a malformed HPACK header block and propagates the decode error");
     }
 
     {
         http2_session session;
+        http2_protocol protocol;
         hpack_dynamic_table encoder_table;
         hpack_stream hp;
         // The sender and receiver maintain independent HPACK dynamic tables.
@@ -191,22 +194,22 @@ void testcase_gpt_http_header_fields() {
         http2_frame_headers headers;
         headers.set_flags(h2_flag_end_stream).set_stream_id(1);
         headers.set_fragment(first_fragment);
-        headers.set_hpack_dyntable(&session.get_hpack_dyntable());
+        headers.set_hpack_dyntable(&encoder_table);
         binary_t headers_wire;
         headers.write(headers_wire);
 
         http2_frame_continuation continuation;
         continuation.set_flags(h2_flag_end_headers).set_stream_id(1);
         continuation.set_fragment(second_fragment);
-        continuation.set_hpack_dyntable(&session.get_hpack_dyntable());
+        continuation.set_hpack_dyntable(&encoder_table);
         binary_t continuation_wire;
         continuation.write(continuation_wire);
 
         http_request* request = nullptr;
         binary_t response_frames;
-        return_t headers_result = session.consume(headers_wire.data(), headers_wire.size(), &request, response_frames);
+        return_t headers_result = protocol.consume(&session, headers_wire.data(), headers_wire.size(), &request, response_frames);
         const bool pending = (errorcode_t::success == headers_result) && (nullptr == request);
-        return_t continuation_result = session.consume(continuation_wire.data(), continuation_wire.size(), &request, response_frames);
+        return_t continuation_result = protocol.consume(&session, continuation_wire.data(), continuation_wire.size(), &request, response_frames);
         bool valid = pending && (errorcode_t::success == continuation_result) && (nullptr != request);
         if (request) {
             const auto cookies = request->get_http_header().get_all("set-cookie");
@@ -277,5 +280,62 @@ void testcase_gpt_http_header_fields() {
         const std::string cookie = header.get("cookie");
         const bool valid = (2 == fields.size()) && ("a=1" == fields[0]) && ("b=2" == fields[1]) && ("a=1; b=2" == cookie);
         _test_case.assert(valid, __FUNCTION__, "HTTP/2 Cookie occurrences remain inspectable and combine with semicolon-space for application access");
+    }
+    {
+        http2_session session;
+        http2_protocol protocol;
+        hpack_dynamic_table client_request_encoder;
+        hpack_stream request_encoder;
+        request_encoder.set_dyntable(&client_request_encoder)
+            .set_encode_flags(hpack_indexing | hpack_huffman)
+            .encode_header(":method", "GET")
+            .encode_header(":scheme", "https")
+            .encode_header(":path", "/direction")
+            .encode_header(":authority", "example.test")
+            .encode_header("x-direction", "client-only");
+
+        http2_frame_headers request_headers;
+        request_headers.set_flags(h2_flag_end_headers | h2_flag_end_stream).set_stream_id(1);
+        request_headers.set_fragment(request_encoder.get_binary());
+        request_headers.set_hpack_dyntable(&client_request_encoder);
+        binary_t request_wire;
+        request_headers.write(request_wire);
+
+        http_request* request = nullptr;
+        binary_t control_frames;
+        const return_t request_result = protocol.consume(&session, request_wire.data(), request_wire.size(), &request, control_frames);
+        const bool request_ready = (errorcode_t::success == request_result) && (nullptr != request);
+        const bool inbound_table_synced = (session.get_hpack_dyntable() == client_request_encoder);
+        const bool outbound_table_independent = (0 == session.get_hpack_encoder_dyntable().get_entries());
+
+        binary_t response_wire;
+        bool response_decoded = false;
+        if (request_ready) {
+            http_response response(request);
+            response.compose(200, "text/plain", binary_t());
+            response.get_http_header().append("x-direction", "client-only");
+            response.get_response_h2(response_wire);
+
+            size_t first_frame_size = 0;
+            if (response_wire.size() >= 9) {
+                first_frame_size =
+                    9 + (static_cast<size_t>(response_wire[0]) << 16) + (static_cast<size_t>(response_wire[1]) << 8) + static_cast<size_t>(response_wire[2]);
+            }
+            hpack_dynamic_table client_response_decoder;
+            http2_frame_headers response_headers;
+            response_headers.set_hpack_dyntable(&client_response_decoder);
+            size_t frame_pos = 0;
+            const return_t frame_result = response_headers.read(response_wire.data(), first_frame_size, frame_pos);
+            http_header decoded_response;
+            decoded_response.set_version(2);
+            const return_t decode_result = response_headers.read_compressed_header(
+                response_headers.get_fragment(), [&](const std::string& name, const std::string& value) { decoded_response.append(name, value); });
+            response_decoded = (errorcode_t::success == frame_result) && (errorcode_t::success == decode_result) &&
+                               ("client-only" == decoded_response.get("x-direction")) && (0 == session.get_hpack_encoder_dyntable().get_entries());
+            request->release();
+        }
+
+        _test_case.assert(request_ready && inbound_table_synced && outbound_table_independent && response_decoded, __FUNCTION__,
+                          "HTTP/2 request and response use independent directional HPACK dynamic tables");
     }
 }

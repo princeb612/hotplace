@@ -69,11 +69,11 @@ The explicit `hton16` transformer produces the network-order bytes `80 00`. Omit
 
 ### `assign(id, ...)`
 
-Replaces the entry's current byte content, resets its tracked ranges, and records the supplied bytes as one written interval. If `bin_set_fin` is set, it records the final size.
+Replaces the entry's current byte content and resets its tracked ranges. An empty input is a valid replacement and leaves an existing entry empty; the rvalue overload has the same replacement behavior. If `bin_set_fin` is set, the resulting buffer size (including zero) is recorded as the final size.
 
 ### `append(id, ...)`
 
-Adds bytes to the current end and extends the interval map. This is appropriate for sequential fragments.
+Adds bytes to the current end and extends the interval map. This is appropriate for sequential fragments. Both overloads return `return_t`: accepted input, including an empty no-op, returns `success`; a null pointer with nonzero size, size overflow, or an append beyond an established final size returns `invalid_parameter`. The `binary_t` overload forwards the result from the pointer/size overload.
 
 ### `write(id, offset, ...)`
 
@@ -81,7 +81,7 @@ Writes at a specified offset, expands the buffer when needed, and records the wr
 
 ### `produce()`
 
-Selects the appropriate operation based on the overload and flags: `bin_trunc` chooses replacement for sequential input, otherwise bytes are appended; offset-based forms delegate to `write()`.
+Sequential forms mutate the entry: `bin_trunc` chooses replacement (including replacement with an empty value), otherwise bytes are appended. The non-truncating overloads propagate the `append()` result, so rejected input or a final-size violation is reported to the caller. The `bin_trunc` path still delegates to the `void` `assign()` overload and reports successful dispatch; that return value does not indicate whether the accumulated bytes are complete. Use `is_fragmented()` or `consume()` for the completeness boundary. Offset-based forms delegate to `write()` and propagate its status, including `do_nothing` for an empty/null write. `bin_trunc` applies only to sequential forms; offset-based forms use `bin_set_fin` through `write()`.
 
 ### `is_fragmented(id)`
 
@@ -107,7 +107,7 @@ The overload returning a whole `binary_t` moves the buffer out and then clears o
 
 ### `reserve()`, tags, and enumeration
 
-`reserve()` creates a persistent entry with a tag and the keep-entry flag. `set_tag()` / `get_tag()` update or retrieve metadata. `for_each()` passes each map key and its internal entry object (tag, flags, ranges, buffer, and cursor) while the internal lock is held; it does not pass a bare `binary_t`. Avoid re-entering the same `t_binaries` object from that callback. `clear()` and the reference-returning `get()` overloads are not protected by the same per-operation lock, so they require external coordination when used concurrently.
+`reserve()` creates a persistent entry with a tag and the keep-entry flag. When `bin_wait_fin` is requested, every destructive `consume()` overload waits until FIN has established the final size and the received ranges cover the complete interval `[0, final_size)`; otherwise it returns `more_data`. `is_fragmented()` continues to describe byte-range completeness independently of whether FIN has arrived. `set_tag()` / `get_tag()` update or retrieve metadata. `for_each()` passes each map key and its internal entry object (tag, flags, ranges, buffer, and cursor) while the internal lock is held; it does not pass a bare `binary_t`. Avoid re-entering the same `t_binaries` object from that callback. `clear()` and the reference-returning `get()` overloads are not protected by the same per-operation lock, so they require external coordination when used concurrently.
 
 ## 4. Relationships
 - [Shared types](../types.md) — defines `binary_t`.

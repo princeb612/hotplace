@@ -19,7 +19,7 @@
 
 namespace hotplace {
 
-decoder_stream::decoder_stream(encoding_t enc) : _encoding(enc), _maxsize(1 << 15) {}
+decoder_stream::decoder_stream(encoding_t enc) : _encoding(enc), _maxsize(1 << 15), _finalized(false), _final_status(errorcode_t::success) {}
 
 decoder_stream& decoder_stream::set_maxsize(size_t size) {
     _maxsize = size;
@@ -33,6 +33,10 @@ encoding_t decoder_stream::get_encoding() const { return _encoding; }
 return_t decoder_stream::write(const char* data, size_t size) {
     return_t ret = errorcode_t::success;
     __try2 {
+        if (_finalized) {
+            ret = errorcode_t::premature_state;
+            __leave2;
+        }
         if ((nullptr == data) && (size > 0)) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
@@ -178,6 +182,20 @@ return_t decoder_stream::flush() {
 binary_t decoder_stream::data() {
     flush();
     return _buffer;
+}
+
+return_t decoder_stream::finalize(binary_t& output) {
+    if (false == _finalized) {
+        _final_status = flush();
+        _finalized = true;
+    }
+
+    if (errorcode_t::success == _final_status) {
+        output = _buffer;
+    } else {
+        output.clear();
+    }
+    return _final_status;
 }
 
 decoder_stream& decoder_stream::add(const char* data, size_t size) {

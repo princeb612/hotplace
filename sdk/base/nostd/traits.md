@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1105                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1158                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & behavior│
 └──────────────────────────────────────────────┘
@@ -40,7 +40,7 @@ The Base16/Base64 templates in `sdk/base/encoding/` use `encoder_stream_traits<T
 
 For `std::string` and `binary_t`, `reserve` resizes the container and returns the start of the appended region. The `stream_t*` adapter performs the equivalent operation through `resize()` and `data()`; `basic_stream` has its own adapter implementation.
 
-The wrapper calls `commit()` only after the actual conversion succeeds. If the second conversion pass fails after reservation, the wrapper does not roll back the reserved logical tail. The contract is therefore a two-pass write-and-trim protocol, not a general transaction or rollback guarantee. `commit()` also does not handle a reported `size_written` greater than `size_reserve`.
+The wrapper calls `commit()` only after the actual conversion succeeds. If the second conversion pass fails after reservation, the wrapper does not roll back the reserved logical tail. The contract is therefore a two-pass write-and-trim protocol, not a general transaction or rollback guarantee. `commit()` also does not handle a reported `size_written` greater than `size_reserve`. The wrapper also performs the default `trunc()` before the sizing pass, so a preflight failure can leave the destination empty; `encoding_notrunc` preserves the prior contents and appends only if the sizing pass proceeds. Base64URL is a concrete shorter-write case: the sizing pass reserves the padded Base64 capacity, while the actual pass reports the unpadded length and `commit()` removes the unused tail.
 
 ### Huffman output lifecycle: preempt and push
 
@@ -49,7 +49,7 @@ Huffman encoding uses a different output pattern:
 1. `preempt()` provides an output-capacity hint before emission. For stream adapters where preallocation is not applicable, this operation may be a no-op.
 2. `push()` appends each produced output unit to the destination as Huffman codes are emitted.
 
-This is incremental append behavior, not the Base16/Base64 reserve-then-commit lifecycle. In particular, Huffman output is not reconciled by a final `commit()` call. The adapter operations share a trait interface, but callers must follow the protocol used by the specific encoder.
+This is incremental append behavior, not the Base16/Base64 reserve-then-commit lifecycle. In particular, Huffman output is not reconciled by a final `commit()` call. The adapter operations share a trait interface, but callers must follow the protocol used by the specific encoder. The focused encoding tests exercise this append behavior independently for `std::string`, `binary_t`, `stream_t*`, and `basic_stream`.
 
 ### Formatting type selection and basic_stream
 

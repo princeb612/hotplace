@@ -120,11 +120,11 @@ struct socket_context_t {
     bool send_inflight;
 #endif
 
-    socket_context_t();
-    socket_context_t(socket_t s, uint32 f = closesocket_ondestroy);
-    ~socket_context_t();
-    return_t ensure_wire_stream(network_wire_stream** stream);
-    void close_fd(bool force = false);
+    HOTPLACE_NET_API socket_context_t();
+    HOTPLACE_NET_API socket_context_t(socket_t s, uint32 f = closesocket_ondestroy);
+    HOTPLACE_NET_API ~socket_context_t();
+    HOTPLACE_NET_API return_t ensure_wire_stream(network_wire_stream** stream);
+    HOTPLACE_NET_API void close_fd(bool force = false);
 };
 
 #define DEFAULT_NET_BUFFER_SIZE 1500

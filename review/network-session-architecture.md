@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1157
-- Source base : Revision 1157
+- Source revision: 1158
+- Source base : Revision 1158
 - Coverage: incremental recheck of Protocol registry removal and Network Server shutdown/Session retirement; earlier explicitly versioned QUIC observations remain historical.
 - Review question: how does the session boundary separate network lifecycle from protocol-specific wire construction and reconstruction?
 
@@ -294,6 +294,14 @@ The Server-side drain has a corresponding guard. It waits while submitted I/O re
 The dedicated IOCP regression constructs the relevant ordering directly: hold an operation lease, request shutdown, queue a completion while no Producer is running, then start a Producer and verify that it dispatches the completion. It also verifies that new operation admission remains closed and that Event Loop admission closes again after the final lease is released. This is source/test coverage; execution results are recorded separately in the project's verification records, not inferred from the presence of the test.
 
 Source anchors: `sdk/io/system/windows/multiplexer_iocp.cpp` (`request_shutdown()`, `event_loop_run()`, and operation-lease lifecycle), `sdk/net/server/network_server.cpp` (`wait_for_io_completions()` and `network_server::close()`), and `test/testcase/net/gpt/session/testcase_network_multiplexer_lifecycle.cpp` (`test_multiplexer_iocp_late_loop_entry_during_drain()`).
+
+## 8.3 Revision 1158 Wire-to-Adapter transfer boundary
+
+The Session's input path separates queue ownership from Adapter execution. `network_session::consume()` serializes detached Wire batches with the transfer lock, checks operation admission and acquires an operation reference while holding the Session lock, then lets the Adapter process the detached batch without holding the Session lock. This avoids a lock cycle when TLS control-Send handling waits for an IOCP completion whose settlement also needs the Session lock.
+
+The corresponding output path keeps Send reservation and asynchronous buffer lifetime within the Session's operation accounting. A reservation pins the transport context before Adapter preparation; completion or rollback settles that reservation before the context can retire. The platform-specific details differ, but the ownership rule is shared: queued bytes, Adapter work, and native completion each have an explicit lifetime boundary.
+
+Source anchors: `sdk/net/server/network_session.cpp` (`consume()`, `send_internal()`, and `retire_socket_context()`); `test/testcase/net/gpt/session/testcase_network_session_protocol.cpp` and `testcase_network_session_send.cpp`; TLS Adapter cases in `test/testcase/tls/gpt/transport/testcase_gpt_network_session_adapter.cpp`. These are source-review and testcase-presence statements, not claims that the tests were executed at this revision.
 
 ## 9. Overall Structure
 
