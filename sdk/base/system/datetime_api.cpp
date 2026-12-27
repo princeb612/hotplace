@@ -19,7 +19,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#include <hotplace/sdk/base/system/datetime_clock_compat.hpp>
+#include <hotplace/sdk/base/system/linux/datetime_clock_compat.hpp>
 #endif
 #include <errno.h>
 #include <time.h>
@@ -128,7 +128,7 @@ return_t system_gettime(int clockid, struct timespec& ts) {
     typedef int (*clock_gettime_t)(clockid_t clockid, struct timespec* tp);
     clock_gettime_t clock_gettime_ptr = nullptr;
     DLSYMAPI(RTLD_DEFAULT, "clock_gettime", clock_gettime_ptr);
-    ret = detail::datetime_linux_clock_gettime(clockid, ts, clock_gettime_ptr, gettimeofday);
+    ret = detail::datetime_linux_clock_gettime(clockid, ts, clock_gettime_ptr, detail::datetime_gettimeofday_compat);
 #else
     if (0 != clock_gettime(clockid, &ts)) {
         if (0 != errno) {
