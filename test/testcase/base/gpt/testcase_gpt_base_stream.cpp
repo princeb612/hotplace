@@ -2,12 +2,29 @@
 /**
  * @file   testcase_gpt_base_stream.cpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc   Testcases separated from the original suite after Revision 1158.
+ * @desc   Stream input ownership, batch consumption and variant formatting contracts.
  */
 
 #include <hotplace/test/testcase/base/sample.hpp>
 
+// Scenario: format different variant values into one basic_stream.
+// Action: append an integer and then a string through vtprintf().
+// Expected: each formatted value is appended without replacing earlier output.
+void gpt_test_stream_vtprintf() {
+    _test_case.begin("GPT vtprintf output");
+    basic_stream stream;
+    variant value;
+    value.set((int32)10);
+    vtprintf(&stream, value);
+    _test_case.assert(stream == "10", __FUNCTION__, "integer variant formatting");
+    value.set_str_new("sample");
+    vtprintf(&stream, value);
+    _test_case.assert(stream == "10sample", __FUNCTION__, "string variant appends to output");
+}
 void testcase_gpt_base_stream() {
+    gpt_test_stream_vtprintf();
+    // Scenario: compare copied, borrowed and moved splitter input ownership, then consume successive batches.
+    // Expected: source lifetime rules are respected and a consumed batch is never replayed.
     _test_case.begin("splitter input ownership and batch lifecycle");
     // The ordinary pointer overload snapshots input at registration time.
     byte_t copy_source[] = {0x10, 0x20, 0x30};

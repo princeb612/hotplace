@@ -31,7 +31,7 @@ crypto_key::crypto_key(crypto_key&& other) {
 
 crypto_key::~crypto_key() { clear(); }
 
-return_t crypto_key::add(const crypto_key_object& key, bool up_ref) {
+return_t crypto_key::add(const crypto_key_object& key, bool) {
     critical_section_guard guard(_lock);
 
     auto pkey = key.get_pkey();
@@ -48,17 +48,7 @@ return_t crypto_key::add(const crypto_key_object& key, bool up_ref) {
         return errorcode_t::not_supported;
     }
 
-    if (up_ref) {
-        auto pkey = (EVP_PKEY*)key.get_pkey();
-        if (pkey) {
-            EVP_PKEY_up_ref(pkey);
-        }
-        auto x509 = (X509*)key.get_x509();
-        if (x509) {
-            X509_up_ref(x509);
-        }
-    }
-
+    // Copy construction acquires one reference for each stored OpenSSL object.
     _key_map.emplace(key.get_desc().get_kid_str(), key);
 
     return errorcode_t::success;
@@ -81,17 +71,11 @@ return_t crypto_key::add(crypto_key_object&& key, bool up_ref) {
     }
 
     if (up_ref) {
-        auto pkey = (EVP_PKEY*)key.get_pkey();
-        if (pkey) {
-            EVP_PKEY_up_ref(pkey);
-        }
-        auto x509 = (X509*)key.get_x509();
-        if (x509) {
-            X509_up_ref(x509);
-        }
+        // Preserve the caller's object and let the stored copy acquire its own references.
+        _key_map.emplace(key.get_desc().get_kid_str(), key);
+    } else {
+        _key_map.emplace(key.get_desc().get_kid_str(), std::move(key));
     }
-
-    _key_map.emplace(key.get_desc().get_kid_str(), std::move(key));
 
     return errorcode_t::success;
 }
@@ -130,11 +114,8 @@ return_t crypto_key::append(crypto_key* source) {
 
     critical_section_guard guard(_lock);
     critical_section_guard guard_source(source->_lock);
-    for (auto& pair : _key_map) {
-        const std::string& name = pair.first;
-        crypto_key_object& keyobj = pair.second;
-        EVP_PKEY_up_ref((EVP_PKEY*)keyobj.get_pkey());
-        _key_map.emplace(name, keyobj);
+    for (const auto& pair : source->_key_map) {
+        _key_map.emplace(pair.first, pair.second);
     }
 
     return errorcode_t::success;
@@ -170,15 +151,8 @@ void crypto_key::erase(const std::string& kid) {
 crypto_kty_t ktyof_evp_pkey(crypto_key_object& key) { return ktyof_evp_pkey(key.get_pkey()); }
 
 crypto_key& crypto_key::operator=(const crypto_key& other) {
-    _key_map = other._key_map;
-
-    for (auto& pair : _key_map) {
-        crypto_key_object& keyobj = pair.second;
-        EVP_PKEY_up_ref((EVP_PKEY*)keyobj.get_pkey());
-        auto x509 = keyobj.get_x509();
-        if (x509) {
-            X509_up_ref((X509*)x509);
-        }
+    if (this != &other) {
+        _key_map = other._key_map;  // crypto_key_object copy operations acquire references.
     }
     return *this;
 }

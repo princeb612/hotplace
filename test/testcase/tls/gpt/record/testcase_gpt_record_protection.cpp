@@ -624,6 +624,41 @@ static void test_tls12_rejects_truncated_aead_explicit_nonce() {
     _test_case.assert(0 == recordno_after_truncated_nonce, __FUNCTION__, "do not consume a record number when the explicit nonce is truncated");
 }
 
+static void test_tls12_explicit_nonce_tracks_record_sequence() {
+    // Scenario under test: TLS 1.2 GCM explicit nonces are unique within one directional traffic key.
+    // Action: serialize consecutive client application-data records.
+    // Expected: each wire explicit nonce is the corresponding 64-bit record sequence number.
+    _test_case.begin("TLS 1.2 GCM explicit nonce follows the directional record sequence");
+
+    tls_session writer;
+    writer.set_type(session_type_t::tls);
+    test_configure_tls12_ccs_session(writer);
+    auto& client_info = writer.get_session_info(from_client);
+    client_info.set_active_cipher_suite(0xc02f);
+    client_info.begin_protection();
+    client_info.set_status(tls_handshake_type_t::finished);
+    writer.update_session_status(session_status_server_finished);
+
+    for (uint64 sequence = 0; sequence < 2; ++sequence) {
+        tls_record_application_data record(&writer, "nonce-sequence");
+        binary_t wire;
+        return_t ret = record.write(from_client, wire);
+        _test_case.test(ret, __FUNCTION__, "serialize a TLS 1.2 AES-GCM application-data record");
+        if (errorcode_t::success != ret) {
+            break;
+        }
+
+        _test_case.assert(wire.size() >= 13, __FUNCTION__, "wire record contains the five-byte header and eight-byte explicit nonce");
+        if (wire.size() >= 13) {
+            binary_t expected;
+            binary_append(expected, sequence, hton64);
+            binary_t observed(wire.begin() + 5, wire.begin() + 13);
+            _test_case.assert(expected == observed, __FUNCTION__, "encode the current record sequence as the explicit nonce");
+        }
+        _test_case.assert(sequence + 1 == writer.get_recordno(from_client), __FUNCTION__, "advance only the matching directional record sequence");
+    }
+}
+
 static void test_tls13_early_data_limit_excludes_padding() {
     // Scenario under test: the NewSessionTicket early-data limit counts
     // Application Data plaintext, excluding TLSInnerPlaintext type and padding.
@@ -729,6 +764,7 @@ void testcase_gpt_record_protection_basics() {
     test_tls12_directional_active_cipher_suite_state();
     test_tls13_rejects_truncated_aead_record_before_tag_extraction();
     test_tls12_rejects_truncated_aead_explicit_nonce();
+    test_tls12_explicit_nonce_tracks_record_sequence();
 }
 
 void testcase_gpt_record_protection_limits() {

@@ -67,7 +67,7 @@ return_t crypto_keygen::add_okp(crypto_key* cryptokey, uint32 nid, keydesc&& des
             __leave2;
         }
 
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
     }
     __finally2 {}
     return ret;
@@ -117,7 +117,7 @@ return_t crypto_keygen::add_okp(crypto_key* cryptokey, uint32 nid, const byte_t*
         if (errorcode_t::success != ret) {
             __leave2;
         }
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
     }
     __finally2 {}
     return ret;

@@ -321,7 +321,7 @@ return_t crypto_keygen::add_ossl3(crypto_key* cryptokey, uint32 nid, keydesc&& d
         if (errorcode_t::success != ret) {
             __leave2;
         }
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
     }
     __finally2 {}
 #else
@@ -351,7 +351,7 @@ return_t crypto_keygen::add_ossl3(crypto_key* cryptokey, const char* name, keyde
         if (errorcode_t::success != ret) {
             __leave2;
         }
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
     }
     __finally2 {}
 #else
@@ -382,7 +382,7 @@ return_t crypto_keygen::add_ossl3(crypto_key* cryptokey, const char* name, const
         if (errorcode_t::success != ret) {
             __leave2;
         }
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
     }
     __finally2 {}
 #else

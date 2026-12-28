@@ -152,6 +152,10 @@ return_t oauth2_credentials::add(std::string& client_id, std::string& client_sec
         openssl_prng prng;
         do {
             client_id = prng.rand(16, encoding_t::encoding_base64url, false);
+            if (client_id.empty()) {
+                ret = errorcode_t::failed;
+                __leave2;
+            }
             auto iter = _webapps.find(client_id);
             if (_webapps.end() == iter) {
                 break;
@@ -159,6 +163,10 @@ return_t oauth2_credentials::add(std::string& client_id, std::string& client_sec
         } while (1);
 
         client_secret = prng.rand(32, encoding_t::encoding_base64url, false);
+        if (client_secret.empty()) {
+            ret = errorcode_t::failed;
+            __leave2;
+        }
 
         ret = insert(client_id, client_secret, userid, appname, redirect_uri, scope);
     }

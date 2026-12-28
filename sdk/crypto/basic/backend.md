@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1163                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -31,14 +31,15 @@ The layer also provides BIO-to-`stream_t` copying and shared initialization/debu
 
 | API family | Input | Output representation |
 |---|---|---|
-| `rand32()`, `rand64()` | Fixed integer width | Integer populated from random bytes |
-| `random(buf, size)` | Caller-owned byte buffer and size | Bytes written into the supplied buffer |
+| `rand32(value)`, `rand64(value)` | Fixed integer width and output reference | Status plus integer populated from random bytes; output is zero on failure |
+| `rand32()`, `rand64()` | Fixed integer width | Compatibility value API; returns zero on failure, which is indistinguishable from a valid zero |
+| `random(buf, size)` | Caller-owned byte buffer and size | Status plus bytes written into the supplied buffer; buffer is cleansed on generation failure |
 | `random(binary_t&, size)` | Requested byte count | Resized `binary_t` containing random bytes; size zero returns `do_nothing` |
-| `random(uint32&, mask)` | Integer plus bit mask | Random integer with masked bits |
+| `random(uint32&, mask)` | Integer plus bit mask | Status plus random integer with masked bits; output is zero on failure |
 | `rand(size, encoding, usetime)` | Requested size, text encoding, optional time prefix | Encoded random bytes, optionally preceded by encoded timestamp bytes |
 | `nonce(size, encoding)`, `token(size, encoding)` | Requested size and text encoding | Encoded string generated through `rand(..., false)` |
 
-The `rand()` path enforces a minimum random-buffer size of eight bytes. When `usetime` is true, the encoded timestamp is prepended to the encoded random bytes; the timestamp is additional structure, not itself random entropy. `nonce()` and `token()` currently use the same generation path and do not add distinct token/nonce semantics.
+The `rand()` path enforces a minimum random-buffer size of eight bytes. When `usetime` is true, the encoded timestamp is prepended to the encoded random bytes; the timestamp is additional structure, not itself random entropy. If secure byte generation fails, `rand()`, `nonce()`, and `token()` return an empty string. The binary-buffer overload clears its output on failure. `nonce()` and `token()` currently use the same generation path and do not add distinct token/nonce semantics. Prefer the status-returning integer overloads when callers must distinguish a generation failure from a valid zero value.
 
 ### PQC
 

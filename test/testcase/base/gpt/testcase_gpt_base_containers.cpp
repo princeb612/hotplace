@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_base_containers.cpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc   Supplemental result-oriented checks for base containers.
+ * @desc   Ordered traversal and lookup-result checks for AVL trees, B-trees, trees and tries.
  */
 
 #include <hotplace/test/testcase/base/sample.hpp>
@@ -121,22 +121,9 @@ void gpt_test_trie_suggestions() {
     _test_case.assert(found && (suggestions.size() == actual.size()) && (expected == actual), __FUNCTION__, "all prefix matches exactly once");
 }
 
-void gpt_test_stream_vtprintf() {
-    _test_case.begin("GPT vtprintf output");
-    basic_stream stream;
-    variant value;
-    value.set((int32)10);
-    vtprintf(&stream, value);
-    _test_case.assert(stream == "10", __FUNCTION__, "integer variant formatting");
-    value.set_str_new("sample");
-    vtprintf(&stream, value);
-    _test_case.assert(stream == "10sample", __FUNCTION__, "string variant appends to output");
-}
-
 void testcase_gpt_containers() {
     gpt_test_avltree_order();
     gpt_test_btree_order();
     gpt_test_tree_walk_order();
     gpt_test_trie_suggestions();
-    gpt_test_stream_vtprintf();
 }

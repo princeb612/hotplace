@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_gss.cpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Graph-structured stack traversal and path reconstruction across linear and merged branches.
  *
  * Revision History
  * Date         Name                Description

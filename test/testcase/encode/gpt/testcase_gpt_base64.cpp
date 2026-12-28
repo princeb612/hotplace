@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_base64.cpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc   Testcases separated from the original suite after Revision 1158.
+ * @desc   RFC 4648 Base64 known-answer vectors and destination-output contracts.
  */
 
 #include <hotplace/test/testcase/encode/sample.hpp>

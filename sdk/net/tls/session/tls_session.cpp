@@ -155,8 +155,8 @@ void tls_session::set_tls13_pha_client_signature_identity(const binary_t& contex
         return;
     }
     critical_section_guard guard(_certificate_request_context_lock);
-    const bool pending = std::find(_pending_certificate_request_contexts.begin(), _pending_certificate_request_contexts.end(), context) !=
-                         _pending_certificate_request_contexts.end();
+    const bool pending =
+        std::find(_pending_certificate_request_contexts.begin(), _pending_certificate_request_contexts.end(), context) != _pending_certificate_request_contexts.end();
     if (pending && (_tls13_pha_client_identities.end() == _tls13_pha_client_identities.find(context))) {
         _tls13_pha_client_identities.emplace(context, std::move(identity));
     }

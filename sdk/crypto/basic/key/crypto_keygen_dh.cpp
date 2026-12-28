@@ -75,7 +75,7 @@ return_t crypto_keygen::add_dh(crypto_key* cryptokey, uint32 nid, keydesc&& desc
             __leave2;
         }
 
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
 
         // free keyctx
         // free params
@@ -163,7 +163,7 @@ return_t crypto_keygen::add_dh(crypto_key* cryptokey, uint32 nid, const binary_t
             __leave2;
         }
 
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
     }
     __finally2 {}
     return ret;
@@ -271,7 +271,7 @@ return_t crypto_keygen::add_dh(crypto_key* cryptokey, uint32 nid, const binary_t
             __leave2;
         }
 
-        pkey.release();  // cryptokey own pkey
+        // crypto_key_object owns a separate reference; pkey releases the generated reference.
     }
     __finally2 {}
     return ret;

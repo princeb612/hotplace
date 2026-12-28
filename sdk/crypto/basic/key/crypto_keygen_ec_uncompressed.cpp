@@ -64,9 +64,8 @@ return_t crypto_keygen::add_ec_uncompressed(crypto_key* cryptokey, uint32 nid, c
         .run_pipe([&]() -> return_t {
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
             auto ret = cryptokey->add(std::move(key));
-            if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
-            }
+            // crypto_key_object acquired its own reference; the local smart pointer
+            // releases the reference created by EVP_PKEY_new().
             return ret;
         });
 

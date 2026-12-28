@@ -94,7 +94,10 @@ return_t tls_protection::encrypt_cbc_hmac(tls_session* session, tls_direction_t 
         } else {
             auto ivsize = sizeof_iv(hint_cipher);
             openssl_prng prng;
-            prng.random(iv, ivsize);
+            ret = prng.random(iv, ivsize);
+            if (errorcode_t::success != ret) {
+                __leave2_trace(ret);
+            }
         }
 
         binary_t verifydata;

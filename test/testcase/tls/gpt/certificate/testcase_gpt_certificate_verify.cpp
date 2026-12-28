@@ -180,15 +180,13 @@ void test_tls13_certificate_verify_signature_failure() {
     X509_NAME* peer_name = X509_NAME_new();
     bool peer_certificate_ready =
         (nullptr != peer_certificate.get()) && (nullptr != peer_name) && (1 == X509_set_version(peer_certificate.get(), 2)) &&
-        (1 == ASN1_INTEGER_set(X509_get_serialNumber(peer_certificate.get()), 100)) &&
-        (nullptr != X509_gmtime_adj(X509_getm_notBefore(peer_certificate.get()), -60)) &&
+        (1 == ASN1_INTEGER_set(X509_get_serialNumber(peer_certificate.get()), 100)) && (nullptr != X509_gmtime_adj(X509_getm_notBefore(peer_certificate.get()), -60)) &&
         (nullptr != X509_gmtime_adj(X509_getm_notAfter(peer_certificate.get()), 3600)) && (1 == X509_set_pubkey(peer_certificate.get(), pkey.get()));
     if (peer_certificate_ready) {
-        peer_certificate_ready = (1 == X509_NAME_add_entry_by_txt(peer_name, "CN", MBSTRING_ASC,
-                                                                   reinterpret_cast<const unsigned char*>("TLS-IG-45 peer leaf"), -1, -1, 0)) &&
-                                 (1 == X509_set_subject_name(peer_certificate.get(), peer_name)) &&
-                                 (1 == X509_set_issuer_name(peer_certificate.get(), peer_name)) &&
-                                 (X509_sign(peer_certificate.get(), pkey.get(), EVP_sha256()) > 0);
+        peer_certificate_ready =
+            (1 == X509_NAME_add_entry_by_txt(peer_name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("TLS-IG-45 peer leaf"), -1, -1, 0)) &&
+            (1 == X509_set_subject_name(peer_certificate.get(), peer_name)) && (1 == X509_set_issuer_name(peer_certificate.get(), peer_name)) &&
+            (X509_sign(peer_certificate.get(), pkey.get(), EVP_sha256()) > 0);
     }
     X509_NAME_free(peer_name);
     _test_case.assert(peer_certificate_ready, __FUNCTION__, "create a peer leaf certificate matching the signing key");
@@ -363,10 +361,7 @@ class testable_tls_handshake_certificate_reader : public tls_handshake_certifica
         binary_t body = body_builder.get();
 
         binary_stream message_builder;
-        message_builder.set_endian(true)
-            .append(static_cast<uint8>(tls_handshake_type_t::certificate))
-            .append24(t_narrow_cast<uint32>(body.size()))
-            .append(body);
+        message_builder.set_endian(true).append(static_cast<uint8>(tls_handshake_type_t::certificate)).append24(t_narrow_cast<uint32>(body.size())).append(body);
         binary_t message = message_builder.get();
 
         auto session = get_session();
@@ -666,8 +661,8 @@ static bool test_add_tls13_chain_extension(X509* certificate, int nid, const cha
     return 1 == added;
 }
 
-static X509_ptr test_create_tls13_chain_certificate(EVP_PKEY* subject_key, X509* issuer, EVP_PKEY* issuer_key, const char* common_name, long serial,
-                                                    bool is_ca, bool key_cert_sign) {
+static X509_ptr test_create_tls13_chain_certificate(EVP_PKEY* subject_key, X509* issuer, EVP_PKEY* issuer_key, const char* common_name, long serial, bool is_ca,
+                                                    bool key_cert_sign) {
     X509_ptr certificate(X509_new());
     if ((nullptr == certificate.get()) || (nullptr == subject_key)) {
         return X509_ptr();
@@ -695,8 +690,7 @@ static X509_ptr test_create_tls13_chain_certificate(EVP_PKEY* subject_key, X509*
     const char* basic_constraints = is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE";
     const char* key_usage = key_cert_sign ? "critical,keyCertSign,cRLSign" : "critical,digitalSignature";
     if ((false == test_add_tls13_chain_extension(certificate.get(), NID_basic_constraints, basic_constraints)) ||
-        (false == test_add_tls13_chain_extension(certificate.get(), NID_key_usage, key_usage)) ||
-        (X509_sign(certificate.get(), signing_key, EVP_sha256()) <= 0)) {
+        (false == test_add_tls13_chain_extension(certificate.get(), NID_key_usage, key_usage)) || (X509_sign(certificate.get(), signing_key, EVP_sha256()) <= 0)) {
         return X509_ptr();
     }
     return certificate;
@@ -967,19 +961,17 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
             _test_case.assert(0 == X509_cmp(const_cast<X509*>(client_identity->certificate.get()), leaf.get()), __FUNCTION__,
                               "retain the selected client leaf certificate");
             size_t client_entry_count = 0;
-            _test_case.assert((errorcode_t::success == ret) && test_count_tls13_server_certificate_entries(client_certificate_body, client_entry_count) &&
-                                  (2 == client_entry_count),
-                              __FUNCTION__, "send the client leaf and intermediate but omit the root");
+            _test_case.assert(
+                (errorcode_t::success == ret) && test_count_tls13_server_certificate_entries(client_certificate_body, client_entry_count) && (2 == client_entry_count),
+                __FUNCTION__, "send the client leaf and intermediate but omit the root");
 
             testable_tls_handshake_certificate_verify client_verify_writer(&client_session);
             binary_t client_verify_body;
             ret = client_verify_writer.write_for_test(from_client, client_verify_body);
             _test_case.test(ret, __FUNCTION__, "serialize client CertificateVerify with the pinned identity");
             if (errorcode_t::success == ret && client_verify_body.size() >= 4) {
-                const tls_sigscheme_t emitted_client_scheme =
-                    static_cast<tls_sigscheme_t>((static_cast<uint16>(client_verify_body[0]) << 8) | client_verify_body[1]);
-                _test_case.assert(emitted_client_scheme == client_identity->scheme, __FUNCTION__,
-                                  "CertificateVerify uses the same selected client identity scheme");
+                const tls_sigscheme_t emitted_client_scheme = static_cast<tls_sigscheme_t>((static_cast<uint16>(client_verify_body[0]) << 8) | client_verify_body[1]);
+                _test_case.assert(emitted_client_scheme == client_identity->scheme, __FUNCTION__, "CertificateVerify uses the same selected client identity scheme");
             } else {
                 _test_case.assert(false, __FUNCTION__, "emit a complete client CertificateVerify body");
             }
@@ -997,11 +989,10 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
         pha_client_session.get_tls_protection().set_tls_version(tls1_3);
         pha_client_session.update_session_statuses(session_status_server_finished | session_status_client_finished);
         const binary_t pha_context{0x50, 0x48, 0x41, 0x31};
-        _test_case.assert(pha_client_session.register_certificate_request_context(pha_context, true), __FUNCTION__,
-                          "register one pending PHA client identity context");
-        _test_case.assert(pha_client_session.set_certificate_request_signature_algorithms(
-                              pha_context, {tls_sigscheme_t::rsa_pss_rsae_sha256, tls_sigscheme_t::rsa_pkcs1_sha256}),
-                          __FUNCTION__, "store the PHA signature_algorithms offer used by both policies when signature_algorithms_cert is absent");
+        _test_case.assert(pha_client_session.register_certificate_request_context(pha_context, true), __FUNCTION__, "register one pending PHA client identity context");
+        _test_case.assert(
+            pha_client_session.set_certificate_request_signature_algorithms(pha_context, {tls_sigscheme_t::rsa_pss_rsae_sha256, tls_sigscheme_t::rsa_pkcs1_sha256}),
+            __FUNCTION__, "store the PHA signature_algorithms offer used by both policies when signature_algorithms_cert is absent");
         std::vector<tls_sigscheme_t> pha_certificate_algorithms;
         _test_case.assert(pha_client_session.get_certificate_request_certificate_signature_algorithms(pha_context, pha_certificate_algorithms) &&
                               (pha_certificate_algorithms == std::vector<tls_sigscheme_t>{tls_sigscheme_t::rsa_pss_rsae_sha256, tls_sigscheme_t::rsa_pkcs1_sha256}),
@@ -1033,12 +1024,11 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
             if (pha_identity) {
                 _test_case.assert(pha_identity->scheme == tls_sigscheme_t::rsa_pss_rsae_sha256, __FUNCTION__,
                                   "select the PHA CertificateVerify scheme from this request");
-                _test_case.assert(2 == pha_identity->certificate_chain.size(), __FUNCTION__,
-                                  "apply this request's signature_algorithms_cert policy and omit the root");
+                _test_case.assert(2 == pha_identity->certificate_chain.size(), __FUNCTION__, "apply this request's signature_algorithms_cert policy and omit the root");
                 size_t pha_entry_count = 0;
-                _test_case.assert((errorcode_t::success == ret) && test_count_tls13_server_certificate_entries(pha_certificate_body, pha_entry_count) &&
-                                      (2 == pha_entry_count),
-                                  __FUNCTION__, "serialize the selected PHA leaf and intermediate chain");
+                _test_case.assert(
+                    (errorcode_t::success == ret) && test_count_tls13_server_certificate_entries(pha_certificate_body, pha_entry_count) && (2 == pha_entry_count),
+                    __FUNCTION__, "serialize the selected PHA leaf and intermediate chain");
 
                 pha_client_session.set_pha_certificate_response(pha_context, true);
                 testable_tls_handshake_certificate_verify pha_verify_writer(&pha_client_session);
@@ -1046,15 +1036,12 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
                 ret = pha_verify_writer.write_for_test(from_client, pha_verify_body);
                 _test_case.test(ret, __FUNCTION__, "serialize PHA CertificateVerify with the identity pinned for this request");
                 if (errorcode_t::success == ret && pha_verify_body.size() >= 4) {
-                    const tls_sigscheme_t emitted_scheme =
-                        static_cast<tls_sigscheme_t>((static_cast<uint16>(pha_verify_body[0]) << 8) | pha_verify_body[1]);
-                    _test_case.assert(emitted_scheme == pha_identity->scheme, __FUNCTION__,
-                                      "PHA CertificateVerify uses the same request-pinned identity scheme");
+                    const tls_sigscheme_t emitted_scheme = static_cast<tls_sigscheme_t>((static_cast<uint16>(pha_verify_body[0]) << 8) | pha_verify_body[1]);
+                    _test_case.assert(emitted_scheme == pha_identity->scheme, __FUNCTION__, "PHA CertificateVerify uses the same request-pinned identity scheme");
                 } else {
                     _test_case.assert(false, __FUNCTION__, "emit a complete PHA CertificateVerify body");
                 }
-                _test_case.assert(pha_client_session.mark_pha_certificate_response_finished(), __FUNCTION__,
-                                  "complete the PHA request after its response Finished");
+                _test_case.assert(pha_client_session.mark_pha_certificate_response_finished(), __FUNCTION__, "complete the PHA request after its response Finished");
                 _test_case.assert(false == static_cast<bool>(pha_client_session.get_tls13_pha_client_signature_identity(pha_context)), __FUNCTION__,
                                   "release the request-pinned identity when its PHA response completes");
             }
@@ -1091,9 +1078,9 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
             binary_t rejected_pha_body;
             ret = rejected_pha_writer.write_for_test(from_client, rejected_pha_body);
             size_t rejected_entries = 1;
-            _test_case.assert((errorcode_t::success == ret) && test_count_tls13_server_certificate_entries(rejected_pha_body, rejected_entries) &&
-                                  (0 == rejected_entries),
-                              __FUNCTION__, "send an empty PHA Certificate when no request-compatible chain exists");
+            _test_case.assert(
+                (errorcode_t::success == ret) && test_count_tls13_server_certificate_entries(rejected_pha_body, rejected_entries) && (0 == rejected_entries),
+                __FUNCTION__, "send an empty PHA Certificate when no request-compatible chain exists");
             _test_case.assert(false == static_cast<bool>(rejected_pha_session.get_tls13_pha_client_signature_identity(rejected_context)), __FUNCTION__,
                               "do not pin an identity rejected by the PHA certificate-signature policy");
         }
@@ -1120,9 +1107,8 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
     if (errorcode_t::success == ret) {
         std::shared_ptr<const tls13_client_signature_identity_t> fallback_identity;
         ret = tls_advisor::get_instance()->select_tls13_client_signature_identity(&fallback_client_policy_session, fallback_identity);
-        _test_case.assert((errorcode_t::success == ret) && fallback_identity &&
-                              (fallback_identity->scheme == tls_sigscheme_t::rsa_pss_rsae_sha256),
-                          __FUNCTION__, "fall back to CertificateRequest signature_algorithms for chain-signature policy");
+        _test_case.assert((errorcode_t::success == ret) && fallback_identity && (fallback_identity->scheme == tls_sigscheme_t::rsa_pss_rsae_sha256), __FUNCTION__,
+                          "fall back to CertificateRequest signature_algorithms for chain-signature policy");
     }
 
     tls_session rejected_client_policy_session;
@@ -1174,8 +1160,8 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
         peer_chain_ret = peer_chain_reader.read_for_test(from_server, {peer_leaf_der, peer_intermediate_der});
         _test_case.test(peer_chain_ret, __FUNCTION__, "parse a TLS 1.3 Certificate containing leaf and intermediate entries");
         auto retained_chain = peer_chain_session.get_tls13_peer_certificate_chain(from_server);
-        _test_case.assert((2 == retained_chain.size()) && (peer_leaf_der == retained_chain[0]) && (peer_intermediate_der == retained_chain[1]),
-                          __FUNCTION__, "retain peer certificates in their original wire order");
+        _test_case.assert((2 == retained_chain.size()) && (peer_leaf_der == retained_chain[0]) && (peer_intermediate_der == retained_chain[1]), __FUNCTION__,
+                          "retain peer certificates in their original wire order");
 
         // An invalid intermediate DER entry is a certificate failure, not a framing failure.
         tls_session invalid_intermediate_session;
@@ -1192,29 +1178,22 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
         // extension-free certificate instead of downgrading the existing v3 leaf.
         X509_ptr v1_leaf(X509_new());
         X509_NAME* v1_subject = X509_NAME_new();
-        bool v1_leaf_ready = v1_leaf && v1_subject &&
-                             (1 == X509_set_version(v1_leaf.get(), 0)) &&
-                             (1 == ASN1_INTEGER_set(X509_get_serialNumber(v1_leaf.get()), 2026)) &&
-                             (nullptr != X509_gmtime_adj(X509_getm_notBefore(v1_leaf.get()), -60)) &&
-                             (nullptr != X509_gmtime_adj(X509_getm_notAfter(v1_leaf.get()), 3600)) &&
-                             (1 == X509_set_pubkey(v1_leaf.get(), leaf_key.get())) &&
-                             (1 == X509_NAME_add_entry_by_txt(v1_subject, "CN", MBSTRING_ASC,
-                                                              reinterpret_cast<const unsigned char*>("TLS-IG-45 X.509 v1 leaf"), -1, -1, 0)) &&
-                             (1 == X509_set_subject_name(v1_leaf.get(), v1_subject)) &&
-                             (1 == X509_set_issuer_name(v1_leaf.get(), X509_get_subject_name(intermediate.get()))) &&
-                             (0 == X509_get_version(v1_leaf.get())) &&
-                             (X509_sign(v1_leaf.get(), intermediate_key.get(), EVP_sha256()) > 0);
+        bool v1_leaf_ready =
+            v1_leaf && v1_subject && (1 == X509_set_version(v1_leaf.get(), 0)) && (1 == ASN1_INTEGER_set(X509_get_serialNumber(v1_leaf.get()), 2026)) &&
+            (nullptr != X509_gmtime_adj(X509_getm_notBefore(v1_leaf.get()), -60)) && (nullptr != X509_gmtime_adj(X509_getm_notAfter(v1_leaf.get()), 3600)) &&
+            (1 == X509_set_pubkey(v1_leaf.get(), leaf_key.get())) &&
+            (1 == X509_NAME_add_entry_by_txt(v1_subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("TLS-IG-45 X.509 v1 leaf"), -1, -1, 0)) &&
+            (1 == X509_set_subject_name(v1_leaf.get(), v1_subject)) && (1 == X509_set_issuer_name(v1_leaf.get(), X509_get_subject_name(intermediate.get()))) &&
+            (0 == X509_get_version(v1_leaf.get())) && (X509_sign(v1_leaf.get(), intermediate_key.get(), EVP_sha256()) > 0);
         X509_NAME_free(v1_subject);
         binary_t v1_leaf_der;
         if (v1_leaf_ready) {
-            v1_leaf_ready = (0 == X509_get_version(v1_leaf.get())) &&
-                            (errorcode_t::success == peer_chain_encoder.write_der(v1_leaf.get(), v1_leaf_der));
+            v1_leaf_ready = (0 == X509_get_version(v1_leaf.get())) && (errorcode_t::success == peer_chain_encoder.write_der(v1_leaf.get(), v1_leaf_der));
         }
         if (v1_leaf_ready) {
             const unsigned char* v1_cursor = v1_leaf_der.data();
             X509_ptr decoded_v1_leaf(d2i_X509(nullptr, &v1_cursor, static_cast<long>(v1_leaf_der.size())));
-            v1_leaf_ready = decoded_v1_leaf && (v1_cursor == v1_leaf_der.data() + v1_leaf_der.size()) &&
-                            (0 == X509_get_version(decoded_v1_leaf.get()));
+            v1_leaf_ready = decoded_v1_leaf && (v1_cursor == v1_leaf_der.data() + v1_leaf_der.size()) && (0 == X509_get_version(decoded_v1_leaf.get()));
         }
         _test_case.assert(v1_leaf_ready, __FUNCTION__, "create and DER-verify an extension-free X.509 v1 leaf fixture");
         if (v1_leaf_ready) {
@@ -1224,16 +1203,15 @@ void test_tls13_server_certificate_chain_selection_and_policy() {
             _test_case.assert(errorcode_t::success != v1_ret, __FUNCTION__, "reject an X.509 v1 TLS 1.3 leaf");
             std::set<tls_alertdesc_t> v1_alerts;
             test_collect_fatal_alerts(v1_session, from_server, v1_alerts);
-            _test_case.assert(v1_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::bad_certificate}, __FUNCTION__,
-                              "report an X.509 v1 leaf with bad_certificate");
+            _test_case.assert(v1_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::bad_certificate}, __FUNCTION__, "report an X.509 v1 leaf with bad_certificate");
         }
 
         // A present KeyUsage extension must include digitalSignature.
         auto leaf_without_digital_signature =
             test_create_tls13_chain_certificate(leaf_key.get(), intermediate.get(), intermediate_key.get(), "TLS-IG-45 no digitalSignature", 8, true, true);
         binary_t no_digital_signature_der;
-        bool no_digital_signature_ready = leaf_without_digital_signature &&
-                                          (errorcode_t::success == peer_chain_encoder.write_der(leaf_without_digital_signature.get(), no_digital_signature_der));
+        bool no_digital_signature_ready =
+            leaf_without_digital_signature && (errorcode_t::success == peer_chain_encoder.write_der(leaf_without_digital_signature.get(), no_digital_signature_der));
         _test_case.assert(no_digital_signature_ready, __FUNCTION__, "create a leaf whose KeyUsage omits digitalSignature");
         if (no_digital_signature_ready) {
             tls_session key_usage_session;

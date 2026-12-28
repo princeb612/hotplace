@@ -48,11 +48,10 @@ return_t crypto_keygen::add_ec_compressed(crypto_key* cryptokey, uint32 nid, con
             int rc = 1;
             if (bn_d.get()) {
                 rc = EC_KEY_set_private_key(ec.get(), bn_d.get());
-                if (rc > 0) {
-                    bn_d.release();  // ec own bn_d
-                } else {
+                if (rc < 1) {
                     return rc;
                 }
+                // EC_KEY_set_private_key copies the private scalar; bn_d remains locally owned.
                 rc = EC_POINT_mul(group, point.get(), bn_d.get(), nullptr, nullptr, nullptr);
             } else {
                 // EC_POINT_set_compressed_coordinates_GFp
@@ -69,9 +68,8 @@ return_t crypto_keygen::add_ec_compressed(crypto_key* cryptokey, uint32 nid, con
         .run_pipe([&]() -> return_t {
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
             auto ret = cryptokey->add(std::move(key));
-            if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
-            }
+            // crypto_key_object acquired its own reference; the local smart pointer
+            // releases the reference created by EVP_PKEY_new().
             return ret;
         });
 

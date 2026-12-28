@@ -756,8 +756,7 @@ static void collect_tls13_certificates(crypto_key& keys, std::vector<std::shared
         }
         const auto& desc = item->get_desc();
         const X509* certificate = item->get_x509();
-        if ((0 == (desc.get_use() & crypto_use_t::use_sig)) || (nullptr == certificate) ||
-            (nullptr != leaf_kid && (desc.get_kid_str() != leaf_kid))) {
+        if ((0 == (desc.get_use() & crypto_use_t::use_sig)) || (nullptr == certificate) || (nullptr != leaf_kid && (desc.get_kid_str() != leaf_kid))) {
             return;
         }
 
@@ -885,8 +884,8 @@ static bool build_tls13_certificate_chain(const std::vector<std::shared_ptr<cons
     return false;
 }
 
-static bool find_tls13_certificate_chain(tls_session* session, const EVP_PKEY* private_key, const char* leaf_kid, bool client_request,
-                                         const protection_context& context, std::vector<std::shared_ptr<const X509>>& certificate_chain) {
+static bool find_tls13_certificate_chain(tls_session* session, const EVP_PKEY* private_key, const char* leaf_kid, bool client_request, const protection_context& context,
+                                         std::vector<std::shared_ptr<const X509>>& certificate_chain) {
     if ((nullptr == session) || (nullptr == private_key)) {
         return false;
     }
@@ -1201,7 +1200,7 @@ return_t tls_advisor::select_tls13_client_signature_identity(tls_session* sessio
 }
 
 return_t tls_advisor::select_tls13_client_signature_identity(tls_session* session, protection_context& context,
-                                                              std::shared_ptr<const tls13_client_signature_identity_t>& identity) {
+                                                             std::shared_ptr<const tls13_client_signature_identity_t>& identity) {
     return_t ret = errorcode_t::handshake_failure;
     identity.reset();
 

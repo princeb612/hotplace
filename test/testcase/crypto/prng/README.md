@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1106                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1163                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -13,19 +13,19 @@
 
 ## 1. What
 
-This directory contains test sources for randomness, nonces and tokens in hotplace. The category covers random bytes, nonce generation, and token generation.
+This directory contains test sources for the PRNG APIs in hotplace: integer values, random byte buffers, nonces, and tokens. The tests check API status, output cleanup on generation failure, encoded output shape, and the minimum requested size.
 
 ## 2. How
 
 ### Procedure: exercise the random-number API
 
-1. Construct an `openssl_prng` instance.
-2. Call `rand32()` 30 times. The test retains or prints values for observation; verbose mode controls diagnostic output.
-3. Generate 16-byte nonces using Base16 encoding for 30 iterations, then call the related `rand(16, Base16, true)` path for another 30 iterations.
-4. Generate Base64URL tokens of length 16 for 30 iterations, then call `rand(16, Base64URL, true)` for another 30 iterations.
-5. Observe the return/report path separately from printed values. The test does not compare against deterministic expected random values, retain and check every output's length/alphabet, assert uniqueness, or run statistical tests.
+1. Exercise the status-returning `rand32(value)` and `rand64(value)` overloads.
+2. Generate a masked `uint32`, a raw byte buffer, and a `binary_t` buffer; verify successful status and output size/mask.
+3. Generate Base16, Base64, and Base64URL nonces and tokens; verify encoded length, alphabet, and Base64 padding.
+4. Exercise the minimum requested size and the time-prefixed `rand(..., true)` path.
+5. Temporarily inject a failing random-byte provider on the current thread. Verify that byte and integer output parameters are cleared, binary output is emptied, and string-returning APIs return an empty string. The provider override is reset before continuing the crypto test suite.
 
-2. These are API exercise loops, not a randomness-quality test. Repeating the call a fixed number of times does not establish entropy, distribution, collision resistance or cryptographic suitability.
+These are functional API and error-path assertions, not a randomness-quality test. Checking the decoded byte count and encoded alphabet does not establish entropy, distribution, collision resistance or cryptographic suitability.
 
 ## 3. Evidence
 
@@ -36,40 +36,55 @@ This directory contains test sources for randomness, nonces and tokens in hotpla
 ~~~text
 construct openssl_prng
   -> call rand32() 30 times
-  -> retain latest value / optional verbose log
-  -> report ret initialized to success
+  -> verify successful status / optional verbose log
 ~~~
 
-There is no expected-value comparison or statistical assertion.
+The status-returning overload is checked for success. The test does not compare random values against deterministic values or perform statistical assertions.
 
 **2. Nonce generation**
 
 ~~~text
-nonce(16, Base16) x 30
-  -> optional log of latest nonce
-rand(16, Base16, true) x 30
-  -> optional log of latest value
-  -> report ret initialized to success
+nonce(16, Base16)
+  -> assert 32 hexadecimal characters
+rand(16, Base16, true)
+  -> assert 48 hexadecimal characters
+nonce(16, Base64)
+  -> assert 24 characters, trailing padding, and 16 decoded bytes
+nonce(16, Base64URL)
+  -> assert 22 URL-safe characters and 16 decoded bytes
+nonce(1, Base16)
+  -> assert the 8-byte minimum output size
 ~~~
 
-The source does not assert every output's length/alphabet, uniqueness, or collision rate.
+The assertions cover representation and encoded length, not entropy or collision rate.
 
 **3. Token generation**
 
 ~~~text
-token(16, Base64URL) x 30
-  -> optional log of latest token
-rand(16, Base64URL, true) x 30
-  -> optional log of latest value
-  -> report ret initialized to success
+token(16, Base64URL)
+  -> assert 22 URL-safe characters and 16 decoded bytes
+rand(16, Base64URL, true)
+  -> assert 33 URL-safe characters; decode the time and random segments separately
+token(1, Base64URL)
+  -> assert the 8-byte minimum output size
 ~~~
 
-The token is not decoded and checked against a format oracle. These loops show API invocation only; they do not demonstrate entropy quality, distribution, collision resistance, or cryptographic suitability.
+The test checks the encoding shape, not entropy quality, distribution, collision resistance, or cryptographic suitability.
 
+
+### Failure-path verification
+
+The failure case temporarily injects a thread-local random-byte provider that returns both 0 and -1. It verifies:
+- raw output buffers are zeroed;
+- `binary_t` output is cleared;
+- integer output parameters are reset to zero;
+- `rand`, `nonce`, and `token` return empty strings.
+
+The provider override is scoped to the test thread and reset when the scope ends. This is a functional error-path test; it is not a randomness-quality or statistical test.
 
 ### Documentation and verification status
 
-A previously supplied aggregate crypto report snapshot (not tracked as `test/testcase/crypto/report` in this branch) records 4,214 pass, 281 expt, 0 fail, 90 skip, and 0 triv entries. The shared [Test Report Snapshot](../../test-report-status.md) associates the last known run with Revision 1104 · MinGW64/GCC · CTest based on conversation context; the snapshot itself does not identify the tested source commit or full build configuration. This is historical runtime evidence, separate from the Source base : Revision 1132. No runtime tests were executed as part of this documentation update.
+The assertions and failure-injection testcase are staged on private `source`. They require compilation and runtime verification on the user's build environment; this document update does not claim that the testcase has passed.
 
 ## 4. Relationships
 

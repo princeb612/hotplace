@@ -63,9 +63,8 @@ return_t crypto_keygen::add_ec(crypto_key* cryptokey, uint32 nid, keydesc&& desc
         .run_pipe([&]() -> return_t {
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
             auto ret = cryptokey->add(std::move(key));
-            if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
-            }
+            // crypto_key_object acquired its own reference; keep the local smart pointer
+            // responsible for releasing the reference created by key generation.
             return ret;
         });
 
@@ -128,9 +127,8 @@ return_t crypto_keygen::add_ec(crypto_key* cryptokey, uint32 nid, const binary_t
         .run_pipe([&]() -> return_t {
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
             auto ret = cryptokey->add(std::move(key));
-            if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
-            }
+            // crypto_key_object acquired its own reference; the local smart pointer
+            // releases the reference returned by EVP_PKEY_new().
             return ret;
         });
 

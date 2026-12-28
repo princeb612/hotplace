@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_huffman.cpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc   Testcases separated from the original suite after Revision 1158.
+ * @desc   Huffman table import validation, HTTP/2 padding, streaming finalization and output lifecycle.
  */
 
 #include <hotplace/test/testcase/encode/sample.hpp>

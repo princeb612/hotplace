@@ -49,7 +49,7 @@ return_t crypto_keygen::add_rsa(crypto_key* cryptokey, uint32 nid, size_t bits, 
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
             auto ret = cryptokey->add(std::move(key));
             if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
+                // crypto_key_object owns a separate reference; pkey releases the generated reference.
             }
             // else free pkey_context
             return ret;
@@ -107,7 +107,7 @@ return_t crypto_keygen::add_rsa(crypto_key* cryptokey, uint32 nid, const binary_
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
             auto ret = cryptokey->add(std::move(key));
             if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
+                // crypto_key_object owns a separate reference; pkey releases the generated reference.
             }
             return ret;
         });
@@ -207,7 +207,7 @@ return_t crypto_keygen::add_rsa(crypto_key* cryptokey, uint32 nid, const binary_
 
             auto ret = cryptokey->add(std::move(key));
             if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
+                // crypto_key_object owns a separate reference; pkey releases the generated reference.
             }
             return ret;
         });
@@ -268,7 +268,7 @@ return_t crypto_keygen::add_rsapss(crypto_key* cryptokey, uint32 nid, const bina
 
             auto ret = cryptokey->add(std::move(key));
             if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
+                // crypto_key_object owns a separate reference; pkey releases the generated reference.
             }
             return ret;
         });

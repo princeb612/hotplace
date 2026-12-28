@@ -100,6 +100,7 @@ Each boundary answers a different question: decoding does not establish negotiat
 |---|---|---|
 | Negotiation and group choice | [negotiation groups](negotiation/testcase_gpt_negotiation_groups.cpp) | Version eligibility, local preference, PQC selection and fallback |
 | CertificateVerify | [certificate verification](certificate/testcase_gpt_certificate_verify.cpp) | Signature scheme and certificate verification |
+| TLS 1.3 PHA identity | [PHA response](post_handshake/testcase_gpt_post_handshake_auth.cpp), [PHA composer](post_handshake/testcase_gpt_post_handshake_auth_composer.cpp), [PHA request policy](post_handshake/testcase_gpt_post_handshake_auth_request.cpp) | Request-context correlation, per-request signature policy, identity pinning across Certificate / CertificateVerify, and empty-certificate decline |
 | Server certificate chain | [certificate verification](certificate/testcase_gpt_certificate_verify.cpp) | Issuer-signature verification, chain ordering, root omission and incomplete/ambiguous path rejection |
 | TLS 1.2 signature policy | [TLS 1.2 signature algorithms](certificate/testcase_gpt_signature_algorithms_tls12.cpp) | Signature-algorithm negotiation |
 | Handshake protection | [handshake protection](handshake/testcase_gpt_handshake_protection.cpp) | Protected handshake boundary and failure handling |
@@ -109,6 +110,13 @@ Each boundary answers a different question: decoding does not establish negotiat
 | Network Session adapter | [TLS Adapter](transport/testcase_gpt_network_session_adapter.cpp) | Send queue, adapter preparation and close-after-flush |
 | Trial loopback | [TLS loopback](transport/testcase_gpt_loopback_tcp.cpp) | Handshake, application data and connection lifecycle |
 | OpenSSL peer | [external PSK](negotiation/testcase_gpt_openssl_external_psk.cpp) | External-PSK selection and certificate fallback |
+| HelloRetryRequest | [HRR PSK binder](key_schedule/testcase_gpt_psk_hrr_binder.cpp), [HRR suite continuity](key_schedule/testcase_gpt_psk_hrr_suite.cpp) | Transcript transformation, binder validation and selected-hash continuity |
+| Early data | [early-data dispatcher](handshake/testcase_gpt_early_data.cpp), [buffering](handshake/testcase_gpt_early_data_buffer.cpp) | 0-RTT offer/acceptance, EndOfEarlyData and bounded buffering |
+| TLS 1.2 renegotiation | [renegotiation dispatcher](renegotiation/testcase_gpt_renegotiation.cpp), [loopback integration](renegotiation/testcase_gpt_loopback_tcp_tls12_renegotiation.cpp) | RFC 5746 signaling, policy, composer and live-socket lifecycle |
+| TLS 1.2 tickets | [SessionTicket dispatcher](post_handshake/testcase_gpt_session_ticket.cpp) | Ticket negotiation, abbreviated resumption and failed-Finished rollback |
+| Record limits and fragmentation | [record limits](record/testcase_gpt_record_limits.cpp), [fragmentation](record/testcase_gpt_record_fragmentation.cpp) | Negotiated bounds, multi-record messages and interleaving rejection |
+
+TLS 1.3 PHA is intentionally split by responsibility: request validation and policy registration, Certificate response/context handling, and complete response composition are separate test files. A request context selects one pending exchange; the client identity chosen for that exchange is reused by its Certificate and CertificateVerify messages. The tests use fresh Sessions and request contexts so one PHA exchange does not supply state to another.
 
 ## Scenario shape
 
@@ -131,7 +139,7 @@ A wire-byte comparison establishes an encoding result; a field comparison establ
 
 ## Ownership and lifetime
 
-A scenario creates the Session and supporting fixtures it needs, drives one protocol path, checks the result, and releases its resources before the next independent case.
+A scenario creates the Session and supporting fixtures it needs, drives one protocol path, checks the result, and releases its resources before the next independent case. Tests that change process-wide TLS group or cipher-suite policy use scoped guards to restore the prior effective policy. Tests that temporarily replace a certificate-key identifier use a scoped key collection guard to restore the previous entries. These guards keep policy and identity setup from leaking into later scenarios; a fresh Session alone would not isolate advisor or key-collection state.
 
 ```text
 fresh Session + protocol inputs + transport fixture

@@ -5,7 +5,6 @@
  * @desc   TLS 1.2 ClientHello extension-offer capture and ServerHello response validation tests.
  */
 
-
 #include "testcase_gpt_common.hpp"
 
 static return_t test_build_tls12_server_hello_with_extension_response(tls_session& client, tls_session& server, tls_extension_type_t extension_type, bool offer_extension,

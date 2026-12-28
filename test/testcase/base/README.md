@@ -67,7 +67,7 @@ The suite combines direct C++ tests with selected YAML-driven vectors. Read each
 
 1. Prepare the input stream, buffer contents, strings, time values, endian values, or numeric inputs required by the selected testcase.
 2. Invoke the corresponding stream/buffer/string/system operation, such as append, format, extract, edit, search, or conversion.
-3. Check the exact property asserted by that testcase: selected content, size, return value, or parsed field. The supplemental `gpt/testcase_gpt_base_containers.cpp` checks `vtprintf` output, AVL/B-tree ordering, tree visitor/cursor order and Trie suggestions; `gpt/testcase_gpt_binaries.cpp` checks `t_binaries` sequential/offset `produce()`, pointer and `binary_t` append status, propagation of sequential append failures, empty truncating replacement, and final-size completeness.
+3. Check the exact property asserted by that testcase: selected content, size, return value, or parsed field. The supplemental `gpt/testcase_gpt_base_containers.cpp` checks AVL/B-tree ordering, tree visitor/cursor order and Trie suggestions; `gpt/testcase_gpt_base_stream.cpp` checks splitter input ownership, batch consumption and `vtprintf` formatting; `gpt/testcase_gpt_binaries.cpp` checks `t_binaries` sequential/offset `produce()`, pointer and `binary_t` append status, propagation of sequential append failures, empty truncating replacement, and final-size completeness.
 4. Tree visitor and cursor tests compare preorder values and depths; Trie autocomplete compares the complete suggestion set. The GPT keyvalue tests check case-insensitive canonical-key lookup/iteration/removal, successful no-op removal for absent keys, generic mapped values through `operator[]`, and the default case-sensitive mode. They also check that high-bit UTF-8 bytes remain intact during ASCII case folding. These added assertions live in `gpt/`, not the original testcase files. Treat lifetime-only exercises and printed dumps as weaker evidence than explicit content comparisons. Interpret platform/compiler guards and optional command-line flags from the dispatch path before claiming coverage.
 
 ### 2.6 YAML-driven vector procedures
@@ -322,7 +322,7 @@ The two records use different counting units: Revision 1104 aggregates testcase-
 - [`sample.cpp`](sample.cpp) — entry point and original testcase invocation order.
 - [`testcase_gpt.cpp`](testcase_gpt.cpp) — single dispatcher for supplementary GPT testcase groups.
 - `basic/`, `graph/`, `pattern/`, `stream/`, `string/`, `system/`, and other sibling directories — concrete testcase groups.
-- `base/gpt/` — focused tests separated from the original stream source after Revision 1158.
+- `base/gpt/` — focused supplemental checks grouped by container/graph, stream ownership and formatting, key-value behavior, and `t_binaries` production/completion.
 
 ## 5. References
 

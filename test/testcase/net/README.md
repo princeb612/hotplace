@@ -39,7 +39,7 @@ The group also includes tests that do not use these YAML schemas, such as the ex
    - Windows: `testcase_network_session_iocp_lifetime()`
    - Linux: `testcase_network_epoll_fd_reuse()`
 3. The remaining Network target groups include ACL, Huffman/RFC 7541, HPACK vectors, HTTP/1.1 framing, HTTP/2 frames/vectors, and QPACK/RFC 9204. HTTP/1.1 client/server loopback is kept separate from message framing and semantic body processing.
-4. The Network GPT study guide at [`gpt/README.md`](gpt/README.md) documents each lifecycle group, its scenario order, ownership boundaries, and the Network Server flow diagram. TLS Adapter and TLS-Accept tests are owned by the TLS testcase target and documented in [TLS testcases](../tls/README.md).
+5. The Network GPT study guide at [`gpt/README.md`](gpt/README.md) documents each lifecycle group, its scenario order, ownership boundaries, and the Network Server flow diagram. TLS Adapter and TLS-Accept tests are owned by the TLS testcase target and documented in [TLS testcases](../tls/README.md).
 6. YAML-driven tests depend on the relevant vector files being available in the build's testcase data location. Their actual data interpretation and assertions are described in the owning subdirectory README.
 
 ### 2.2 YAML vector formats

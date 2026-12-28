@@ -2,6 +2,18 @@
 /**
  * @file   testcase_http2_request_message.cpp
  * @desc   HTTP/2 inbound request Content-Length and trailer semantics.
+ *
+ * Scenario progression:
+ *   1. Assemble request headers and DATA frames into independent stream state.
+ *   2. Validate Content-Length against the accumulated DATA payload.
+ *   3. Reject underflow, overflow, and invalid length metadata at END_STREAM.
+ *   4. Preserve trailer fields while completing a request.
+ *   5. Interleave GET and POST streams to verify stream isolation with a
+ *      connection-shared HPACK table.
+ *   6. Ensure diagnostic frame dumps do not mutate live HPACK state.
+ *
+ * Each block creates a fresh HTTP/2 Session and its own frame/HPACK fixtures.
+ * The shared Protocol object is stateless; connection state remains in Session.
  */
 
 #include <hotplace/test/testcase/net/sample.hpp>

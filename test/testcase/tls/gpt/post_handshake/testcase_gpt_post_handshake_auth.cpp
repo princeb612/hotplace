@@ -704,12 +704,12 @@ void test_tls13_pha_certificate_request_certificate_signature_fallback() {
     }
 
     std::vector<tls_sigscheme_t> retained;
-    _test_case.assert(writer.get_certificate_request_certificate_signature_algorithms(request_context, retained) && retained == expected,
-                      __FUNCTION__, "use signature_algorithms as the request's certificate-signature fallback");
+    _test_case.assert(writer.get_certificate_request_certificate_signature_algorithms(request_context, retained) && retained == expected, __FUNCTION__,
+                      "use signature_algorithms as the request's certificate-signature fallback");
     writer.set_pha_certificate_response(request_context, true);
     retained.clear();
-    _test_case.assert(writer.get_pha_certificate_response_certificate_signature_algorithms(retained) && retained == expected,
-                      __FUNCTION__, "expose the fallback policy for the active PHA response");
+    _test_case.assert(writer.get_pha_certificate_response_certificate_signature_algorithms(retained) && retained == expected, __FUNCTION__,
+                      "expose the fallback policy for the active PHA response");
 
     tls_session reader;
     configure_pha_session(reader);
@@ -720,12 +720,12 @@ void test_tls13_pha_certificate_request_certificate_signature_fallback() {
         parsed->release();
     }
     retained.clear();
-    _test_case.assert(reader.get_certificate_request_certificate_signature_algorithms(request_context, retained) && retained == expected,
-                      __FUNCTION__, "apply the fallback after parsing the PHA CertificateRequest");
+    _test_case.assert(reader.get_certificate_request_certificate_signature_algorithms(request_context, retained) && retained == expected, __FUNCTION__,
+                      "apply the fallback after parsing the PHA CertificateRequest");
     reader.set_pha_certificate_response(request_context, true);
     retained.clear();
-    _test_case.assert(reader.get_pha_certificate_response_certificate_signature_algorithms(retained) && retained == expected,
-                      __FUNCTION__, "select the parsed fallback policy by active request_context");
+    _test_case.assert(reader.get_pha_certificate_response_certificate_signature_algorithms(retained) && retained == expected, __FUNCTION__,
+                      "select the parsed fallback policy by active request_context");
 }
 
 void testcase_gpt_post_handshake_auth() {

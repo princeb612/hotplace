@@ -234,6 +234,12 @@ return_t tls_protection::write_aad(tls_session* session, tls_direction_t dir, bi
         bool tls12_aead = false;
         // uint8 sizeof_nonce_explicit = 0;
 
+        // Use the exact record coordinates captured by tls_record before
+        // constructing AAD and the explicit nonce.
+        uint64 record_no = recno;
+        key_epoch = epoch;
+        dtls_record_seq = dtlsseq;
+
         /**
          * RFC 5246 6.2.3.3.  AEAD Ciphers
          *   additional_data = seq_num + TLSCompressed.type +
@@ -277,11 +283,15 @@ return_t tls_protection::write_aad(tls_session* session, tls_direction_t dir, bi
                 // CCM, GCM
                 len = bodysize;
 
-                // sketch ...
-                // tls_secret_t::nonce_explicit 12-octet
-                openssl_prng prng;
+                // The explicit nonce is the per-direction record sequence number.
+                // For DTLS, include the epoch so a new epoch cannot reuse a nonce
+                // under the same traffic key.
+                uint64 explicit_nonce = record_no;
+                if (false == is_tls) {
+                    explicit_nonce = session->get_dtls_record_arrange().make_epoch_seq(key_epoch, dtls_record_seq);
+                }
                 binary_t temp;
-                prng.random(temp, 8);
+                binary_append(temp, explicit_nonce, hton64);
                 secrets.assign(tls_secret_t::nonce_explicit, std::move(temp));
             } else if (crypt_mode_t::poly1305 == mode) {
                 tls12_aead = true;
@@ -290,15 +300,6 @@ return_t tls_protection::write_aad(tls_session* session, tls_direction_t dir, bi
         } else {
             // TLS 1.3, DTLS 1.3
             len = bodysize + tagsize;
-        }
-
-        uint64 record_no = 0;
-        if (is_tls) {
-            record_no = session->get_recordno(dir);
-        } else {
-            auto& kv = session->get_session_info(dir).get_keyvalue();
-            key_epoch = t_narrow_cast(kv.get(session_dtls_epoch));
-            dtls_record_seq = kv.get(session_dtls_seq);
         }
 
         payload pl;

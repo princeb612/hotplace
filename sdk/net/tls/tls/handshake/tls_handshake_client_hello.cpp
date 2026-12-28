@@ -2107,15 +2107,11 @@ return_t tls_handshake_client_hello::do_write_body(tls_direction_t dir, binary_t
         } else {
             openssl_prng prng;
             if (32 != _random.size()) {
-                // gmt_unix_time(4 bytes) + random(28 bytes)
                 binary_t random;
-                time_t gmt_unix_time = time(nullptr);
-                uint32 gmt = (uint32)gmt_unix_time;
-                binary_append(random, gmt, hton32);
-                binary_t temp;
-                prng.random(temp, 28);
-                binary_append(random, temp);
-
+                ret = prng.random(random, 32);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
                 _random = std::move(random);
             }
             // if (_session_id.empty()) {

@@ -85,9 +85,8 @@ return_t crypto_keychain::load_pem(crypto_key* cryptokey, const char* buffer, si
             if (pkey_pub.get()) {
                 crypto_key_object key(pkey_pub.get(), std::forward<keydesc>(desc));
                 auto test = cryptokey->add(std::move(key));
-                if (errorcode_t::success == test) {
-                    pkey_pub.release();  // cryptokey own pkey_pub
-                }
+                // crypto_key_object owns a separate reference; pkey_pub releases
+                // the reference returned by PEM_read_bio_PUBKEY().
             } else {
                 break;
             }
@@ -98,9 +97,8 @@ return_t crypto_keychain::load_pem(crypto_key* cryptokey, const char* buffer, si
             if (pkey_priv.get()) {
                 crypto_key_object key(pkey_priv.get(), desc);
                 auto test = cryptokey->add(std::move(key));
-                if (errorcode_t::success == test) {
-                    pkey_priv.release();  // cryptokey own pkey_priv
-                }
+                // crypto_key_object owns a separate reference; pkey_priv releases
+                // the reference returned by PEM_read_bio_PrivateKey().
             } else {
                 break;
             }
@@ -182,8 +180,8 @@ return_t crypto_keychain::load_cert(crypto_key* cryptokey, const char* buffer, s
             if (errorcode_t::success != ret) {
                 __leave2;
             }
-            pkey.release();
-            cert.release();
+            // crypto_key_object owns separate references; the local smart pointers
+            // release the references returned by OpenSSL.
             ++cert_count;
         }
 
@@ -258,8 +256,8 @@ return_t crypto_keychain::load_der(crypto_key* cryptokey, const byte_t* buffer, 
         crypto_key_object key(pkey.get(), x509.get(), std::forward<keydesc>(desc));
         ret = cryptokey->add(std::move(key));
         if (errorcode_t::success == ret) {
-            pkey.release();  // cryptokey own pkey
-            x509.release();  // cryptokey own x509
+            // crypto_key_object owns references to both objects; local smart pointers
+            // release the references returned by OpenSSL.
         }
 
         ERR_clear_error();

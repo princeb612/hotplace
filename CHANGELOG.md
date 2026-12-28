@@ -40,7 +40,7 @@
     * CBOR
 
 * details
-  * Revision 1162
+  * Revision 1163
   * Revision 1157
     * Windows IOCP shutdown now admits late-starting Producers to drain outstanding completions while rejecting new operations.
   * Revision 1149

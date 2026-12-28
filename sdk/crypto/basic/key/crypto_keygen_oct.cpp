@@ -27,18 +27,16 @@ return_t crypto_keygen::add_oct(crypto_key* cryptokey, size_t size, keydesc&& de
         .test_parameter([&]() -> bool { return (nullptr != cryptokey); })
         .run_pipe([&]() -> int {
             openssl_prng r;
-            r.random(temp, size);
+            if (errorcode_t::success != r.random(temp, size)) {
+                return 0;
+            }
 
             pkey = std::move(EVP_PKEY_ptr(EVP_PKEY_new_mac_key(EVP_PKEY_HMAC, nullptr, temp.data(), t_narrow_cast(size))));
             return pkey.get() ? 1 : 0;
         })
         .run_pipe([&]() -> return_t {
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
-            auto ret = cryptokey->add(std::move(key));
-            if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
-            }
-            return ret;
+            return cryptokey->add(std::move(key));
         });
 
     return pipeline.result_to_return_t();
@@ -57,11 +55,7 @@ return_t crypto_keygen::add_oct(crypto_key* cryptokey, const byte_t* k, size_t s
         })
         .run_pipe([&]() -> return_t {
             crypto_key_object key(pkey.get(), std::forward<keydesc>(desc));
-            auto ret = cryptokey->add(std::move(key));
-            if (errorcode_t::success == ret) {
-                pkey.release();  // cryptokey own pkey
-            }
-            return ret;
+            return cryptokey->add(std::move(key));
         });
 
     return pipeline.result_to_return_t();

@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_graph.cpp
  * @author Soo Han, Kim (princeb612.kr@gmail.com)
- * @desc
+ * @desc   Graph traversal, shortest paths, disconnected components and topological-sort boundaries.
  *
  * Revision History
  * Date         Name                Description

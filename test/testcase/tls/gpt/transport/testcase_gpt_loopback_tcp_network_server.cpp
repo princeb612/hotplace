@@ -186,6 +186,9 @@ inline return_t test_network_server_loopback_trial_socket::tls_accept(socket_con
     return ret;
 }
 
+// Scenario: reject TLS Network Server startup when TLS-Accept worker capacity is disabled.
+// Action: open a listener with zero concurrent TLS-Accept workers.
+// Expected: startup fails without publishing a Network Server context; the listener fixture is released.
 static void testcase_network_server_tls_accept_worker_start_failure() {
     _test_case.begin("network_server rejects TLS startup without a TLS Accept worker");
 
@@ -207,6 +210,9 @@ static void testcase_network_server_tls_accept_worker_start_failure() {
     socket->release();
 }
 
+// Scenario: compare TLS 1.3 loopback application-data exchange through the Trial and OpenSSL server adapters.
+// Action: create a fresh server identity and run each adapter with its own listener, client and callback state.
+// Expected: each independent peer completes the handshake and exchanges the expected application data.
 static void testcase_network_server_loopback_tls() {
     _test_case.begin("network_server TLS adapter loopback backends");
     testcase_network_server_tls_accept_worker_start_failure();
@@ -328,6 +334,9 @@ static bool test_https_raw_handoff_read_exact(http_client& client, const std::st
     return valid && (actual == expected);
 }
 
+// Scenario: preserve the established TLS stream when HTTP/1.1 switches protocols with status 101.
+// Action: run an HTTPS client against a fresh OpenSSL-backed Network Server and hand raw bytes to the callback.
+// Expected: bytes after the HTTP response remain available as application data on the same TLS connection.
 static void testcase_network_server_https_raw_handoff() {
     _test_case.begin("HTTPS client preserves the TLS stream after HTTP/1.1 101 handoff");
 
@@ -477,6 +486,9 @@ static return_t test_https_connect_raw_handoff_callback(uint32 type, uint32 data
     return ret;
 }
 
+// Scenario: preserve the TLS stream after a successful HTTP CONNECT response.
+// Action: tunnel raw application bytes through a fresh HTTPS / Network Server loopback fixture.
+// Expected: the client receives the tunnel payload without a second TLS connection or lost buffered bytes.
 static void testcase_network_server_https_connect_raw_handoff() {
     _test_case.begin("HTTPS client preserves the TLS stream after successful CONNECT");
 
@@ -571,6 +583,9 @@ static void testcase_network_server_https_connect_raw_handoff() {
     _test_case.test(close_result, __FUNCTION__, "close the HTTPS CONNECT raw-handoff Network Server");
 }
 
+// Scenario: exercise the same successful CONNECT raw-stream handoff with the Trial TLS server adapter.
+// Action: create a fresh Trial-backed listener and run the HTTPS CONNECT client exchange.
+// Expected: the adapter-independent tunnel contract is preserved by the Trial backend.
 static void testcase_network_server_https_connect_raw_handoff_trial_server() {
     _test_case.begin("HTTPS CONNECT raw-stream handoff through the Trial TLS server adapter");
 
@@ -1907,6 +1922,9 @@ static return_t test_https_close_notify_peer(void* parameter) {
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+// Scenario: an HTTP/1.1 response without Content-Length or chunked framing ends at authenticated TLS close_notify.
+// Action: receive the response from an independent OpenSSL TLS peer and let it send close_notify after the body.
+// Expected: the HTTPS client treats TLS shutdown as HTTP EOF and returns the complete response body.
 static void testcase_https_client_close_delimited_close_notify() {
     _test_case.begin("HTTPS client completes a close-delimited response on TLS close_notify");
 
@@ -1979,6 +1997,10 @@ static void testcase_https_client_close_delimited_close_notify() {
 }  // namespace net
 }  // namespace hotplace
 
+// Study order: adapter loopback -> HTTP/1.1 protocol handoff -> TLS close_notify framing ->
+// CONNECT tunnel handoff -> TLS-Accept shutdown/rollback and retry cases.
+// Each top-level scenario creates its own identity, Session, listener and callback state;
+// the order is for learning only and is not a prerequisite chain.
 void testcase_gpt_loopback_tcp_network_server() {
     hotplace::net::testcase_network_server_loopback_tls();
     hotplace::net::testcase_network_server_https_raw_handoff();

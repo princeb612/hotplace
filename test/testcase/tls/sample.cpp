@@ -19,7 +19,6 @@
 
 #include "sample.hpp"
 
-
 test_case _test_case;
 t_shared_instance<logger> _logger;
 t_shared_instance<t_cmdline_t<OPTION>> _cmdline;

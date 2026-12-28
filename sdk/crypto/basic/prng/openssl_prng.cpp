@@ -14,22 +14,50 @@
 namespace hotplace {
 namespace crypto {
 
+namespace {
+using random_source_t = int (*)(unsigned char*, int);
+thread_local random_source_t g_random_source = nullptr;
+}  // namespace
+
 openssl_prng::openssl_prng() {}
 
 openssl_prng::~openssl_prng() {}
 
+void openssl_prng::set_random_source(int (*source)(unsigned char*, int)) { g_random_source = source; }
+
+int openssl_prng::random_bytes(unsigned char* buf, int size) {
+    auto source = g_random_source;
+    return source ? source(buf, size) : RAND_bytes(buf, size);
+}
+
 int32 openssl_prng::rand32() {
     int32 val = 0;
-
-    RAND_bytes((unsigned char*)&val, sizeof(val));
+    rand32(val);
     return val;
+}
+
+return_t openssl_prng::rand32(int32& value) {
+    value = 0;
+    if (1 != random_bytes((unsigned char*)&value, sizeof(value))) {
+        value = 0;
+        return errorcode_t::failed;
+    }
+    return errorcode_t::success;
 }
 
 int64 openssl_prng::rand64() {
     int64 val = 0;
-
-    RAND_bytes((unsigned char*)&val, sizeof(val));
+    rand64(val);
     return val;
+}
+
+return_t openssl_prng::rand64(int64& value) {
+    value = 0;
+    if (1 != random_bytes((unsigned char*)&value, sizeof(value))) {
+        value = 0;
+        return errorcode_t::failed;
+    }
+    return errorcode_t::success;
 }
 
 return_t openssl_prng::random(unsigned char* buf, size_t size) {
@@ -37,7 +65,10 @@ return_t openssl_prng::random(unsigned char* buf, size_t size) {
         return errorcode_t::invalid_parameter;
     }
 
-    RAND_bytes(buf, t_narrow_cast(size));
+    if (1 != random_bytes(buf, t_narrow_cast(size))) {
+        OPENSSL_cleanse(buf, size);
+        return errorcode_t::failed;
+    }
 
     return errorcode_t::success;
 }
@@ -47,17 +78,23 @@ return_t openssl_prng::random(binary_t& buffer, size_t size) {
         return errorcode_t::do_nothing;
     } else {
         buffer.resize(size);
-        RAND_bytes(buffer.data(), t_narrow_cast(buffer.size()));
+        if (1 != random_bytes(buffer.data(), t_narrow_cast(buffer.size()))) {
+            OPENSSL_cleanse(buffer.data(), buffer.size());
+            buffer.clear();
+            return errorcode_t::failed;
+        }
     }
     return errorcode_t::success;
 }
 
 return_t openssl_prng::random(uint32& i, uint32 mask) {
-    return_t ret = errorcode_t::success;
-
-    RAND_bytes((byte_t*)&i, sizeof(i));
+    i = 0;
+    if (1 != random_bytes((unsigned char*)&i, sizeof(i))) {
+        i = 0;
+        return errorcode_t::failed;
+    }
     i &= mask;
-    return ret;
+    return errorcode_t::success;
 }
 
 std::string openssl_prng::rand(size_t size, encoding_t expr, bool usetime) {
@@ -84,8 +121,9 @@ std::string openssl_prng::rand(size_t size, encoding_t expr, bool usetime) {
     }
 
     binary_t buffer;
-    buffer.resize(size);
-    RAND_bytes(buffer.data(), t_narrow_cast(buffer.size()));
+    if (errorcode_t::success != random(buffer, size)) {
+        return std::string();
+    }
     if (encoding_t::encoding_base64 == expr) {
         ret_value += base64_encode(buffer, encoding_t::encoding_base64);
     } else if (encoding_t::encoding_base64url == expr) {
