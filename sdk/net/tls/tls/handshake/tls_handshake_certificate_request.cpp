@@ -10,6 +10,7 @@
 #include <hotplace/sdk/io/basic/payload.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms_cert.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_request.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
@@ -81,6 +82,9 @@ return_t tls_handshake_certificate_request::do_preprocess(tls_direction_t dir, t
     __try2 {
         auto session = get_session();
         auto& protection = session->get_tls_protection();
+        auto& protection_context = protection.get_protection_context();
+        protection_context.clear_certificate_request_signature_algorithms();
+        protection_context.clear_certificate_request_certificate_signature_algorithms();
         if (((session_type_t::tls == session->get_type()) || (session_type_t::dtls == session->get_type())) && protection.is_kindof_tls1_2() && (from_server == dir) &&
             (0 == (session->get_session_status() & session_status_server_hello))) {
             if (tls_io_operation_t::write == opdir) {
@@ -114,13 +118,16 @@ return_t tls_handshake_certificate_request::do_postprocess(tls_direction_t dir, 
         uint32 session_status = session->get_session_status();
         bool server_finished = (0 != (session_status_server_finished & session_status));
         bool client_finished = (0 != (session_status_client_finished & session_status));
-        // Record only a main-handshake request after the complete message has
-        // been serialized or parsed. Post-handshake requests arrive after both
-        // Finished messages and must not delay NewSessionTicket issuance.
-        if ((false == server_finished) && (false == client_finished)) {
-            session->get_keyvalue().set(session_tls13_main_handshake_certificate_request, 1);
-        }
-        if (server_finished && client_finished) {
+        const bool post_handshake_certificate_request = session->has_pending_certificate_request_context(_request_context);
+        // The pending-context registry classifies a PHA request independently
+        // of Finished bookkeeping. This also covers parsers/composers that
+        // process the request before their test or embedding code advances the
+        // synthetic session status to both Finished states.
+        if (false == post_handshake_certificate_request) {
+            if ((false == server_finished) && (false == client_finished)) {
+                session->get_keyvalue().set(session_tls13_main_handshake_certificate_request, 1);
+            }
+        } else {
             auto extension = get_extensions().get(tls_extension_type_t::signature_algorithms);
             if (nullptr == extension) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::missing_extension);
@@ -132,6 +139,16 @@ return_t tls_handshake_certificate_request::do_postprocess(tls_direction_t dir, 
             if (false == session->set_certificate_request_signature_algorithms(_request_context, algorithms)) {
                 session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
                 return errorcode_t::internal_error;
+            }
+
+            auto certificate_extension = get_extensions().get(tls_extension_type_t::signature_algorithms_cert);
+            if (nullptr != certificate_extension) {
+                auto certificate_signature_algorithms = static_cast<tls_extension_signature_algorithms_cert*>(certificate_extension)->get_algorithms();
+                std::vector<tls_sigscheme_t> certificate_algorithms(certificate_signature_algorithms.begin(), certificate_signature_algorithms.end());
+                if (false == session->set_certificate_request_certificate_signature_algorithms(_request_context, certificate_algorithms)) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                    return errorcode_t::internal_error;
+                }
             }
         }
     }

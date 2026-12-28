@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1156                    │
-│ Source base : Revision 1156                  │
+│ Edition 2 · Revision 1162                    │
+│ Source base : Revision 1162                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -159,28 +159,35 @@ The implementation has focused guards for messages that arrive before ServerHell
 
 Version selection is a separate gate. TLS and DTLS 1.0/1.1 identifiers remain recognizable metadata but are not eligible for ordinary negotiation. The selector enforces a TLS-specification 1.2 floor, and the client rejects a deprecated selected ServerHello version with fatal protocol_version, including the legacy-version fallback when supported_versions is absent.
 
-### TLS 1.3 server signing identity
+### TLS 1.3 server signing identity and Certificate chain
 
-Certificate and CertificateVerify do not independently search the configured credential set. The server selects an identity using the peer's ClientHello `signature_algorithms` order, checks key/scheme compatibility, finds a matching leaf certificate, and pins the tuple to `tls_session`.
+Certificate and CertificateVerify do not independently search the configured credential set. The server selects a private key using the peer's ClientHello signature_algorithms order, finds the matching registered leaf certificate, builds an issuer-verified chain, applies the certificate-signature policy, and pins the complete identity to tls_session.
 
 ```text
-ClientHello.signature_algorithms (peer order)
-                    |
-                    v
- tls_advisor selects first usable scheme
-                    |
-                    v
- matching private key + leaf certificate
-                    |
-                    v
+ClientHello signature offers
+             |
+             v
+ tls_advisor selects key + leaf
+             |
+             v
+ build leaf -> intermediate(s) -> verified root
+             |
+             v
+ apply certificate-signature list / fallback
+             |
+             v
        tls_session pins identity
-              |             |
-              v             v
-         Certificate   CertificateVerify
-          same leaf      same key + scheme
+              |                 |
+              v                 v
+         Certificate     CertificateVerify
+        leaf + ordered    same leaf key/scheme
+         intermediates
 ```
 
-The first usable offered scheme wins. Later credential registration or another Session's selection does not replace the identity already pinned for this handshake. The certificate test dispatcher invokes `test_tls13_server_identity_selects_registered_credential_variants()` in `testcase_gpt_certificate_verify.cpp`, which checks the emitted Certificate and CertificateVerify against the selected credential variants.
+The Certificate writer serializes the leaf followed by its ordered intermediates. A verified self-signed root is omitted; the per-certificate extensions are attached to the leaf entry. Missing or ambiguous issuer paths and invalid issuer signatures prevent server identity selection. CertificateVerify reuses the pinned leaf private key and selected scheme; it does not perform a second credential search.
+
+The certificate test dispatcher invokes test_tls13_server_identity_selects_registered_credential_variants() and test_tls13_server_certificate_chain_selection_and_policy() in testcase_gpt_certificate_verify.cpp. The chain case creates a root/intermediate/leaf fixture and checks ordered serialization, missing and wrong-key issuer rejection, and ambiguous issuer rejection.
+
 
 ### TLS 1.3 PSK, HelloRetryRequest, and early-data boundaries
 
@@ -217,6 +224,44 @@ ClientHello 1
 ```
 
 The source-level coverage is split across `testcase_gpt_psk.cpp`, `testcase_gpt_psk_offer.cpp`, and `testcase_gpt_early_data.cpp`. These exercise ticket-PSK derivation, binder generation/validation, selected-identity bounds, ticket-age handling, HRR restrictions, and early-data offer/accept/reject cases. The cases are focused implementation tests, not proof of complete TLS 1.3 conformance.
+
+### Cookie extension and Cookie-only HRR
+
+The TLS 1.3 Cookie extension is retry state, not a general-purpose ClientHello field. The server may place it in HelloRetryRequest, and the client must echo the exact opaque value in ClientHello2. The retry can also include a `key_share` selection; if it does, the client replaces its share list with the selected group. If Cookie is the only retry extension, the client keeps the ClientHello1 key-share groups and key material unchanged.
+
+```text
+ClientHello1
+    |
+    v
+HelloRetryRequest
+    |-- supported_versions
+    |-- cookie
+    |-- [key_share selected_group]
+    |
+    +-- key_share present: replace the share list with selected_group
+    |
+    +-- Cookie only: preserve the original key_share bytes
+    |
+    v
+ClientHello2
+    |-- exact Cookie echo
+    |-- updated transcript / PSK binder when applicable
+    |
+    v
+final ServerHello
+    |
+    v
+retire HRR Cookie state
+```
+
+State ownership is split across the extension and handshake layers:
+
+- `tls_extension_cookie` parses/serializes the uint16-length-prefixed opaque value and rejects invalid message placement or malformed vectors.
+- `tls_secret_t::tls13_hrr_cookie` retains the value received from or sent in HRR. `tls_handshake_client_hello` automatically adds it to ClientHello2 and rejects a missing or changed value when composing a stateful retry.
+- The server checks ClientHello2 against the Cookie sent in HRR. The value is cleared after the final ServerHello and before a new independent initial ClientHello.
+- Cookie generation, integrity protection, peer-address binding, and application-specific validation remain the server application's responsibility. The in-tree session path validates the echo but does not generate or authenticate stateless Cookie tokens.
+
+Focused source tests include `test_hrr_psk_decline_uses_full_handshake_schedule()` for Cookie with key-share HRR, `test_cookie_only_hrr_preserves_original_key_share()` for Cookie-only HRR, and validation cases for missing, modified, misplaced, and empty Cookie vectors. These are source-level test definitions; this documentation update does not claim that they were built or executed.
 
 ### Post-handshake authentication (PHA)
 

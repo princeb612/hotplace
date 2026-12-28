@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1158
-Source base : Revision 1158
+Edition 2 · Revision 1162
+Source base : Revision 1162
 Documented with GPT-6
 — Network Session, Protocol, server lifecycle, and HTTP/1.x / HTTP/2 test scenarios
 ```
@@ -32,7 +32,7 @@ The Network target's `sample.cpp` initializes the harness and invokes `testcase_
 8. Windows only: `testcase_network_session_iocp_lifetime()`
 9. Linux only: `testcase_network_epoll_fd_reuse()`
 
-This is a learning progression, not a dependency between test functions. The HTTP/1.1 groups run in dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, the Digest request-target binding regression `testcase_http_digest_uri_binding()`, the Digest directive validation group `testcase_gpt_http_digest_directives()`, the Digest nonce-count replay group `testcase_gpt_http_digest_replay()`, the OAuth authorization-code lifecycle group `testcase_gpt_http_oauth_authorization_code()`, the successful token-response schema group `testcase_gpt_http_oauth_token_response()`, the Client Credentials authentication group `testcase_gpt_http_oauth_client_authentication()`, the refresh-token lifecycle group `testcase_gpt_http_oauth_refresh_token()`, and the OAuth request-parameter multiplicity group `testcase_gpt_http_oauth_parameter_multiplicity()`. The HTTP/2 sequence follows the dispatcher: `testcase_gpt_hpack()` (independent HPACK decoder and table contracts), `testcase_http2_frame()` (basic frame compose/read), `testcase_gpt_http2_hpack_state()` (connection-level HPACK direction, peer SETTINGS, and CONTINUATION placement), then `testcase_http2_request_message()` (request assembly).
+This is a learning progression, not a dependency between test functions. The HTTP/1.1 groups run in dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, the Digest request-target binding regression `testcase_http_digest_uri_binding()`, the Digest directive validation group `testcase_gpt_http_digest_directives()`, the Digest nonce-count replay group `testcase_gpt_http_digest_replay()`, the OAuth authorization-code lifecycle group `testcase_gpt_http_oauth_authorization_code()`, the successful token-response schema group `testcase_gpt_http_oauth_token_response()`, the Client Credentials authentication group `testcase_gpt_http_oauth_client_authentication()`, the refresh-token lifecycle group `testcase_gpt_http_oauth_refresh_token()`, the client-registration and token-expiry cleanup group `testcase_gpt_http_oauth_lifecycle()`, and the OAuth request-parameter multiplicity group `testcase_gpt_http_oauth_parameter_multiplicity()`. The HTTP/2 sequence follows the dispatcher: `testcase_gpt_hpack()` (independent HPACK decoder and table contracts), `testcase_http2_frame()` (basic frame compose/read), `testcase_gpt_http2_hpack_state()` (connection-level HPACK direction, peer SETTINGS, and CONTINUATION placement), then `testcase_http2_request_message()` (request assembly).
 
 | Order | Source | Scenarios | Study focus |
 |---|---|---:|---|
@@ -662,51 +662,64 @@ Digest Authorization       Digest provider       Parsed HTTP request
 The four isolated cases are registered in `testcase_gpt.cpp` after the HTTP/1.1 integration group and before HTTP/2 frame scenarios. The implementation enforces the RFC MUST-level same-resource binding; the RFC SHOULD-level 400 Bad Request response-code behavior, proxy absolute-form normalization, and HTTP/2 effective-URI reconstruction are not claimed by this bounded test group.
 
 
-## 15. HTTP Digest cnonce / nonce-count directive validation
+## 15. HTTP Digest directive, qop, and algorithm validation
 
-RFC 2617 / RFC 7616 define different directive requirements according to the challenge and response profile:
+RFC 7616 §§3.3–3.4 define the challenge/response parameters and their relationship:
 
-- When Authorization selects a non-empty `qop`, both `cnonce` and `nc` are required. `nc` must be exactly eight hexadecimal digits; upper- and lower-case hexadecimal are accepted.
-- A present `cnonce` must be non-empty printable ASCII. A `-sess` algorithm uses `cnonce` in A1 even when the response uses the legacy no-qop formula.
-- When the challenge omits qop-options (the RFC 2069 compatibility profile), qop-specific `cnonce` and `nc` directives are forbidden, and a `-sess` algorithm cannot use that profile.
-- If a challenge advertises qop-options but the response uses the legacy no-qop formula, a supplied `nc` is still syntax-checked and a `-sess` algorithm still requires `cnonce`.
+- Digest auth-parameter names are case-insensitive.
+- The Authorization `uri` must identify the same resource as the request-target; the request-target form and proxy normalization boundary are described in Section 14.
+- The Authorization `algorithm` must match the challenge. If the parameter is omitted, the effective algorithm is MD5. The provider supports MD5, SHA-256, SHA-512-256, and their `-sess` variants; unsupported configured algorithms are not silently mapped to MD5.
+- When the challenge advertises qop-options, the response must select one advertised supported value (`auth` or `auth-int`). Omitting qop or selecting an unadvertised value is rejected.
+- A selected qop requires a non-empty printable-ASCII `cnonce` and an `nc` containing exactly eight hexadecimal digits; upper- and lower-case hexadecimal are accepted.
+- The RFC 2069 no-qop compatibility form is accepted only when the challenge itself omits qop-options. That profile forbids `cnonce` and `nc`, and cannot be used with a `-sess` algorithm.
 
 **Scenario matrix:**
 
 | Scenario | Expected result |
 |---|---|
 | Valid qop=auth with cnonce and eight-digit nc | Accept |
+| Mixed-case Digest auth-parameter names | Accept |
+| Unadvertised qop token | Reject |
+| auth-int when the challenge advertises only auth | Reject |
+| auth-int with an embedded-NUL entity body | Accept; hash all body octets |
+| Missing qop when the challenge advertises qop-options | Reject |
 | Missing, empty, or non-ASCII cnonce with qop | Reject |
 | Missing or empty nc with qop | Reject |
 | Seven-digit or non-hexadecimal nc | Reject |
 | Uppercase hexadecimal nc | Accept |
-| Non-hexadecimal nc on no-qop response with qop-options advertised | Reject |
-| SHA-256-sess no-qop with qop-options advertised and cnonce | Accept |
-| SHA-256-sess no-qop without cnonce | Reject |
+| SHA-256 challenge with Authorization algorithm=MD5 | Reject |
+| SHA-256 challenge with omitted Authorization algorithm (MD5 default) | Reject |
+| MD5 challenge with omitted Authorization algorithm | Accept |
+| Unsupported configured algorithm | Challenge preparation rejects |
+| Unsupported configured qop option | Challenge preparation rejects |
+| `-sess` algorithm with no-qop compatibility profile | Challenge preparation rejects |
+| SHA-256-sess without qop-options | Reject |
 | RFC 2069 MD5 no-qop challenge/response | Accept |
 | Explicit cnonce or nc when challenge omitted qop-options | Reject |
 
-The test fixture gives each case a fresh socket, Session, resolver, provider, request, response, and challenge. It calculates a matching Digest response hash for the supplied directives; negative cases therefore test directive validation rather than a deliberately wrong password or response hash. The challenge generator omits the `qop` parameter when the configured qop-options string is empty, preserving the distinction between an advertised qop list and the RFC 2069 legacy profile.
+The 25 isolated cases each use a fresh socket, Session, resolver, provider, request, response, and challenge. The fixture calculates the corresponding response digest for each supplied directive set, including the legacy no-qop formula, an empty-entity `auth-int` digest, and a binary `auth-int` body containing an embedded NUL. Negative cases therefore isolate directive/negotiation validation rather than relying on an intentionally incorrect password or response hash. The challenge generator omits the `qop` parameter only when the provider is explicitly configured with an empty qop-options string.
 
 ```text
 Parse Authorization + saved challenge
                 |
                 v
-          qop selected?
-          +-- yes: require cnonce + nc
-          |          validate printable cnonce and 8-hex nc
-          |          valid -> verify Digest response
-          |          invalid -> reject
-          |
-          +-- no: did challenge advertise qop-options?
-                     +-- no: cnonce / nc / -sess present?
-                     |          +-- yes: reject
-                     |          +-- no: verify response
-                     +-- yes: validate nc; require cnonce for -sess
-                                valid -> verify; invalid -> reject
+       algorithm matches challenge?
+         +-- no: reject
+         +-- yes
+                |
+                v
+        challenge advertises qop?
+         +-- yes: selected qop advertised?
+         |          +-- no: reject
+         |          +-- yes: require cnonce + 8-hex nc
+         |                     validate printable cnonce
+         |                     valid -> verify response
+         +-- no: qop / cnonce / nc / -sess present?
+                    +-- yes: reject
+                    +-- no: verify legacy response
 ```
 
-The regression group is dispatched immediately after the Digest request-target binding group. Nonce-count replay detection is tracked separately by Digest nonce-count replay protection; this group validates directive presence and syntax only.
+The regression group is dispatched immediately after the Digest request-target binding group. Nonce-count replay detection is tracked separately by HTTP-IG-28; this group validates URI binding, auth-param name lookup, algorithm matching, qop selection, and directive syntax.
 
 ### Digest nonce-count replay protection (HTTP-IG-28)
 
@@ -730,7 +743,7 @@ The isolated cases are implemented in `http1/testcase_gpt_http_digest_replay.cpp
 
 RFC 6749 §§4.1.2–4.1.3 require an authorization code to be bound to the client identifier and, when the authorization request included a redirect URI, to the same redirect URI at token exchange. The code is short-lived and must not be successfully redeemed more than once.
 
-The built-in authorization-code path carries the initiating `client_id`, `redirect_uri`, and `state` through the Network Session sign-in state. After successful sign-in, `oauth2_credentials` stores a code record containing the client ID, exact redirect URI, and expiry time. The token handler asks the credential store to validate and consume that record before issuing tokens.
+The built-in authorization-code path carries the initiating `client_id`, `redirect_uri`, `state`, and explicitly requested `scope` through the Network Session sign-in state. After successful sign-in, `oauth2_credentials` stores a code record containing the client ID, exact redirect URI, approved scope set, and expiry time. The token handler asks the credential store to validate and consume that record before issuing tokens.
 
 **Scenario matrix:**
 
@@ -743,6 +756,7 @@ The built-in authorization-code path carries the initiating `client_id`, `redire
 | Zero-lifetime / expired code | Rejected and removed |
 | Unknown code | Rejected |
 | Legacy unbound code through built-in redemption | Rejected |
+| Scope set bound to authorization code | The redeemed access token carries the exact approved scope set |
 
 Each scenario creates a fresh `oauth2_credentials` instance and registers its own client. The two mismatch scenarios retry with the rightful binding inside the same fixture; this verifies that a failed binding attempt does not consume the code. Credential-store operations are protected by the existing critical-section lock. `consume_grant_code()` checks binding and expiry and removes a successful code while holding that lock, so concurrent redemption attempts cannot both succeed.
 
@@ -766,17 +780,35 @@ Browser       Auth provider       Session       Credential store       Token end
 The six isolated cases are registered immediately after the Digest directive group and before HTTP response semantics. This is direct credential-store lifecycle coverage plus the built-in handler's binding integration; it does not cover PKCE, token-endpoint client authentication or routing, sign-in route method wiring, or token error/status mapping. Duplicate standard request-parameter handling is covered separately in Section 24.
 
 
+## 18. OAuth 2.0 confidential-client authentication
+
+RFC 6749 §§2.3.1, 3.2.1 and 4.4.2 require the token endpoint to authenticate confidential clients and require the Client Credentials grant to authenticate its client. The OAuth registration is the authoritative credential record: a non-empty registered secret denotes a confidential client; an empty secret denotes a public client.
+
+**Scenario matrix:**
+
+| Scenario | Expected result |
+|---|---|
+| Client Credentials with the registered OAuth Basic client ID and secret | Token issued |
+| Client Credentials with missing or incorrect secret | HTTP 401 / `invalid_client`; no token |
+| Client Credentials for a secretless public client | HTTP 401 / `invalid_client`; no token |
+| Client ID in the request body differs from the Basic identity | HTTP 401 / `invalid_client`; no token |
+| Confidential Authorization Code or Refresh Token exchange without its registered secret | HTTP 401 / `invalid_client` |
+| Public Authorization Code exchange without a secret | Continues to code / PKCE validation |
+| Basic and form-body client-secret methods both supplied | Rejected; only one client-authentication method is permitted |
+
+Basic credentials are decoded according to RFC 6749 §2.3.1: the client identifier and password are form-urlencoded separately before their joined value is Base64-encoded. The built-in verifier compares the presented secret with the registered OAuth secret under the credential-store lock. An optional route-level HTTP authentication provider remains an additional application guard, not the authority for OAuth client identity.
+
 ## 17. OAuth 2.0 successful token-response schema
 
-RFC 6749 §5.1 requires successful token responses to include `access_token` and `token_type`. The built-in providers issue bearer credentials, so the token type is `Bearer`; the configured lifetime is serialized as `expires_in`. The response retains `Cache-Control: no-store` and `Pragma: no-cache`. Authorization Code and Password responses include the refresh token returned by the credential store. Client Credentials responses omit the `refresh_token` field, as recommended by RFC 6749 §4.4.3.
+RFC 6749 §5.1 requires successful token responses to include `access_token` and `token_type`. The built-in providers issue bearer credentials, so the token type is `Bearer`; the configured lifetime is serialized as `expires_in`. The response retains `Cache-Control: no-store` and `Pragma: no-cache`. Authorization Code responses include the refresh token returned by the credential store and the granted `scope`; Client Credentials responses omit `refresh_token` and include their granted `scope`. The Password grant is rejected as `unsupported_grant_type` under RFC 9700 §2.4.
 
 **Scenario matrix:**
 
 | Grant | Expected response fields |
 |---|---|
 | Authorization Code | Non-empty `access_token`, `token_type=Bearer`, `expires_in=3600`, non-empty `refresh_token`, and no-store/no-cache headers |
-| Password | The same successful response schema, including the issued refresh token |
-| Client Credentials | Required successful response fields and cache headers; no `refresh_token` field |
+| Password | HTTP 400 with `unsupported_grant_type`; no token is issued |
+| Client Credentials | Required fields, granted `scope`, and cache headers; no `refresh_token` field |
 
 Every scenario also checks that the misspelled `expire_in`, placeholder `example_parameter`, and OAuth `error` field are absent. Each case creates a fresh router, client registration, request, response, and grant provider. The request opens as HTTP/1.1 POST and seeds the parsed parameter map directly so the assertions isolate grant-handler response serialization rather than token-endpoint routing or query/form-body parsing. Duplicate standard-parameter rejection is exercised separately in Section 24.
 
@@ -795,7 +827,7 @@ Test             Grant handler       Credential store       HTTP response
  |<---------------- JSON 200 + no-store / no-cache ----------------|
 ```
 
-The three cases cover successful handler-level response fields and grant-specific refresh-token presence. They do not cover request-target/form-body parsing, endpoint route registration, client authentication, OAuth error/status mapping, PKCE, refresh-token storage/rotation, or peer interoperability. Duplicate standard-parameter rejection is covered separately in Section 24.
+The two successful-grant cases cover handler-level response fields, granted-scope serialization, and grant-specific refresh-token presence. The Password provider case verifies fail-closed rejection. They do not cover request-target/form-body parsing, endpoint route registration, client authentication, OAuth error/status mapping, PKCE, refresh-token storage/rotation, or peer interoperability. Duplicate standard-parameter rejection is covered separately in Section 24.
 
 
 ### Client Credentials authentication
@@ -842,7 +874,7 @@ HTTP/1.1 parser / HTTP/2 field decoder
        field-specific consumer
 ```
 
-The focused cases in `http/testcase_gpt_http_header_fields.cpp` cover eleven HTTP field-occurrence/consumption scenarios: direct occurrence storage and serialization, `add()` replacement after appended values, HTTP/1.1 request and response parsing, duplicate Content-Type handling, repeated Authorization rejection, stacked Content-Encoding decoding, HTTP/2 HEADERS/CONTINUATION preservation, HTTP/2 Cookie combination, PUSH_PROMISE field-block encode/decode, and HTTP/2 response Set-Cookie serialization. The same translation unit also contains two adjacent HPACK malformed-input checks: truncated-literal cursor rollback and HTTP/2 decode-error propagation; these are not additional  field-semantic scenarios. HTTP/2 HEADERS, CONTINUATION, and PUSH_PROMISE decode callbacks use `append()`. The collection preserves raw occurrences; it does not apply comma joining to non-list fields such as Set-Cookie. HTTP field-name case handling and authentication scheme-token case handling remain separate.
+The focused cases in `http/testcase_gpt_http_header_fields.cpp` cover twelve HTTP field-occurrence/consumption scenarios: direct occurrence storage and serialization, `add()` replacement after appended values, HTTP/1.1 request and response parsing, duplicate Content-Type handling, repeated Authorization rejection in HTTP/1.1 and HTTP/2, stacked Content-Encoding decoding, HTTP/2 HEADERS/CONTINUATION preservation, HTTP/2 Cookie combination, PUSH_PROMISE field-block encode/decode, and HTTP/2 response Set-Cookie serialization. The same translation unit also contains two adjacent HPACK malformed-input checks: truncated-literal cursor rollback and HTTP/2 decode-error propagation; these are not additional  field-semantic scenarios. HTTP/2 HEADERS, CONTINUATION, and PUSH_PROMISE decode callbacks use `append()`. The collection preserves raw occurrences; it does not apply comma joining to non-list fields such as Set-Cookie. HTTP field-name case handling and authentication scheme-token case handling remain separate.
 
 
 ## 19. HTTP authentication scheme-token case-insensitivity
@@ -889,15 +921,19 @@ The group is registered after repeated HTTP field-occurrence coverage and before
 
 ## 20. RFC 6750 Bearer credential syntax and challenge policy
 
-The Bearer provider validates the complete Authorization field before invoking either the application resolver or the built-in credential lookup. RFC 6750 §2.1 requires a case-insensitive `Bearer` scheme, one or more SP octets, and a non-empty `b64token`: ALPHA / DIGIT / `-` / `.` / `_` / `~` / `+` / `/`, followed only by optional `=` padding. Multiple Authorization field occurrences and malformed syntax are rejected before resolver dispatch.
+The Bearer provider validates the complete Authorization field before invoking either the application resolver or the built-in credential lookup. The OAuth-token integration behavior and the regression scenarios described here were checked against hotplace 1.151.17 / Revision 1162. RFC 6750 §2.1 requires a case-insensitive `Bearer` scheme, one or more SP octets, and a non-empty `b64token`: ALPHA / DIGIT / `-` / `.` / `_` / `~` / `+` / `/`, followed only by optional `=` padding. Multiple Authorization field occurrences and malformed syntax are rejected before resolver dispatch.
 
 ### Scenario / Action / Expected
 
 | Scenario | Action | Expected |
 |---|---|---|
-| Valid token | Use the full permitted alphabet, trailing padding, mixed-case scheme, and multiple SP | The exact configured token is accepted; token bytes remain case-sensitive. |
+| Valid static token | Use the full permitted alphabet, trailing padding, mixed-case scheme, and multiple SP | The exact configured realm token is accepted; token bytes remain case-sensitive. |
+| Valid OAuth-issued token | Issue an opaque access token through the resolver's OAuth credential store and present it through the default Bearer path | Accepted after the OAuth store confirms the client registration and token lifetime. |
+| Expired OAuth-issued token | Present a zero-lifetime OAuth access token | Rejected with HTTP 401 / `invalid_token`. |
+| Revoked OAuth-issued token | Revoke an issued OAuth access token, then present it | Rejected with HTTP 401 / `invalid_token`. |
+| Application callback precedence | Configure a Bearer callback that rejects an otherwise valid OAuth-issued token | The callback remains authoritative; the built-in OAuth store does not bypass it. |
 | Missing credentials | Omit Authorization and request authentication | HTTP 401 with a Bearer realm challenge and no error attribute. |
-| Unknown token | Present a syntactically valid token absent from the default realm map | HTTP 401 with `error="invalid_token"`. |
+| Unknown token | Present a syntactically valid token absent from both built-in stores | HTTP 401 with `error="invalid_token"`. |
 | Application invalid-token challenge | Callback rejects and supplies a Bearer `invalid_token` challenge | The application challenge is preserved. |
 | Callback fallback | Callback rejects a valid token without preparing a challenge | Provider supplies the default `invalid_token` challenge and HTTP 401. |
 | Missing separator | Supply `Bearer` without SP and a credential | Rejected before resolver dispatch; HTTP 400 / `invalid_request`. |
@@ -925,7 +961,7 @@ Authorization field occurrences
                      |
                 valid syntax?
                  +-- no: HTTP 400 invalid_request
-                 +-- yes: application resolver / default token map
+                 +-- yes: application resolver / OAuth token store / default realm token map
                               |
                          accepted?
                          +-- yes: continue route
@@ -934,7 +970,7 @@ Authorization field occurrences
                          insufficient_scope remains HTTP 403
 ```
 
-The sixteen scenarios are independent. Each creates a fresh dummy TCP socket, Network Session, request, response, provider, and resolver. Malformed cases additionally assert that resolver dispatch does not occur. The group exercises syntax and challenge composition only: it does not verify JWT signatures, token issuer, expiry, audience, cryptographic token integrity, TLS deployment, or a built-in scope engine. Application callbacks own authorization and may supply a specific `insufficient_scope` response.
+The twenty scenarios are independent. Each creates a fresh dummy TCP socket, Network Session, request, response, provider, and resolver. Malformed cases additionally assert that resolver dispatch does not occur. The group exercises Bearer syntax, OAuth opaque-token expiry/revocation integration, and challenge composition. It does not verify JWT signatures, token issuer, audience, cryptographic token integrity, TLS deployment, or a built-in scope engine. Application callbacks own authorization and may supply a specific `insufficient_scope` response.
 
 The group is implemented in `http1/testcase_gpt_http_bearer_syntax.cpp`, declared by its matching header, and registered after the authentication scheme-token tests.
 
@@ -1007,9 +1043,27 @@ The same rule is applied to the Implicit and unsupported-response-type authoriza
 
 Twelve isolated route-level scenarios are appended to `http1/testcase_gpt_http_oauth_authorization_code.cpp` and run within the existing OAuth authorization-code group. They exercise the built-in route dispatch and verify both status and Location behavior; they do not claim browser interoperability or a complete OAuth authorization-server implementation.
 
+### PKCE binding and token verification
+
+RFC 7636 binds an authorization code to a client-generated proof key. The authorization request carries `code_challenge` and optionally `code_challenge_method`; when the method is omitted, RFC 7636 defaults it to `plain`. `S256` computes Base64url(SHA-256(ASCII(code_verifier))) and is the preferred method. The authorization server stores the challenge and method with the authorization code, then verifies `code_verifier` at the token endpoint before consuming the code.
+
+The built-in credential store validates the verifier while holding the same lock used for code lookup and consumption. A mismatch leaves the valid code available for a subsequent correct redemption attempt; a successful redemption removes it exactly once. A token request that supplies a verifier for a code that was issued without a challenge is rejected to prevent a PKCE downgrade. Empty verifier values, malformed challenge values, unsupported methods, duplicate `code_challenge` / `code_challenge_method` authorization parameters, and duplicate `code_verifier` form parameters are rejected.
+
+| Scenario | Action | Expected |
+|---|---|---|
+| S256 redemption | Issue a code with an S256 challenge and exchange with its matching verifier | Token endpoint returns HTTP 200 |
+| Wrong verifier | Exchange with a different syntactically valid verifier, then retry with the correct verifier | First exchange returns `invalid_grant`; the correct retry succeeds |
+| Single use after PKCE | Replay the successfully redeemed code with the same verifier | Replay returns `invalid_grant` |
+| Default plain compatibility | Issue a code with a challenge and no method, then exchange with the matching verifier | The default `plain` method validates |
+| Downgrade defense | Supply `code_verifier` for a code issued without a challenge | Exchange is rejected; the original no-PKCE flow remains usable without a verifier |
+| Invalid challenge | Supply a malformed challenge or unsupported method | Authorization request returns `invalid_request` on the already validated redirect URI |
+| Parameter multiplicity | Repeat `code_challenge`, `code_challenge_method`, or `code_verifier` | Repeated PKCE parameters are rejected |
+
+Six isolated PKCE regression scenarios are added to `http1/testcase_gpt_http_oauth_authorization_code.cpp`: the S256 endpoint round trip (including missing/wrong-verifier rejection, correct retry, and replay), default-plain compatibility, downgrade rejection, malformed/unsupported challenge rejection, duplicate challenge/method rejection, and empty/duplicate verifier rejection. Together with the existing authorization-code binding, expiry, single-use, and redirect-validation scenarios, the group contains 24 scenarios. The S256 test uses the RFC 7636 Appendix B test vector. These tests exercise the built-in credential store and HTTP route path; they do not claim browser interoperability or a complete OAuth authorization-server implementation.
+
 ## 23. OAuth 2.0 refresh-token lifecycle
 
-RFC 6749 §6 requires a refresh token to be bound to the client to which it was issued. A successful refresh issues a replacement access/refresh pair and retires the old pair; a refresh token must not be accepted again after rotation. The built-in provider requires token-endpoint authentication before route registration and checks the request `client_id` against the stored token owner. The application resolver must bind its authenticated identity to that request identifier.
+RFC 6749 §6 requires a refresh token to be bound to the client to which it was issued. A successful refresh issues a replacement access/refresh pair and retires the old pair. Confidential clients authenticate on refresh; public clients may use their bound refresh token without a client secret. Under RFC 9700 §4.14.2, public-client rotation must retain the relationship between superseded and active refresh tokens: reuse of any superseded token revokes the active token family. A configured route-level authentication resolver must bind any authenticated identity to the request `client_id` and must allow public-client requests when no client secret is expected.
 
 ### Scenario / Action / Expected
 
@@ -1020,22 +1074,26 @@ RFC 6749 §6 requires a refresh token to be bound to the client to which it was 
 | Expiry | Exchange a zero-lifetime refresh token | No replacement credentials are returned |
 | Revocation | Revoke the access token associated with a refresh token | The refresh token is rejected |
 | Access-token-only issuance | Issue a grant without refresh-token support | No hidden refresh-token index entry is retained; access-token revocation still succeeds |
-| Missing endpoint authentication | Register the refresh grant without token-endpoint authentication | The dispatcher fails closed with `invalid_client` |
+| Missing confidential-client authentication | Register the refresh grant for a confidential client without token-endpoint authentication credentials | The dispatcher fails closed with `invalid_client` |
 | Missing credentials | Send the request without Authorization | The configured provider returns its Basic challenge |
 | Authenticated route | Send a matching authenticated request | The endpoint returns a new access/refresh pair with no-store/no-cache headers |
 | Authenticated identity mismatch | Present credentials for one client and name another | Resolver rejects the request before token rotation |
-| Concurrent replay | Exchange one refresh token concurrently from two callers | Exactly one rotation succeeds; the other receives no credentials |
-| Endpoint replay error | Replay a refresh token after a successful endpoint exchange | The endpoint returns `invalid_grant` with no-store/no-cache headers |
+| Concurrent confidential-client replay | Exchange one confidential client's refresh token concurrently from two callers | Exactly one rotation succeeds; the other receives no credentials and the winning pair remains valid |
+| Public-client replay after multiple rotations | Rotate a public client's refresh token more than once, then replay an earlier value | The endpoint/store detects the superseded token and revokes the latest active access/refresh pair |
+| Public-client endpoint | Exchange a public client's refresh token without a client secret | The explicitly registered refresh grant returns a replacement pair |
+| Endpoint replay error | Replay a refresh token after a successful endpoint exchange | The endpoint returns `invalid_grant` with no-store/no-cache headers; public-client replay also revokes the active family |
 
-The eleven isolated scenarios are implemented in `http1/testcase_gpt_http_oauth_refresh_token.cpp` and registered after Client Credentials authentication. Six scenarios exercise credential-store lifecycle directly, including concurrent replay; five exercise token-endpoint authentication, dispatch, replay error serialization, and cache headers. The tests use the Network testcase umbrella header and do not claim persistence, cross-process token storage, or external authorization-server interoperability. Duplicate standard-parameter rejection is covered separately in Section 24.
+The fourteen isolated scenarios are implemented in `http1/testcase_gpt_http_oauth_refresh_token.cpp` and registered in the Network GPT dispatcher. The group also verifies scope allow-list parsing, token scope introspection, and refresh narrowing without consuming the original refresh token on a rejected expansion. Credential-store cases cover confidential-client rotation, client binding, expiry, revocation, concurrent replay, and public-client family replay after multiple rotations. Route-level cases cover confidential authentication, public-client dispatch without a secret, identity binding, replay error serialization, and cache headers. The tests use the Network testcase umbrella header. The token and replay-family state are in-memory; persistence, cross-process replay detection, and external authorization-server interoperability are not claimed. Duplicate standard-parameter rejection is covered separately in Section 24.
 
 ## 24. OAuth 2.0 request-parameter multiplicity
 
-RFC 6749 §§3.1 and 3.2 prohibit including a parameter defined by the specification more than once. Verified Errata EID 5708 clarifies that this rule does not impose a blanket multiplicity restriction on unknown or extension-defined parameters.
+RFC 6749 §§3.1 and 3.2 prohibit including a parameter defined by the specification more than once and define token requests as POST requests whose parameters are encoded in an UTF-8 `application/x-www-form-urlencoded` entity body. Verified Errata EID 5708 clarifies that the standard-parameter multiplicity rule does not impose a blanket restriction on unknown or extension-defined parameters.
 
-The URI parser retains the existing last-value `skey_value` view for compatibility and separately records the occurrence count for each parsed parameter name. When an HTTP request carries an `application/x-www-form-urlencoded` body, those body occurrences are accumulated with the request-target query occurrences, so the OAuth endpoint can detect a standard parameter repeated within either component or across both.
+The authorization endpoint checks the RFC 6749 authorization-request parameter set (`response_type`, `client_id`, `redirect_uri`, `scope`, and `state`) before provider selection. Repeated authorization parameters produce `invalid_request` on the registered redirect only when `client_id` and `redirect_uri` are each unique and the pair validates. A repeated or unvalidated redirect target fails locally with HTTP 400 and no Location; an ambiguous repeated `state` is not echoed.
 
-The OAuth dispatcher checks the RFC 6749 authorization-request parameter set (`response_type`, `client_id`, `redirect_uri`, `scope`, and `state`) before provider selection. It checks the token-request parameter set (`grant_type`, `code`, `redirect_uri`, `client_id`, `client_secret`, `username`, `password`, `scope`, and `refresh_token`) before grant selection. Repeated authorization parameters produce `invalid_request` on the registered redirect only when `client_id` and `redirect_uri` are each unique and the pair validates. A repeated or unvalidated redirect target fails locally with HTTP 400 and no Location; an ambiguous repeated `state` is not echoed. Repeated token parameters receive HTTP 400 with `invalid_request` and no-store/no-cache headers. Unknown extension parameters are not rejected by this generic rule.
+The token endpoint accepts only POST requests with exactly one `Content-Type: application/x-www-form-urlencoded` field (an optional UTF-8 charset is accepted). Token parameters must be in the entity body; request-target query parameters, missing or repeated Content-Type fields, other media types, empty bodies, and malformed percent escapes receive HTTP 400 with JSON `invalid_request`. Form decoding maps `+` to space and decodes `%HH` octets before checking the RFC 6749 token-request parameter set (`grant_type`, `code`, `redirect_uri`, `client_id`, `client_secret`, `username`, `password`, `scope`, and `refresh_token`). A repeated standard parameter is rejected before grant selection; unknown extension parameters are not rejected by the generic multiplicity rule.
+
+Token success responses include `access_token`, `token_type: "Bearer"`, and `expires_in`; scope-bearing grants also include the granted `scope`, and applicable grants may include `refresh_token`. The Password grant is rejected as `unsupported_grant_type` regardless of user credentials, rather than attempting password verification. Token success and error responses use `Cache-Control: no-store` and `Pragma: no-cache`.
 
 ### Scenario / Action / Expected
 
@@ -1045,48 +1103,151 @@ The OAuth dispatcher checks the RFC 6749 authorization-request parameter set (`r
 | Ambiguous authorization target | Repeat `redirect_uri` | Local HTTP 400; no Location header |
 | Ambiguous authorization client | Repeat `client_id` | Local HTTP 400; no Location header |
 | Ambiguous authorization state | Repeat `state` with a valid redirect URI | Redirect `invalid_request` without `state` |
-| Token grant selector | Repeat `grant_type` in the token query | HTTP 400; JSON `invalid_request`; no provider selected |
-| Form-body parameter | Repeat `username` in the form-urlencoded body | HTTP 400; JSON `invalid_request` |
-| Query/body collision | Supply `client_id` once in the query and once in the form body | HTTP 400; JSON `invalid_request` |
+| Token grant selector | Repeat `grant_type` in the form body | HTTP 400; JSON `invalid_request`; no grant selected |
+| Form-body standard parameter | Repeat `username` in the form body | HTTP 400; JSON `invalid_request` |
+| Token request query | Supply parameters in the request-target query | HTTP 400; JSON `invalid_request` |
 | Authorization extension parameter | Repeat an unknown extension parameter | Valid authorization flow continues |
-| Token extension parameter | Repeat an unknown extension parameter | Valid token grant continues |
+| Token extension parameter | Repeat an unknown extension parameter in the form body | Valid token grant continues |
+| Valid form decoding | Use plus and percent encoding with multibyte UTF-8 values | HTTP 200; Bearer token and `expires_in` fields |
+| Request method | Send a token request with GET | HTTP 400; JSON `invalid_request` |
+| Missing content type | Omit Content-Type | HTTP 400; JSON `invalid_request` |
+| Unsupported media type | Use `application/json` | HTTP 400; JSON `invalid_request` |
+| Repeated Content-Type | Send more than one Content-Type field | HTTP 400; JSON `invalid_request` |
+| Empty body | Send an empty form entity body | HTTP 400; JSON `invalid_request` |
+| Missing grant selector | Omit `grant_type` while including other fields | HTTP 400; JSON `invalid_request`, not `unsupported_grant_type` |
+| Disabled Password grant | Select `grant_type=password`, with or without username/password | HTTP 400; JSON `unsupported_grant_type` |
+| Malformed form encoding | Include an invalid percent escape | HTTP 400; JSON `invalid_request` |
+| Invalid UTF-8 form component | Percent-decode an invalid UTF-8 octet sequence | HTTP 400; JSON `invalid_request` |
+| Unsupported grant | Select an unregistered `grant_type` | HTTP 400; JSON `unsupported_grant_type` |
+| Invalid Authorization Code | Exchange an unknown code using a registered client and exact redirect URI | HTTP 400; JSON `invalid_grant` |
 
-The nine isolated route-level scenarios are implemented in `http1/testcase_gpt_http_oauth_parameter_multiplicity.cpp` and registered after the OAuth refresh-token group. They use raw HTTP/1.1 requests so the tests cover parsing, query/form-body aggregation, and OAuth endpoint dispatch rather than manually seeding the key/value map. The parser does not add percent-decoding or normalization of parameter names, and this generic policy does not implement extension-specific multiplicity rules.
+The twenty-one isolated route-level scenarios are implemented in `http1/testcase_gpt_http_oauth_parameter_multiplicity.cpp` and registered after the OAuth refresh-token group. They use raw HTTP/1.1 requests to exercise request parsing, form-body decoding, token endpoint validation, grant dispatch, and response serialization rather than manually seeding the key/value map. Successful form-decoding and repeated-extension cases use a valid Authorization Code exchange; Password-grant cases assert that the disabled grant is rejected before credential validation.
 
 ```text
-HTTP/1.1 request-target query ----+
-                                  |
-                                  v
-                         http_uri parameter parser
-                                  ^
-                                  |
-form-urlencoded request body ----+
-                                  |
-                                  v
-                     key/value view + occurrence counts
-                                  |
-                    +-------------+-------------+
-                    |                           |
-                    v                           v
-          OAuth authorization endpoint   OAuth token endpoint
-          RFC 6749 auth parameter set    RFC 6749 token parameter set
-                    |                           |
-              duplicate?                    duplicate?
-               /     \                       /     \
-             yes      no                   yes      no
-              |        |                    |        |
-           HTTP 400  provider             400 JSON  grant
-           no redirect selection         invalid_request selection
+Authorization request query
+          |
+          v
+  authorization parameters
+          |
+     duplicate check
+       /       \
+     yes        no
+      |          |
+ validated     provider
+ redirect      selection
+      |
+ invalid_request redirect
+
+Token endpoint request
+          |
+          v
+      POST only
+          |
+          v
+ one form Content-Type
+          |
+          v
+ no query + nonempty body
+          |
+          v
+ UTF-8 form decode (+ / %HH)
+          |
+          v
+ standard parameter counts
+       /       \
+     repeat     unique
+       |          |
+ HTTP 400       grant
+ invalid_request selection
+                    |
+              +-----+-----+
+              |           |
+            error       success
+              |           |
+         OAuth JSON   Bearer token
+          response     response
 ```
 
+Local audit note: OAuth token-endpoint request parsing, response fields, and error serialization were reviewed against Source Basis Revision 1162 (hotplace 1.151.17). The document-wide Source base remains Revision 1162.
+
 ---
-## 25. Related material
+## 25. OAuth 2.0 scope negotiation, token propagation, and refresh narrowing
+
+RFC 6749 §3.3 defines scope as a space-delimited set of case-sensitive scope tokens. The client registration's `scope` list is an allow-list only, not a default scope set. Authorization Code authorization requests and Client Credentials token requests must explicitly request a non-empty scope set. The request must be a subset of the registered allow-list; malformed tokens, repeated spaces, duplicate tokens, empty scope, and unregistered values are rejected as `invalid_scope`.
+
+### Scenario / Action / Expected
+
+| Scenario | Action | Expected |
+|---|---|---|
+| Allowed scope set | Validate `read write` against the client's registration | Accepted |
+| Unregistered scope | Request `admin` when only `read` and `write` are registered | Rejected; no token or code is issued |
+| Omitted scope | Omit scope or send an empty scope value | Rejected as `invalid_scope`; no default is inferred |
+| Empty scope token | Send repeated spaces between tokens | Rejected |
+| Duplicate scope token | Send `read read` | Rejected |
+| Authorization Code propagation | Authorize `read`, redeem the code | The access token and response retain `read` |
+| Token scope lookup | Call `get_scope()` and `has_scope()` for an issued token | Returns the stored scope set and exact token membership |
+| Refresh scope expansion | Request `admin` from a token originally granted `read write` | Rejected without consuming the original refresh token |
+| Refresh scope narrowing | Request only `read` from a token originally granted `read write` | Replacement token retains `read` and drops `write` |
+| Refresh scope omitted | Omit the optional refresh scope parameter | Existing granted scope is preserved |
+
+The credential store validates scope syntax and registration allow-list membership at authorization-code issuance, revalidates the code's scope against the current allow-list at redemption, and checks the allow-list again at access-token issuance. The code record retains the approved scope, and access-token records expose it through `get_scope()` and `has_scope()`. Refresh rotation copies the original scope when the parameter is absent and accepts an explicit subset only. The Bearer authentication provider continues to validate token authenticity/lifetime; it does not decide which scope each route requires. That decision belongs to application authorization policy. Audience/resource restrictions remain a separate HTTP-IG-74 boundary.
+
+The focused assertions are in `http1/testcase_gpt_http_oauth_token_response.cpp` and `http1/testcase_gpt_http_oauth_refresh_token.cpp`; authorization-request fixtures in `http1/testcase_gpt_http_oauth_authorization_code.cpp` request an explicit scope. These are in-process credential/handler checks, not external authorization-server interoperability tests. The Password grant rejection is separately asserted in the token-response group; Implicit remains explicit opt-in only and is not recommended under RFC 9700. See [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) for the current OAuth security best practice.
+## 25. OAuth client registration and token-expiry cleanup
+
+The credential store maintains three related in-memory lifetimes: registered client records and their user index, client-bound authorization codes, and access/refresh token pairs retained by the expiry queue. Removing a client must retire all three without affecting another client owned by the same user. Re-registering the same client identifier must not revive authorization codes or refresh tokens issued before removal.
+
+**Scenario A — client removal:** register two clients for one user, issue a bound authorization code and a public-client refresh-token family for one client, then rotate that family more than once. Remove the selected client.
+
+**Expected:** the selected registration disappears from redirect/client/scope lookup and the owner's list; its bound authorization code and current token pair are invalid; old refresh-token replay cannot affect a later registration using the same identifier. The other client's registration, access token, and refresh token remain usable.
+
+**Scenario B — duplicate registration:** attempt to insert an existing client identifier under a second user with different credentials.
+
+**Expected:** insertion returns `already_exist`; the original registration remains authoritative and no index entry is added for the rejected owner.
+
+**Scenario C — token expiry:** issue a zero-lifetime token pair beside a live pair and invoke `revoke_if_expired()`.
+
+**Expected:** the expired access and refresh entries are removed together; the live pair remains usable. The expiry queue treats the expiry timestamp as inclusive.
+
+**Scenario D — authorization-code expiry:** issue a zero-lifetime code and a live code, then invoke `expire_grant_codes()`.
+
+**Expected:** the expired code is removed and the live code remains redeemable.
+
+The four isolated lifecycle scenarios are implemented in `http1/testcase_gpt_http_oauth_lifecycle.cpp` and registered in the Network GPT dispatcher after the refresh-token group. The cleanup methods are explicit maintenance APIs; the test does not claim a background expiry scheduler, persistent storage, or cross-process cleanup.
+
+## 26. OAuth token revocation (RFC 7009)
+
+The revocation endpoint accepts POST form-urlencoded requests, authenticates the client according to its registered type, and checks that the token belongs to that client. `token_type_hint` guides lookup but does not restrict it: an unknown hint or a hint naming the other token type still falls back to the supported lookup. Refresh-token revocation invalidates the associated access/refresh pair; access-token revocation is supported as well. Unknown, already-revoked, expired, and wrong-client tokens all receive HTTP 200, while malformed requests and failed client authentication retain their protocol error responses.
+
+**Scenario A — refresh-token revocation:** issue a confidential client's token pair and revoke it with `token_type_hint=refresh_token`.
+
+**Expected:** HTTP 200, no-store response headers, access-token validation fails, and the refresh token cannot be exchanged.
+
+**Scenario B — access-token revocation:** issue a token pair and revoke its access token.
+
+**Expected:** the access token and associated refresh token are invalidated.
+
+**Scenario C — token ownership and privacy:** submit another client's token and an unknown token using a valid client identity.
+
+**Expected:** both requests receive HTTP 200; a token owned by another client remains usable.
+
+**Scenario D — token type hint and public-client identification:** submit a public client's refresh token with an unsupported hint and without a client secret.
+
+**Expected:** an unsupported hint is ignored, and a recognized hint that misses the token type triggers fallback across supported token types; the public client can identify itself by client ID and the token pair is revoked.
+
+**Scenario E — malformed request and client authentication:** omit the required token, duplicate token or token_type_hint parameters, use a non-POST method, or omit/incorrectly present confidential-client credentials.
+
+**Expected:** malformed form requests return HTTP 400 `invalid_request`; missing confidential-client credentials return HTTP 400 `invalid_client`; an invalid HTTP Basic credential attempt returns HTTP 401 `invalid_client` with a Basic challenge.
+
+The scenarios are implemented in `http1/testcase_gpt_http_oauth_revocation.cpp` and registered in the Network GPT dispatcher. They exercise the in-process router and credential store; they are not external authorization-server interoperability tests.
+
+## 27. Related material
 
 - [Network testcase overview](../README.md) — overall Network target dispatch, YAML vectors, HPACK, HTTP/2, and QPACK groups.
 - [Network SDK](../../../../sdk/net/README.md) — socket, server, TLS, and HTTP architecture.
 - [Network server](../../../../sdk/net/server/README.md) — event, Session, worker, and shutdown orchestration.
 - `test/testcase/net/sample.cpp` — executable Network target entry point and harness initialization; invokes `testcase_gpt()`.
-- `test/testcase/net/testcase_gpt.cpp` — ordered GPT group dispatcher for Session, Protocol, Send, Server lifecycle, Multiplexer lifecycle, Worker, close retry, platform regressions, and HTTP scenarios, including OAuth refresh-token lifecycle and request-parameter multiplicity.
+- `test/testcase/net/testcase_gpt.cpp` — ordered GPT group dispatcher for Session, Protocol, Send, Server lifecycle, Multiplexer lifecycle, Worker, close retry, platform regressions, and HTTP scenarios, including OAuth refresh-token lifecycle, RFC 7009 revocation, and request-parameter multiplicity.
 - `session/testcase_network_session_lifetime.cpp` — manager leases, DTLS/UDP Peer lifecycle, capacity, expiry, and replacement.
 - `session/testcase_network_session_protocol.cpp` — Network Stream Read Queue, stateless Protocol classification, parser progress, and registry references.
 - `session/testcase_network_session_send.cpp` — Send FIFO, partial progress, Adapter preparation, and Send disposition.
@@ -1095,6 +1256,8 @@ form-urlencoded request body ----+
 - `session/testcase_network_server_worker_lifecycle.cpp` — Worker primitives, start/stop, and concurrent close races.
 - `session/testcase_network_server_close_retry.cpp` — retryable close and final resource teardown.
 - `windows/testcase_network_iocp_lifetime.cpp` and `linux/testcase_network_epoll_fd_reuse.cpp` — platform-specific completion/readiness lifecycle.
+- `http1/testcase_gpt_http_oauth_lifecycle.cpp` — OAuth client registration/removal, authorization-code cleanup, access/refresh token expiry, and owner-index isolation.
+- `http1/testcase_gpt_http_oauth_revocation.cpp` — RFC 7009 POST request parsing, client authentication and token ownership, access/refresh revocation, and privacy-preserving responses.
 - `http1/testcase_gpt_http_oauth_parameter_multiplicity.cpp` — RFC 6749 standard-parameter duplicate rejection across query and form-urlencoded inputs, with extension-parameter compatibility.
 - `http1/testcase_http1_message_framing.cpp`, `http1/testcase_http1_message_semantics.cpp`, and `http1/testcase_http1_client_server_loopback.cpp` — HTTP/1.1 framing, body semantics, and connection integration.
 - `hpack/testcase_gpt_hpack_decoder.cpp` — independent HPACK malformed-input and dynamic-table contract scenarios.

@@ -2,8 +2,8 @@
 
 ## Source Baseline
 
-- Source revision: 1149
-- Source base : Revision 1149
+- Source revision: 1162
+- Source base : Revision 1162
 - Review question: how does the wire representation change as the study moves from TLS records to DTLS datagrams and then to QUIC packets?
 
 ## 1. Perspective
@@ -776,6 +776,62 @@ boundaries: stored PSK bytes are cleared on replacement, removal, and store
 destruction; transient offer copies and provisional Early Secret/binder values
 are cleared on failure, rollback, and ordinary-to-imported identity-collision
 fallback before the alternate credential is tried.
+
+### Revision 1162: request-scoped TLS 1.3 client identity
+
+The TLS 1.3 client credential model now distinguishes the main-handshake
+identity from identities selected for post-handshake authentication (PHA).
+A PHA identity is associated with its `request_context`, not stored as a
+single connection-wide client identity:
+
+```text
+CertificateRequest(request_context)
+          |
+          v
+ pending request + signature policy
+          |
+          v
+ select compatible client key / certificate chain
+          |
+          v
+ pin identity by request_context
+          |
+          +-----------------------+
+          |                       |
+          v                       v
+     Certificate           CertificateVerify
+      same chain              same key / scheme
+```
+
+The request-specific policy uses `signature_algorithms` and, when supplied,
+`signature_algorithms_cert`; the latter falls back to the former under RFC
+9846 when absent. The selected identity is retained for the matching request
+and reused by the Certificate and CertificateVerify response. Multiple
+outstanding request contexts therefore keep their credential selection
+separate. A missing compatible identity is represented by an empty Certificate
+response (a valid decline), rather than by silently reusing the main-handshake
+credential.
+
+The request-context registry also provides the lifecycle boundary: a response
+must match a pending context, duplicate contexts are rejected within the
+connection, and session reset retires pending request policy and identity
+state. The implementation keeps the pinned identity only while the request
+is pending/active; configured credentials remain separate from this transient
+selection.
+
+The certificate-chain policy has a related but distinct exception. A
+self-signed leaf is not validated as a chain signature, so its own signature
+is not constrained by `signature_algorithms_cert`. For a multi-certificate
+path, the transmitted chain's issuer signatures remain subject to the
+negotiated certificate-signature policy; the trust anchor is not sent.
+
+The relevant implementation boundary is the TLS session's main-handshake
+identity versus its request-context-indexed PHA identity map, with selection
+performed while composing the client Certificate response. The focused
+regression scenarios are present in
+`test/testcase/tls/gpt/post_handshake/testcase_gpt_post_handshake_auth.cpp`;
+their presence documents the covered invariants but does not establish that
+they were executed during this review.
 
 Throughout this process, test vectors, packet captures, debug logs, and OpenSSL comparisons have served as important validation methods.
 

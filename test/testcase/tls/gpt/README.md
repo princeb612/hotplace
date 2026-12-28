@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1156
-Source base : Revision 1156
+Edition 2 · Revision 1162
+Source base : Revision 1162
 Documented with GPT-6
 — TLS GPT scenario structure and study paths
 ```
@@ -60,7 +60,7 @@ selection ── key share ── PQC preference
 version checks ── handshake order ── negotiation status
 ```
 
-The live TLS 1.3 loopback group covers lightweight-session behavior, Network Server integration, post-handshake authentication, Finished failures, and fatal-alert delivery. The HTTPS client integration also receives a close-delimited HTTP response from an OpenSSL TLS peer that sends `close_notify`; the client must treat that authenticated TLS shutdown as HTTP EOF and return the complete body. OpenSSL external-PSK cases use an independent peer; the type-33 case is an unsupported-peer diagnostic, not a positive interoperability result.
+The TLS testcase entry point loads the `root-*.crt` fixtures into the TLS advisor's certificate collection before registering the server identities. Root certificates use distinct `TLS-ROOT-*` key identifiers and signature usage; root private keys are not loaded. OpenSSL 3.5 or later additionally loads the ML-DSA and SLH-DSA root fixtures. The live TLS 1.3 loopback group covers lightweight-session behavior, Network Server integration, post-handshake authentication, Finished failures, and fatal-alert delivery. The HTTPS client integration also receives a close-delimited HTTP response from an OpenSSL TLS peer that sends `close_notify`; the client must treat that authenticated TLS shutdown as HTTP EOF and return the complete body. OpenSSL external-PSK cases use an independent peer; the type-33 case is an unsupported-peer diagnostic, not a positive interoperability result.
 
 ## Protocol path
 
@@ -100,6 +100,7 @@ Each boundary answers a different question: decoding does not establish negotiat
 |---|---|---|
 | Negotiation and group choice | [negotiation groups](negotiation/testcase_gpt_negotiation_groups.cpp) | Version eligibility, local preference, PQC selection and fallback |
 | CertificateVerify | [certificate verification](certificate/testcase_gpt_certificate_verify.cpp) | Signature scheme and certificate verification |
+| Server certificate chain | [certificate verification](certificate/testcase_gpt_certificate_verify.cpp) | Issuer-signature verification, chain ordering, root omission and incomplete/ambiguous path rejection |
 | TLS 1.2 signature policy | [TLS 1.2 signature algorithms](certificate/testcase_gpt_signature_algorithms_tls12.cpp) | Signature-algorithm negotiation |
 | Handshake protection | [handshake protection](handshake/testcase_gpt_handshake_protection.cpp) | Protected handshake boundary and failure handling |
 | Record sequence | [record sequence](record/testcase_gpt_record_sequence.cpp) | Directional sequence state and exhaustion |

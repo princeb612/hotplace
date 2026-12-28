@@ -170,7 +170,12 @@ return_t tls_handshake_certificate_verify::sign_certverify(const EVP_PKEY* pkey,
         hint_advisor_t key_hint;
         advisor->hintof_pkey(pkey, key_hint);
         if (from_client == dir) {
-            scheme = selected_context->select_certificate_request_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
+            if (tls_sigscheme_t::unknown == scheme) {
+                scheme = selected_context->select_certificate_request_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
+            } else if (false == selected_context->is_certificate_request_signature_algorithm_allowed(scheme, key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3())) {
+                ret = errorcode_t::not_supported;
+                __leave2;
+            }
         } else if (tls_sigscheme_t::unknown == scheme) {
             scheme = selected_context->select_signature_algorithm(key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3());
         } else if (false == selected_context->is_signature_algorithm_allowed(scheme, key_hint.kty, key_hint.nid, protection.is_kindof_tls1_3())) {
@@ -381,7 +386,36 @@ return_t tls_handshake_certificate_verify::do_read_body(tls_direction_t dir, con
             kid = KID_TLS_CLIENT_CERTIFICATE_PUBLIC;  // Client Certificate (Client Authentication, optional)
         }
 
-        auto pkey = tlsadvisor->get_key(session, kid);
+        crypto::X509_ptr peer_certificate;
+        crypto::EVP_PKEY_ptr peer_public_key;
+        const EVP_PKEY* pkey = nullptr;
+        if (session->get_tls_protection().is_kindof_tls1_3()) {
+            auto peer_chain = session->get_tls13_peer_certificate_chain(dir);
+            if (peer_chain.empty()) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::certificate_required);
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+
+            const auto& leaf_der = peer_chain.front();
+            const unsigned char* cursor = leaf_der.data();
+            peer_certificate.reset(d2i_X509(nullptr, &cursor, static_cast<long>(leaf_der.size())));
+            if ((false == static_cast<bool>(peer_certificate)) || (cursor != leaf_der.data() + leaf_der.size())) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::bad_certificate);
+                ret = errorcode_t::bad_format;
+                __leave2_trace(ret);
+            }
+
+            peer_public_key.reset(X509_get_pubkey(peer_certificate.get()));
+            if (false == static_cast<bool>(peer_public_key)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::bad_certificate);
+                ret = errorcode_t::bad_format;
+                __leave2_trace(ret);
+            }
+            pkey = peer_public_key.get();
+        } else {
+            pkey = tlsadvisor->get_key(session, kid);
+        }
 
         t_enum_type<tls_sigscheme_t> etscheme(scheme);
         ret = verify_certverify(pkey, dir, etscheme, signature);
@@ -420,14 +454,33 @@ return_t tls_handshake_certificate_verify::do_write_body(tls_direction_t dir, bi
         tls_advisor* tlsadvisor = tls_advisor::get_instance();
 
         const char* kid = (from_server == dir) ? KID_TLS_SERVER_CERTIFICATE_PRIVATE : KID_TLS_CLIENT_CERTIFICATE_PRIVATE;
-        std::shared_ptr<const tls13_server_signature_identity_t> identity;
+        const bool tls13 = session->get_tls_protection().is_kindof_tls1_3();
+        const uint32 session_status = session->get_session_status();
+        const bool post_handshake_auth =
+            tls13 && (from_client == dir) && (0 != (session_status_server_finished & session_status)) && (0 != (session_status_client_finished & session_status));
+        const bool main_handshake_client_certificate =
+            tls13 && (from_client == dir) && (false == post_handshake_auth) && (0 != session->get_keyvalue().get(session_tls13_main_handshake_certificate_request));
+        std::shared_ptr<const tls13_server_signature_identity_t> server_identity;
+        std::shared_ptr<const tls13_client_signature_identity_t> client_identity;
         const EVP_PKEY* pkey = nullptr;
         tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
-        if ((from_server == dir) && session->get_tls_protection().is_kindof_tls1_3()) {
-            identity = session->get_tls13_server_signature_identity();
-            if (identity) {
-                pkey = identity->private_key.get();
-                scheme = identity->scheme;
+        if ((from_server == dir) && tls13) {
+            server_identity = session->get_tls13_server_signature_identity();
+            if (server_identity) {
+                pkey = server_identity->private_key.get();
+                scheme = server_identity->scheme;
+            }
+        } else if (post_handshake_auth) {
+            client_identity = session->get_pha_certificate_response_client_signature_identity();
+            if (client_identity) {
+                pkey = client_identity->private_key.get();
+                scheme = client_identity->scheme;
+            }
+        } else if (main_handshake_client_certificate) {
+            client_identity = session->get_tls13_client_signature_identity();
+            if (client_identity) {
+                pkey = client_identity->private_key.get();
+                scheme = client_identity->scheme;
             }
         } else {
             pkey = tlsadvisor->get_key(session, kid);

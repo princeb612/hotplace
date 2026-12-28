@@ -34,6 +34,37 @@ constexpr char constexpr_certificate_extensions_len[] = "certificate extensions 
 constexpr char constexpr_certificate_extensions[] = "certificate extensions";
 constexpr char constexpr_record_type[] = "record type";
 
+static bool is_valid_tls13_peer_certificate(const binary_t& der, bool leaf) {
+    if (der.empty()) {
+        return false;
+    }
+
+    const unsigned char* cursor = der.data();
+    crypto::X509_ptr certificate(d2i_X509(nullptr, &cursor, static_cast<long>(der.size())));
+    if ((false == static_cast<bool>(certificate)) || (cursor != der.data() + der.size())) {
+        return false;
+    }
+
+    if (leaf) {
+        // RFC 8446 4.4.2.2: TLS 1.3 certificate authentication requires X.509v3.
+        if (2 != X509_get_version(certificate.get())) {
+            return false;
+        }
+
+        // RFC 8446 4.4.2.2: if KeyUsage is present, digitalSignature is required.
+        if (X509_get_ext_by_NID(certificate.get(), NID_key_usage, -1) >= 0) {
+            int critical = -1;
+            std::unique_ptr<ASN1_BIT_STRING, decltype(&ASN1_BIT_STRING_free)> key_usage(
+                static_cast<ASN1_BIT_STRING*>(X509_get_ext_d2i(certificate.get(), NID_key_usage, &critical, nullptr)), ASN1_BIT_STRING_free);
+            if ((false == static_cast<bool>(key_usage)) || (1 != ASN1_BIT_STRING_get_bit(key_usage.get(), 0))) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 tls_handshake_certificate::tls_handshake_certificate(tls_session* session) : tls_handshake(tls_handshake_type_t::certificate, session) {}
 
 tls_handshake_certificate::~tls_handshake_certificate() {}
@@ -247,6 +278,7 @@ return_t tls_handshake_certificate::do_read_body(tls_direction_t dir, const byte
             desc.set_kid(KID_TLS_CLIENT_CERTIFICATE_PUBLIC);
         }
 
+        std::vector<binary_t> peer_certificate_chain;
         uint16 idx = 0;
         size_t cpos = 0;
         while (cpos < certificates_len) {
@@ -315,9 +347,25 @@ return_t tls_handshake_certificate::do_read_body(tls_direction_t dir, const byte
             }
 #endif
 
+            if (is_tls13) {
+                if (false == is_valid_tls13_peer_certificate(cert, 0 == idx)) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::bad_certificate);
+                    reset_session_status_on_failure();
+                    ret = errorcode_t::bad_format;
+                    break;
+                }
+                peer_certificate_chain.emplace_back(cert);
+            }
+
             keydesc kd(desc);
             if (0 == idx) {
-                keychain.load_der(&servercert, cert.data(), cert.size(), std::move(kd));
+                ret = keychain.load_der(&servercert, cert.data(), cert.size(), std::move(kd));
+                if (errorcode_t::success != ret) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::bad_certificate);
+                    reset_session_status_on_failure();
+                    ret = errorcode_t::bad_format;
+                    break;
+                }
             } else {
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
@@ -350,6 +398,11 @@ return_t tls_handshake_certificate::do_read_body(tls_direction_t dir, const byte
             reset_session_status_on_failure();
             ret = errorcode_t::bad_format;
             __leave2_trace(ret);
+        }
+
+        if (is_tls13) {
+            // An empty client Certificate deliberately clears the peer identity.
+            session->set_tls13_peer_certificate_chain(dir, peer_certificate_chain);
         }
 
 #if defined DEBUG
@@ -418,11 +471,11 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
             kid = KID_TLS_CLIENT_CERTIFICATE_PUBLIC;
         }
 
-        const X509* x509 = nullptr;
+        std::vector<const X509*> certificate_chain;
         if (false == _empty_certificate) {
             if ((from_server == dir) && is_tls13) {
                 auto identity = session->get_tls13_server_signature_identity();
-                if (!identity) {
+                if (false == static_cast<bool>(identity)) {
                     ret = tlsadvisor->select_tls13_server_signature_identity(session, identity);
                     if (errorcode_t::success != ret) {
                         session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
@@ -433,13 +486,21 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
                     session->set_tls13_server_signature_identity(identity);
                     identity = session->get_tls13_server_signature_identity();
                 }
-                if (!identity || !identity->certificate) {
+                if ((false == static_cast<bool>(identity)) || (false == static_cast<bool>(identity->certificate))) {
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
                     session->reset_session_status();
                     ret = errorcode_t::handshake_failure;
                     __leave2;
                 }
-                x509 = identity->certificate.get();
+                if (identity->certificate_chain.empty()) {
+                    certificate_chain.emplace_back(identity->certificate.get());
+                } else {
+                    for (const auto& certificate : identity->certificate_chain) {
+                        if (certificate) {
+                            certificate_chain.emplace_back(certificate.get());
+                        }
+                    }
+                }
             } else if ((from_server == dir) && (false == is_tls13)) {
                 tls_signature_identity_t identity;
                 ret = tlsadvisor->select_tls12_server_signature_identity(session, identity);
@@ -449,22 +510,150 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
                     ret = errorcode_t::handshake_failure;
                     __leave2;
                 }
-                x509 = identity.certificate;
+                if (nullptr != identity.certificate) {
+                    certificate_chain.emplace_back(identity.certificate);
+                }
+            } else if (post_handshake_auth && (from_client == dir)) {
+                auto identity = session->get_tls13_pha_client_signature_identity(_request_context);
+                if (false == static_cast<bool>(identity)) {
+                    protection_context request_policy = session->get_tls_protection().get_protection_context();
+                    request_policy.clear_certificate_request_signature_algorithms();
+                    request_policy.clear_certificate_request_certificate_signature_algorithms();
+                    std::vector<tls_sigscheme_t> signature_algorithms;
+                    std::vector<tls_sigscheme_t> certificate_signature_algorithms;
+                    if (false == session->get_certificate_request_signature_algorithms(_request_context, signature_algorithms)) {
+                        // A locally composed response without a retained request policy can only decline.
+                        // Do not turn an empty Certificate into an internal error.
+                        ret = errorcode_t::success;
+                    } else {
+                        // The accessor applies the RFC 9846 fallback to signature_algorithms when
+                        // signature_algorithms_cert was omitted from this CertificateRequest.
+                        session->get_certificate_request_certificate_signature_algorithms(_request_context, certificate_signature_algorithms);
+                        for (const auto& algorithm : signature_algorithms) {
+                            request_policy.add_certificate_request_signature_algorithm(algorithm);
+                        }
+                        for (const auto& algorithm : certificate_signature_algorithms) {
+                            request_policy.add_certificate_request_certificate_signature_algorithm(algorithm);
+                        }
+                        ret = tlsadvisor->select_tls13_client_signature_identity(session, request_policy, identity);
+                        if (errorcode_t::success == ret) {
+                            session->set_tls13_pha_client_signature_identity(_request_context, identity);
+                            identity = session->get_tls13_pha_client_signature_identity(_request_context);
+                        } else if (errorcode_t::handshake_failure == ret) {
+                            // No identity satisfies this request; an empty PHA Certificate is a valid decline.
+                            ret = errorcode_t::success;
+                        } else {
+                            __leave2;
+                        }
+                    }
+                }
+                if (identity) {
+                    if (identity->certificate_chain.empty()) {
+                        certificate_chain.emplace_back(identity->certificate.get());
+                    } else {
+                        for (const auto& certificate : identity->certificate_chain) {
+                            if (certificate) {
+                                certificate_chain.emplace_back(certificate.get());
+                            }
+                        }
+                    }
+                }
+            } else if (main_handshake_client_certificate) {
+                auto identity = session->get_tls13_client_signature_identity();
+                if (false == static_cast<bool>(identity)) {
+                    ret = tlsadvisor->select_tls13_client_signature_identity(session, identity);
+                    if (errorcode_t::success == ret) {
+                        session->set_tls13_client_signature_identity(identity);
+                        identity = session->get_tls13_client_signature_identity();
+                    } else if (errorcode_t::handshake_failure == ret) {
+                        // No CertificateRequest-compatible identity is a normal TLS 1.3 empty-Certificate response.
+                        ret = errorcode_t::success;
+                    } else {
+                        __leave2;
+                    }
+                }
+                if (identity) {
+                    if (identity->certificate_chain.empty()) {
+                        certificate_chain.emplace_back(identity->certificate.get());
+                    } else {
+                        for (const auto& certificate : identity->certificate_chain) {
+                            if (certificate) {
+                                certificate_chain.emplace_back(certificate.get());
+                            }
+                        }
+                    }
+                }
             } else {
-                x509 = tlsadvisor->get_cert(session, kid);
+                const X509* x509 = tlsadvisor->get_cert(session, kid);
+                if (nullptr != x509) {
+                    certificate_chain.emplace_back(x509);
+                }
             }
         }
+
+        if (certificate_chain.empty() && ((false == is_tls13) || (from_server == dir))) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::no_certificate);
+            session->reset_session_status();
+            ret = errorcode_t::missing_certificate;
+            __leave2;
+        }
+
+        crypto_keychain keychain;
         binary_t certificate;
-        if (nullptr == x509) {
-            if ((false == is_tls13) || (from_server == dir)) {
-                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::no_certificate);
-                session->reset_session_status();
-                ret = errorcode_t::missing_certificate;
-                __leave2;
+        binary_t certificate_entries;
+        uint32 certificates_len = 0;
+        for (size_t i = 0; i < certificate_chain.size(); ++i) {
+            binary_t encoded;
+            ret = keychain.write_der(certificate_chain[i], encoded);
+            if (errorcode_t::success != ret) {
+                break;
             }
-        } else {
-            crypto_keychain keychain;
-            keychain.write_der(x509, certificate);
+            if (encoded.empty() || (encoded.size() > 0xffffff)) {
+                ret = errorcode_t::invalid_parameter;
+                break;
+            }
+
+            binary_t extensions;
+            if (is_tls13 && (0 == i)) {
+                ret = get_extensions().write(dir, extensions);
+                if (errorcode_t::success != ret) {
+                    break;
+                }
+                if (extensions.size() > 0xffff) {
+                    ret = errorcode_t::invalid_parameter;
+                    break;
+                }
+            }
+
+            const uint32 encoded_size = static_cast<uint32>(encoded.size());
+            const uint32 extensions_size = static_cast<uint32>(extensions.size());
+            const uint32 entry_size = 3 + encoded_size + (is_tls13 ? (2 + extensions_size) : 0);
+            if ((certificates_len > 0xffffff) || (entry_size > (0xffffff - certificates_len))) {
+                ret = errorcode_t::invalid_parameter;
+                break;
+            }
+            certificates_len += entry_size;
+
+            payload entry;
+            entry << new payload_member(uint24_t(encoded_size), constexpr_certificate_len) << new payload_member(encoded, constexpr_certificate);
+            if (is_tls13) {
+                entry << new payload_member(uint16(extensions_size), true, constexpr_certificate_extensions_len, constexpr_group_tls13);
+            }
+            entry.set_group(constexpr_group_tls13, is_tls13);
+            ret = entry.write(certificate_entries);
+            if (errorcode_t::success != ret) {
+                break;
+            }
+            if (is_tls13 && (false == extensions.empty())) {
+                binary_append(certificate_entries, extensions);
+            }
+            if (0 == i) {
+                certificate = std::move(encoded);
+            }
+        }
+
+        if (errorcode_t::success != ret) {
+            __leave2;
         }
 
 #if defined DEBUG
@@ -480,46 +669,19 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
         }
 #endif
 
-        _certificate_present = (false == certificate.empty());
+        _certificate_present = (false == certificate_chain.empty());
         {
-            binary_t extensions;
-            uint32 certificate_len = t_narrow_cast(certificate.size());
-            uint32 certificates_len = 0;
-            if (false == certificate.empty()) {
-                certificates_len = 3 /* uint24 */ + certificate_len;  // TLS 1.2
-                if (is_tls13) {
-                    ret = get_extensions().write(dir, extensions);
-                    if (errorcode_t::success != ret) {
-                        __leave2;
-                    }
-                    if (extensions.size() > 0xffff) {
-                        ret = errorcode_t::invalid_parameter;
-                        __leave2;
-                    }
-                    uint32 extensions_len = t_narrow_cast(extensions.size());
-                    certificates_len += static_cast<uint32>(sizeof(uint16)) + extensions_len;
-                }
-            }
-
             payload pl;
             pl << new payload_member(uint8(_request_context.size()), constexpr_request_context_len, constexpr_group_tls13)
                << new payload_member(_request_context, constexpr_request_context, constexpr_group_tls13)
                << new payload_member(uint24_t(certificates_len), constexpr_certificates_len);
-            if (false == certificate.empty()) {
-                pl << new payload_member(uint24_t(certificate_len), constexpr_certificate_len) << new payload_member(certificate, constexpr_certificate);
-                if (is_tls13) {
-                    pl << new payload_member(uint16(extensions.size()), true, constexpr_certificate_extensions_len, constexpr_group_tls13);
-                }
-            }
-
             pl.set_group(constexpr_group_tls13, is_tls13);
             ret = pl.write(bin);
             if (errorcode_t::success != ret) {
                 __leave2;
             }
-
-            if (is_tls13 && (false == certificate.empty())) {
-                binary_append(bin, extensions);
+            if (false == certificate_entries.empty()) {
+                binary_append(bin, certificate_entries);
             }
         }
     }

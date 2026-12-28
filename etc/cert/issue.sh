@@ -169,7 +169,7 @@ subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid:always
 EOF
 # root.crt
-openssl x509 -req -days 3650 -in root-${certtype}.csr -signkey root-${certtype}.key -extfile root-${certtype}.ext -out root-${certtype}.crt
+openssl x509 -req ${digest} -days 3650 -in root-${certtype}.csr -signkey root-${certtype}.key -extfile root-${certtype}.ext -out root-${certtype}.crt
 # review root.crt
 openssl x509 -text -in root-${certtype}.crt
 
@@ -203,7 +203,7 @@ DNS.2 = localhost
 IP.1 = 127.0.0.1
 EOF
 # server.crt
-openssl x509 -req -days 365 -in server-${certtype}.csr -extfile server-${certtype}.ext -CA root-${certtype}.crt -CAkey root-${certtype}.key -CAcreateserial -out server-${certtype}.crt
+openssl x509 -req ${digest} -days 365 -in server-${certtype}.csr -extfile server-${certtype}.ext -CA root-${certtype}.crt -CAkey root-${certtype}.key -CAcreateserial -out server-${certtype}.crt
 # review server.crt
 openssl x509 -noout -text -in server-${certtype}.crt
 # verify

@@ -21,18 +21,26 @@ class gpt_oauth_client_auth_fixture {
 };
 
 return_t register_oauth_client(http_router& router, const std::string& client_id) {
-    std::list<std::string> scope;
+    std::list<std::string> scope = {"read", "write"};
     return router.get_authenticate_resolver().get_oauth2_credentials().insert(client_id, "gpt-client-secret", "gpt-user", "gpt-client-auth", "", scope);
 }
 
+bool request_has_form_client_id(http_request* request, const std::string& client_id) {
+    if (nullptr == request) return false;
+    const std::string body = request->get_content();
+    const std::string parameter = "client_id=" + client_id;
+    size_t position = body.find(parameter);
+    if (std::string::npos == position) return false;
+    const size_t end = position + parameter.size();
+    return (end == body.size()) || ('&' == body[end]);
+}
+
 return_t open_client_credentials_request(http_request& request, const std::string& client_id) {
-    return_t ret = request.open("POST /auth/token HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    if (errorcode_t::success == ret) {
-        skey_value& kv = request.get_http_uri().get_query_keyvalue();
-        kv.set("grant_type", "client_credentials");
-        kv.set("client_id", client_id);
-    }
-    return ret;
+    const std::string body = "grant_type=client_credentials&client_id=" + client_id + "&scope=read";
+    std::string message =
+        "POST /auth/token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+        body;
+    return request.open(message);
 }
 
 void configure_client_credentials_endpoint(http_router& router, bool configure_authentication) {
@@ -47,6 +55,60 @@ void configure_client_credentials_endpoint(http_router& router, bool configure_a
 }  // namespace
 
 void testcase_gpt_http_oauth_client_authentication() {
+    {
+        const char* name = "Client Credentials authenticates the registered OAuth client secret without a separate Basic store";
+        _test_case.begin(name);
+        gpt_oauth_client_auth_fixture fixture;
+        const std::string client_id = "gpt-oauth-client-builtin";
+        return_t ret = register_oauth_client(fixture.router, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "register the confidential OAuth client");
+        configure_client_credentials_endpoint(fixture.router, false);
+        ret = open_client_credentials_request(fixture.request, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare the token request");
+        fixture.request.get_http_header().add("Authorization", "Basic " + base64_encode(client_id + ":gpt-client-secret"));
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "route the token request");
+        _test_case.assert(200 == fixture.response.status_code(), name, "the registered OAuth secret authenticates the client");
+        const char* body = fixture.response.content();
+        _test_case.assert((nullptr != body) && (std::string::npos != std::string(body).find("access_token")), name, "the authenticated client receives an access token");
+    }
+
+    {
+        const char* name = "Client Credentials rejects a wrong registered OAuth client secret";
+        _test_case.begin(name);
+        gpt_oauth_client_auth_fixture fixture;
+        const std::string client_id = "gpt-oauth-client-wrong-secret";
+        return_t ret = register_oauth_client(fixture.router, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "register the confidential OAuth client");
+        configure_client_credentials_endpoint(fixture.router, false);
+        ret = open_client_credentials_request(fixture.request, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare the token request");
+        fixture.request.get_http_header().add("Authorization", "Basic " + base64_encode(client_id + ":wrong-secret"));
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "route the invalid credential request");
+        _test_case.assert(401 == fixture.response.status_code(), name, "a wrong OAuth client secret is rejected");
+        const char* body = fixture.response.content();
+        _test_case.assert((nullptr != body) && (std::string::npos != std::string(body).find(R"("error":"invalid_client")")), name,
+                          "the failure identifies invalid_client");
+        _test_case.assert((nullptr == body) || (std::string::npos == std::string(body).find("access_token")), name, "no token is issued");
+    }
+
+    {
+        const char* name = "Client Credentials rejects a public client without a registered secret";
+        _test_case.begin(name);
+        gpt_oauth_client_auth_fixture fixture;
+        const std::string client_id = "gpt-oauth-public-client";
+        std::list<std::string> scope = {"read"};
+        return_t ret = fixture.router.get_authenticate_resolver().get_oauth2_credentials().insert(client_id, "", "gpt-user", "public-client", "", scope);
+        _test_case.assert(errorcode_t::success == ret, name, "register a secretless public client");
+        configure_client_credentials_endpoint(fixture.router, false);
+        ret = open_client_credentials_request(fixture.request, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare the token request");
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "route the public-client request");
+        _test_case.assert(401 == fixture.response.status_code(), name, "a public client cannot use Client Credentials");
+    }
+
     {
         const char* name = "Client Credentials grant is rejected when token-endpoint authentication is not configured";
         _test_case.begin(name);
@@ -72,7 +134,7 @@ void testcase_gpt_http_oauth_client_authentication() {
     }
 
     {
-        const char* name = "Configuring authentication after apply does not leave Client Credentials unprotected";
+        const char* name = "OAuth client-secret authentication remains effective when route authentication is configured after apply";
         _test_case.begin(name);
 
         gpt_oauth_client_auth_fixture fixture;
@@ -86,14 +148,14 @@ void testcase_gpt_http_oauth_client_authentication() {
 
         ret = open_client_credentials_request(fixture.request, client_id);
         _test_case.assert(errorcode_t::success == ret, name, "prepare the Client Credentials request");
-        fixture.request.get_http_header().add("Authorization", "Basic Z3B0LW9hdXRoLWNsaWVudC1sYXRlLWF1dGg6Z3B0LWNsaWVudC1zZWNyZXQ=");
+        fixture.request.get_http_header().add("Authorization", "Basic " + base64_encode(client_id + ":gpt-client-secret"));
 
         ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
         _test_case.assert(errorcode_t::success == ret, name, "route the token request");
-        _test_case.assert(401 == fixture.response.status_code(), name, "late configuration cannot bypass the missing route authentication provider");
+        _test_case.assert(200 == fixture.response.status_code(), name, "the OAuth registration authenticates independently of the late route-level provider");
         const char* body = fixture.response.content();
-        _test_case.assert((nullptr != body) && (std::string::npos != std::string(body).find(R"("error":"invalid_client")")), name,
-                          "the dispatcher retains the fail-closed invalid_client response");
+        _test_case.assert((nullptr != body) && (std::string::npos != std::string(body).find("access_token")), name,
+                          "the registered OAuth client receives its access token");
     }
 
     {
@@ -131,8 +193,8 @@ void testcase_gpt_http_oauth_client_authentication() {
         configure_client_credentials_endpoint(fixture.router, true);
         fixture.router.get_authenticate_resolver().basic_resolver([&](http_authentication_provider*, network_session*, http_request* request, http_response*) -> bool {
             const std::string presented = request->get_http_header().get("Authorization");
-            const std::string requested_client = request->get_http_uri().get_query_keyvalue().get("client_id");
-            return (authorization == presented) && (client_id == requested_client);
+            const bool requested_client_matches = request_has_form_client_id(request, client_id);
+            return (authorization == presented) && requested_client_matches;
         });
 
         ret = open_client_credentials_request(fixture.request, client_id);
@@ -161,8 +223,8 @@ void testcase_gpt_http_oauth_client_authentication() {
         configure_client_credentials_endpoint(fixture.router, true);
         fixture.router.get_authenticate_resolver().basic_resolver([&](http_authentication_provider*, network_session*, http_request* request, http_response*) -> bool {
             const std::string presented = request->get_http_header().get("Authorization");
-            const std::string requested = request->get_http_uri().get_query_keyvalue().get("client_id");
-            return (authorization == presented) && (authenticated_client == requested);
+            const bool requested_client_matches = request_has_form_client_id(request, authenticated_client);
+            return (authorization == presented) && requested_client_matches;
         });
 
         ret = open_client_credentials_request(fixture.request, requested_client);

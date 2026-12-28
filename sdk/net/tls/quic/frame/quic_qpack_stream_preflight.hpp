@@ -3,8 +3,8 @@
  * @file   quic_qpack_stream_preflight.hpp
  * @brief  Internal QPACK instruction-boundary checks for HTTP/3 stream input.
  */
-#ifndef __HOTPLACE_SDK_NET_TLS_QUIC_QPACK_STREAM_PREFLIGHT__
-#define __HOTPLACE_SDK_NET_TLS_QUIC_QPACK_STREAM_PREFLIGHT__
+#ifndef __HOTPLACE_SDK_NET_TLS_QUIC_QUICQPACKSTREAMPREFLIGHT__
+#define __HOTPLACE_SDK_NET_TLS_QUIC_QUICQPACKSTREAMPREFLIGHT__
 
 #include <hotplace/sdk/base/nostd/binary.hpp>
 #include <hotplace/sdk/net/http/http3/types.hpp>

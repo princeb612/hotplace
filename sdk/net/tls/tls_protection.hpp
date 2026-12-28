@@ -76,6 +76,8 @@ class HOTPLACE_NET_API protection_context {
     /** Add a peer/local capability to the corresponding negotiation collection. */
     protection_context& add_cipher_suite(uint16 cs);
     protection_context& add_signature_algorithm(tls_sigscheme_t sa);
+    protection_context& add_certificate_signature_algorithm(tls_sigscheme_t sa);
+    protection_context& add_certificate_request_certificate_signature_algorithm(tls_sigscheme_t sa);
     protection_context& add_supported_group(tls_group_t sg);
     protection_context& add_supported_version(tls_version_t sv);
     protection_context& add_ec_point_format(uint8 epf);
@@ -94,8 +96,11 @@ class HOTPLACE_NET_API protection_context {
     void clear_cipher_suites();
     void clear_signature_algorithms();
     void set_signature_algorithms_offered(bool offered);
+    void clear_certificate_signature_algorithms();
+    void set_certificate_signature_algorithms_offered(bool offered);
     void add_certificate_request_signature_algorithm(tls_sigscheme_t sa);
     void clear_certificate_request_signature_algorithms();
+    void clear_certificate_request_certificate_signature_algorithms();
     void clear_supported_groups();
     void clear_supported_versions();
     void clear_ec_point_formats();
@@ -137,28 +142,38 @@ class HOTPLACE_NET_API protection_context {
     tls_sigscheme_t select_signature_algorithm(crypto_kty_t kty, uint32 nid, bool tls13);
     tls_sigscheme_t select_certificate_request_signature_algorithm(crypto_kty_t kty, uint32 nid, bool tls13);
     bool has_signature_algorithms() const;
+    bool has_certificate_signature_algorithms() const;
+    bool has_certificate_request_certificate_signature_algorithms() const;
     bool has_certificate_request_signature_algorithms() const;
     bool is_signature_algorithm_offered(tls_sigscheme_t scheme) const;
+    bool is_certificate_signature_algorithm_offered(tls_sigscheme_t scheme) const;
+    bool is_certificate_request_certificate_signature_algorithm_offered(tls_sigscheme_t scheme) const;
     bool is_certificate_request_signature_algorithm_offered(tls_sigscheme_t scheme) const;
     bool is_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13, bool allow_unsupported = false) const;
+    bool is_certificate_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
     bool is_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
+    bool is_certificate_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
     bool is_certificate_request_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
+    bool is_certificate_request_certificate_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const;
     tls_group_t get0_keyshare_group();
 
     void clear();
 
    protected:
    private:
-    std::list<uint16> _cipher_suites;                                      // tls_handshake_client_hello
-    std::list<tls_sigscheme_t> _signature_algorithms;                      // ClientHello signature_algorithms offer
-    bool _signature_algorithms_offered;                                    // presence of the current ClientHello extension
-    std::set<uint16> _client_hello_extension_types;                        // exact extension types in the current ClientHello
-    bool _client_hello_extension_offer_observed;                           // distinguishes an empty offer from no parsed/generated ClientHello
-    std::list<tls_sigscheme_t> _certificate_request_signature_algorithms;  // CertificateRequest signature_algorithms offer
-    std::list<tls_group_t> _supported_groups;                              // tls_extension_supported_groups
-    std::list<tls_version_t> _supported_versions;                          // tls_extension_client_supported_versions
-    std::list<uint8> _ec_point_formats;                                    // tls_extension_ec_point_formats
-    std::list<tls_group_t> _keyshare_groups;                               // tls_extension_type_t::key_share
+    std::list<uint16> _cipher_suites;                                                  // tls_handshake_client_hello
+    std::list<tls_sigscheme_t> _signature_algorithms;                                  // ClientHello signature_algorithms offer
+    std::list<tls_sigscheme_t> _certificate_signature_algorithms;                      // ClientHello signature_algorithms_cert offer
+    bool _certificate_signature_algorithms_offered;                                    // presence of the ClientHello certificate-signature extension
+    bool _signature_algorithms_offered;                                                // presence of the current ClientHello extension
+    std::set<uint16> _client_hello_extension_types;                                    // exact extension types in the current ClientHello
+    bool _client_hello_extension_offer_observed;                                       // distinguishes an empty offer from no parsed/generated ClientHello
+    std::list<tls_sigscheme_t> _certificate_request_signature_algorithms;              // CertificateRequest signature_algorithms offer
+    std::list<tls_sigscheme_t> _certificate_request_certificate_signature_algorithms;  // CertificateRequest signature_algorithms_cert offer
+    std::list<tls_group_t> _supported_groups;                                          // tls_extension_supported_groups
+    std::list<tls_version_t> _supported_versions;                                      // tls_extension_client_supported_versions
+    std::list<uint8> _ec_point_formats;                                                // tls_extension_ec_point_formats
+    std::list<tls_group_t> _keyshare_groups;                                           // tls_extension_type_t::key_share
     std::set<tls_group_t> _keyshare_set;
     uint16 _cipher_suite;
 };

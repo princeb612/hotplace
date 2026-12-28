@@ -16,7 +16,8 @@ const char* gpt_digest_directive_nonce_count = "00000001";
 const char* gpt_digest_directive_cnonce = "0123456789abcdef";
 
 std::string gpt_digest_directive_response(const std::string& realm, const std::string& method, const std::string& uri, const std::string& nonce,
-                                          const std::string& algorithm, const std::string& qop, const std::string& nc, const std::string& cnonce) {
+                                          const std::string& algorithm, const std::string& qop, const std::string& nc, const std::string& cnonce,
+                                          const std::string& entity_body = std::string()) {
     rfc2617_digest digest_a1;
     rfc2617_digest digest_a2;
     rfc2617_digest digest_response;
@@ -28,8 +29,12 @@ std::string gpt_digest_directive_response(const std::string& realm, const std::s
         ha1 = digest_a1.get();
     }
 
-    digest_a2.add(method).add(":").add(uri).digest(algorithm);
-    const std::string ha2 = digest_a2.get();
+    digest_a2.add(method).add(":").add(uri);
+    if ("auth-int" == qop) {
+        rfc2617_digest entity_digest;
+        digest_a2.add(":").add(entity_digest.add(entity_body).digest(algorithm).get());
+    }
+    const std::string ha2 = digest_a2.digest(algorithm).get();
 
     digest_response.add(ha1).add(":").add(nonce);
     if (false == qop.empty()) {
@@ -65,7 +70,9 @@ class gpt_http_digest_directive_fixture {
         return (errorcode_t::success == http_header::to_keyvalue(challenge, parameters)) && (false == parameters.get("qop").empty());
     }
 
-    bool authenticate(const std::string& qop, const std::string& nc, const std::string& cnonce, bool include_nc = true, bool include_cnonce = true) {
+    bool authenticate(const std::string& qop, const std::string& nc, const std::string& cnonce, bool include_nc = true, bool include_cnonce = true,
+                      bool use_legacy_response_formula = false, const std::string& request_algorithm = std::string(), bool include_algorithm = true,
+                      bool mixed_case_directives = false, const std::string& entity_body = std::string()) {
         if (false == ready()) {
             return false;
         }
@@ -80,19 +87,40 @@ class gpt_http_digest_directive_fixture {
         const std::string nonce = challenge_parameters.get("nonce");
         const std::string opaque = challenge_parameters.get("opaque");
         const std::string uri = "/digest/directives";
-        const std::string response_value = gpt_digest_directive_response(_provider.get_realm(), _request.get_method(), uri, nonce, _algorithm, qop, nc, cnonce);
+        if (false == entity_body.empty()) {
+            _request.add_content(entity_body.data(), entity_body.size());
+        }
+        const std::string response_qop = use_legacy_response_formula ? std::string() : qop;
+        const std::string response_value =
+            gpt_digest_directive_response(_provider.get_realm(), _request.get_method(), uri, nonce, _algorithm, response_qop, nc, cnonce, entity_body);
+        const std::string algorithm = request_algorithm.empty() ? _algorithm : request_algorithm;
+
+        const char* username_key = mixed_case_directives ? "UsErNaMe" : "username";
+        const char* realm_key = mixed_case_directives ? "ReAlM" : "realm";
+        const char* nonce_key = mixed_case_directives ? "NoNcE" : "nonce";
+        const char* uri_key = mixed_case_directives ? "UrI" : "uri";
+        const char* response_key = mixed_case_directives ? "ReSpOnSe" : "response";
+        const char* opaque_key = mixed_case_directives ? "OpAqUe" : "opaque";
+        const char* algorithm_key = mixed_case_directives ? "AlGoRiThM" : "algorithm";
+        const char* qop_key = mixed_case_directives ? "QoP" : "qop";
+        const char* nc_key = mixed_case_directives ? "Nc" : "nc";
+        const char* cnonce_key = mixed_case_directives ? "CnOnCe" : "cnonce";
 
         basic_stream authorization;
-        authorization << "Digest username=\"" << gpt_digest_directive_username << "\", realm=\"" << _provider.get_realm() << "\", nonce=\"" << nonce << "\", uri=\""
-                      << uri << "\", response=\"" << response_value << "\", opaque=\"" << opaque << "\", algorithm=" << _algorithm;
+        authorization << "Digest " << username_key << "=\"" << gpt_digest_directive_username << "\", " << realm_key << "=\"" << _provider.get_realm() << "\", "
+                      << nonce_key << "=\"" << nonce << "\", " << uri_key << "=\"" << uri << "\", " << response_key << "=\"" << response_value << "\", " << opaque_key
+                      << "=\"" << opaque << "\"";
+        if (include_algorithm && (false == algorithm.empty())) {
+            authorization << ", " << algorithm_key << "=" << algorithm;
+        }
         if (false == qop.empty()) {
-            authorization << ", qop=" << qop;
+            authorization << ", " << qop_key << "=" << qop;
         }
         if (include_nc) {
-            authorization << ", nc=" << nc;
+            authorization << ", " << nc_key << "=" << nc;
         }
         if (include_cnonce) {
-            authorization << ", cnonce=\"" << cnonce << "\"";
+            authorization << ", " << cnonce_key << "=\"" << cnonce << "\"";
         }
 
         _request.get_http_header().clear().add("Authorization", authorization.c_str());
@@ -124,6 +152,115 @@ void testcase_gpt_http_digest_directives() {
             _test_case.assert(true == fixture.authenticate("auth", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce), name,
                               "the complete qop=auth directive set authenticates");
         }
+    }
+
+    {
+        const char* name = "Digest Authorization directive names are case-insensitive";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture;
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and Digest challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(
+                true == fixture.authenticate("auth", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce, true, true, false, std::string(), true, true), name,
+                "mixed-case auth-param names resolve to the same Digest directives");
+        }
+    }
+
+    {
+        const char* name = "Digest qop rejects a value not advertised by the challenge";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture;
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and Digest challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(false == fixture.authenticate("auth-conf", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce, true, true, true), name,
+                              "an unadvertised qop cannot fall through to the legacy no-qop digest formula");
+        }
+    }
+
+    {
+        const char* name = "Digest qop rejects auth-int when the challenge advertises only auth";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture("SHA-256", "auth");
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and auth-only Digest challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(false == fixture.authenticate("auth-int", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce), name,
+                              "the selected qop must be one of the challenge's advertised alternatives");
+        }
+    }
+
+    {
+        const char* name = "Digest auth-int hashes the complete binary entity body";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture("SHA-256", "auth-int");
+        std::string entity_body("a");
+        entity_body.push_back('\0');
+        entity_body.push_back('b');
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and auth-int-only challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(true == fixture.authenticate("auth-int", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce, true, true, false, std::string(),
+                                                           true, false, entity_body),
+                              name, "the response digest includes every entity-body octet, including an embedded NUL");
+        }
+    }
+
+    {
+        const char* name = "Digest qop is required when the challenge advertises qop-options";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture;
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and qop-advertising challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(false == fixture.authenticate("", "", "", false, false, true), name,
+                              "a client cannot switch to the legacy no-qop formula after the server advertised qop-options");
+        }
+    }
+
+    {
+        const char* name = "Digest algorithm rejects a value that differs from the challenge";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture("SHA-256");
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and SHA-256 challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(false == fixture.authenticate("auth", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce, true, true, false, "MD5"), name,
+                              "the response digest cannot claim MD5 when the challenge selected SHA-256");
+        }
+    }
+
+    {
+        const char* name = "Digest algorithm omission uses the MD5 default and cannot satisfy a SHA-256 challenge";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture("SHA-256");
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and SHA-256 challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(
+                false == fixture.authenticate("auth", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce, true, true, false, std::string(), false), name,
+                "an omitted Authorization algorithm defaults to MD5 rather than inheriting SHA-256 silently");
+        }
+    }
+
+    {
+        const char* name = "Digest omitted algorithm retains the RFC default when the challenge also uses MD5";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture("MD5");
+        _test_case.assert(true == fixture.ready(), name, "fresh request, session and MD5 challenge are prepared");
+        if (true == fixture.ready()) {
+            _test_case.assert(
+                true == fixture.authenticate("auth", gpt_digest_directive_nonce_count, gpt_digest_directive_cnonce, true, true, false, std::string(), false), name,
+                "the omitted Authorization algorithm resolves to the MD5 algorithm selected by the challenge");
+        }
+    }
+
+    {
+        const char* name = "Digest rejects an unsupported configured algorithm instead of falling back to MD5";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture("SHA-1");
+        _test_case.assert(false == fixture.ready(), name, "an unsupported algorithm cannot produce an acceptable Digest challenge");
+    }
+
+    {
+        const char* name = "Digest challenge rejects unsupported qop options";
+        _test_case.begin(name);
+        gpt_http_digest_directive_fixture fixture("SHA-256", "auth-conf");
+        _test_case.assert(false == fixture.ready(), name, "the provider must not advertise a qop value it cannot verify");
     }
 
     {
@@ -214,37 +351,22 @@ void testcase_gpt_http_digest_directives() {
     }
 
     {
-        const char* name = "Digest no-qop rejects a non-hexadecimal nonce-count when supplied";
-        _test_case.begin(name);
-        gpt_http_digest_directive_fixture fixture;
-        _test_case.assert(true == fixture.ready(), name, "fresh request, session and qop-advertising challenge are prepared");
-        if (true == fixture.ready()) {
-            _test_case.assert(false == fixture.authenticate("", "0000000g", gpt_digest_directive_cnonce, true, true), name,
-                              "an optional nonce-count still uses the eight-digit hexadecimal syntax");
-        }
-    }
-
-    {
-        const char* name = "Digest -sess no-qop response requires cnonce when qop-options were advertised";
+        const char* name = "Digest -sess response cannot omit qop after the challenge advertised qop-options";
         _test_case.begin(name);
         gpt_http_digest_directive_fixture fixture("SHA-256-sess");
         _test_case.assert(true == fixture.ready(), name, "fresh request, session and qop-advertising challenge are prepared");
         if (true == fixture.ready()) {
             _test_case.assert(true == fixture.challenge_advertises_qop(), name, "the challenge advertises qop-options");
-            _test_case.assert(true == fixture.authenticate("", "", gpt_digest_directive_cnonce, false, true), name,
-                              "the -sess A1 calculation uses cnonce even when the response selects no qop");
+            _test_case.assert(false == fixture.authenticate("", "", gpt_digest_directive_cnonce, false, true, true), name,
+                              "a -sess client must still select one of the advertised qop values");
         }
     }
 
     {
-        const char* name = "Digest -sess no-qop response rejects a missing cnonce";
+        const char* name = "Digest challenge rejects a -sess algorithm without qop-options";
         _test_case.begin(name);
-        gpt_http_digest_directive_fixture fixture("SHA-256-sess");
-        _test_case.assert(true == fixture.ready(), name, "fresh request, session and qop-advertising challenge are prepared");
-        if (true == fixture.ready()) {
-            _test_case.assert(true == fixture.challenge_advertises_qop(), name, "the challenge advertises qop-options");
-            _test_case.assert(false == fixture.authenticate("", "", "", false, false), name, "the -sess A1 calculation cannot use an empty cnonce");
-        }
+        gpt_http_digest_directive_fixture fixture("SHA-256-sess", "");
+        _test_case.assert(false == fixture.ready(), name, "a -sess algorithm cannot be configured with the no-qop compatibility profile");
     }
 
     {

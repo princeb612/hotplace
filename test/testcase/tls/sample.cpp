@@ -19,9 +19,41 @@
 
 #include "sample.hpp"
 
+
 test_case _test_case;
 t_shared_instance<logger> _logger;
 t_shared_instance<t_cmdline_t<OPTION>> _cmdline;
+
+static return_t load_root_certificate(const char* file, const char* kid) {
+    hotplace::crypto::crypto_keychain keychain;
+    return keychain.load_file(&hotplace::net::tls_advisor::get_instance()->get_certs(), hotplace::crypto::key_certfile, file,
+                              hotplace::crypto::keydesc(kid, hotplace::crypto::crypto_use_t::use_sig));
+}
+
+static void load_root_certificates() {
+    return_t ret = load_root_certificate("root-rsa.crt", "TLS-ROOT-RSA");
+    _test_case.test(ret, __FUNCTION__, "load RSA root certificate");
+
+    ret = load_root_certificate("root-rsapss.crt", "TLS-ROOT-RSAPSS");
+    _test_case.test(ret, __FUNCTION__, "load RSA-PSS root certificate");
+
+    ret = load_root_certificate("root-ecdsa.crt", "TLS-ROOT-ECDSA");
+    _test_case.test(ret, __FUNCTION__, "load ECDSA root certificate");
+
+    ret = load_root_certificate("root-p-384.crt", "TLS-ROOT-P384");
+    _test_case.test(ret, __FUNCTION__, "load P-384 root certificate");
+
+    ret = load_root_certificate("root-okp.crt", "TLS-ROOT-OKP");
+    _test_case.test(ret, __FUNCTION__, "load EdDSA root certificate");
+
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+    ret = load_root_certificate("root-mldsa.crt", "TLS-ROOT-MLDSA");
+    _test_case.test(ret, __FUNCTION__, "load ML-DSA root certificate");
+
+    ret = load_root_certificate("root-slhdsa.crt", "TLS-ROOT-SLHDSA");
+    _test_case.test(ret, __FUNCTION__, "load SLH-DSA root certificate");
+#endif
+}
 
 return_t dump_record(const char* text, tls_session* session, tls_direction_t dir, const binary_t& bin, bool expect) {
     return_t ret = errorcode_t::success;
@@ -238,12 +270,17 @@ int main(int argc, char** argv) {
 
             testcase_pre_master_secret();  // https://github.com/syncsynchalt/illustrated-tls13/captures/
 
+            load_root_certificates();
+
             load_certificate("server-rsa.crt", "server-rsa.key", nullptr);
             load_certificate("server-rsapss.crt", "server-rsapss.key", nullptr);
             load_certificate("server-ecdsa.crt", "server-ecdsa.key", nullptr);
+            load_certificate("server-p-384.crt", "server-p-384.key", nullptr);
             load_certificate("server-eddsa.crt", "server-eddsa.key", nullptr);
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
             load_certificate("server-mldsa.crt", "server-mldsa.key", nullptr);
             load_certificate("server-slhdsa.crt", "server-slhdsa.key", nullptr);
+#endif
 
             testcase_tls12_aead();
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L

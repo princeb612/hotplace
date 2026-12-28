@@ -65,6 +65,72 @@ void testcase_gpt_http_authentication() {
     }
 
     {
+        const char* name = "Basic authentication rejects repeated Authorization fields";
+        _test_case.begin(name);
+
+        gpt_http_authentication_fixture fixture;
+        http_authentication_resolver resolver;
+        bool resolver_invoked = false;
+        resolver.basic_resolver([&](http_authentication_provider*, network_session*, http_request*, http_response*) -> bool {
+            resolver_invoked = true;
+            return true;
+        });
+        basic_authentication_provider provider("gpt-basic");
+        return_t ret = fixture.request.open("GET / HTTP/1.1");
+        _test_case.assert(errorcode_t::success == ret, name, "request fixture is prepared independently");
+        fixture.request.get_http_header().append("Authorization", "Basic dXNlcjpwYXNzd29yZA==");
+        fixture.request.get_http_header().append("Authorization", "Bearer duplicate");
+
+        const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(false == authenticated, name, "multiple Authorization field lines are rejected");
+        _test_case.assert(false == resolver_invoked, name, "Basic resolver is not invoked for repeated fields");
+    }
+
+    {
+        const char* name = "Digest authentication rejects repeated Authorization fields";
+        _test_case.begin(name);
+
+        gpt_http_authentication_fixture fixture;
+        http_authentication_resolver resolver;
+        bool resolver_invoked = false;
+        resolver.digest_resolver([&](http_authentication_provider*, network_session*, http_request*, http_response*) -> bool {
+            resolver_invoked = true;
+            return true;
+        });
+        digest_access_authentication_provider provider("gpt-digest");
+        return_t ret = fixture.request.open("GET / HTTP/1.1");
+        _test_case.assert(errorcode_t::success == ret, name, "request fixture is prepared independently");
+        fixture.request.get_http_header().append("Authorization", "Digest username=\"study-user\"");
+        fixture.request.get_http_header().append("Authorization", "Basic ZHVtbXk6ZHVtbXk=");
+
+        const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(false == authenticated, name, "multiple Authorization field lines are rejected");
+        _test_case.assert(false == resolver_invoked, name, "Digest resolver is not invoked for repeated fields");
+    }
+
+    {
+        const char* name = "Bearer authentication rejects repeated Authorization fields";
+        _test_case.begin(name);
+
+        gpt_http_authentication_fixture fixture;
+        http_authentication_resolver resolver;
+        bool resolver_invoked = false;
+        resolver.bearer_resolver([&](http_authentication_provider*, network_session*, http_request*, http_response*) -> bool {
+            resolver_invoked = true;
+            return true;
+        });
+        bearer_authentication_provider provider("gpt-bearer");
+        return_t ret = fixture.request.open("GET / HTTP/1.1");
+        _test_case.assert(errorcode_t::success == ret, name, "request fixture is prepared independently");
+        fixture.request.get_http_header().append("Authorization", "Bearer access-token");
+        fixture.request.get_http_header().append("Authorization", "Basic duplicate");
+
+        const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(false == authenticated, name, "multiple Authorization field lines are rejected");
+        _test_case.assert(false == resolver_invoked, name, "Bearer resolver is not invoked for repeated fields");
+    }
+
+    {
         const char* name = "Bearer authentication scheme is ASCII case-insensitive";
         _test_case.begin(name);
 

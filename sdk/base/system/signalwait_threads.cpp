@@ -75,8 +75,10 @@ return_t signalwait_threads::create() {
             _container.emplace(thread_rt.get(), thread_rt.get());
             ret = thread_obj->start(); /* CreateThread, pthread_create here */
             if (errorcode_t::success == ret) {
+#if defined DEBUG
                 threadid_t tid = thread_obj->gettid();
                 thread_info* thread_context = thread_rt.get();
+#endif
                 /*
                  * Transfer ownership immediately after successful start. No
                  * later diagnostic operation may unwind into a local thread
@@ -154,7 +156,9 @@ return_t signalwait_threads::join_signaled() {
      */
     thread_info* thread_context = nullptr;
     thread* thread = nullptr;
+#if defined DEBUG
     threadid_t tid = 0;
+#endif
     for (;;) {
         {
             critical_section_guard guard(_lock);
@@ -162,7 +166,9 @@ return_t signalwait_threads::join_signaled() {
                 if (item.second->is_ready()) {
                     thread_context = item.second;
                     thread = thread_context->get_thread();
+#if defined DEBUG
                     tid = thread->gettid();
+#endif
                     break;
                 }
             }
@@ -198,7 +204,9 @@ return_t signalwait_threads::join_signaled() {
 
     return_t callback_result = errorcode_t::unexpected;
     bool result_ready = thread->get_result(&callback_result);
+#if defined DEBUG
     void* thread_context_address = static_cast<void*>(thread_context);
+#endif
     {
         critical_section_guard guard(_lock);
         auto iter = _container.find(thread_context);

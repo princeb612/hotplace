@@ -16,6 +16,7 @@
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_alps.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_compress_certificate.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_cookie.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_early_data.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_ec_point_formats.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_encrypted_client_hello.hpp>
@@ -27,6 +28,7 @@
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_renegotiation_info.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_session_ticket.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms_cert.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_sni.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_status_request.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_supported_groups.hpp>
@@ -82,6 +84,9 @@ tls_extension* tls_extension_builder::build() {
             } break;
             case tls_extension_type_t::signature_algorithms: /* 0x000d */ {
                 extension = new tls_extension_signature_algorithms(handshake);
+            } break;
+            case tls_extension_type_t::signature_algorithms_cert: /* 0x0032 */ {
+                extension = new tls_extension_signature_algorithms_cert(handshake);
             } break;
             case tls_extension_type_t::application_layer_protocol_negotiation: /* 0x0010 */ {
                 extension = new tls_extension_alpn(handshake);
@@ -143,10 +148,13 @@ tls_extension* tls_extension_builder::build() {
                 extension = new tls_extension_unknown(get_type(), handshake);
             } break;
 
+            case tls_extension_type_t::cookie: /* 0x002c */ {
+                extension = new tls_extension_cookie(handshake);
+            } break;
+
             case tls_extension_type_t::certificate_authorities:      /* 0x002f */
             case tls_extension_type_t::client_certificate_type:      /* 0x0013 */
             case tls_extension_type_t::client_certificate_url:       /* 0x0002 */
-            case tls_extension_type_t::cookie:                       /* 0x002c */
             case tls_extension_type_t::encrypt_then_mac:             /* 0x0016 */
             case tls_extension_type_t::extended_master_secret:       /* 0x0017 */
             case tls_extension_type_t::heartbeat:                    /* 0x000f */
@@ -156,7 +164,6 @@ tls_extension* tls_extension_builder::build() {
             case tls_extension_type_t::padding:                      /* 0x0015 */
             case tls_extension_type_t::post_handshake_auth:          /* 0x0031 */
             case tls_extension_type_t::server_certificate_type:      /* 0x0014 */
-            case tls_extension_type_t::signature_algorithms_cert:    /* 0x0032 */
             case tls_extension_type_t::signed_certificate_timestamp: /* 0x0012 */
             case tls_extension_type_t::tlmsp:                        /* 0x0024 */
             case tls_extension_type_t::use_srtp:                     /* 0x000e */

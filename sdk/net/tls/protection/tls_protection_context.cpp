@@ -21,7 +21,8 @@
 namespace hotplace {
 namespace net {
 
-protection_context::protection_context() : _signature_algorithms_offered(false), _client_hello_extension_offer_observed(false), _cipher_suite(0) {}
+protection_context::protection_context()
+    : _certificate_signature_algorithms_offered(false), _signature_algorithms_offered(false), _client_hello_extension_offer_observed(false), _cipher_suite(0) {}
 
 return_t protection_context::negotiate(tls_session* session, tls_version_t minspec, tls_version_t maxspec, uint16& cs, tls_version_t& tlsver) {
     return_t ret = errorcode_t::success;
@@ -108,6 +109,16 @@ protection_context& protection_context::add_signature_algorithm(tls_sigscheme_t 
     return *this;
 }
 
+protection_context& protection_context::add_certificate_signature_algorithm(tls_sigscheme_t sa) {
+    _certificate_signature_algorithms.push_back(sa);
+    return *this;
+}
+
+protection_context& protection_context::add_certificate_request_certificate_signature_algorithm(tls_sigscheme_t sa) {
+    _certificate_request_certificate_signature_algorithms.push_back(sa);
+    return *this;
+}
+
 protection_context& protection_context::add_supported_group(tls_group_t sg) {
     _supported_groups.push_back(sg);
     return *this;
@@ -161,9 +172,18 @@ void protection_context::clear_signature_algorithms() {
 
 void protection_context::set_signature_algorithms_offered(bool offered) { _signature_algorithms_offered = offered; }
 
+void protection_context::clear_certificate_signature_algorithms() {
+    _certificate_signature_algorithms.clear();
+    _certificate_signature_algorithms_offered = false;
+}
+
+void protection_context::set_certificate_signature_algorithms_offered(bool offered) { _certificate_signature_algorithms_offered = offered; }
+
 void protection_context::add_certificate_request_signature_algorithm(tls_sigscheme_t sa) { _certificate_request_signature_algorithms.push_back(sa); }
 
 void protection_context::clear_certificate_request_signature_algorithms() { _certificate_request_signature_algorithms.clear(); }
+
+void protection_context::clear_certificate_request_certificate_signature_algorithms() { _certificate_request_certificate_signature_algorithms.clear(); }
 
 void protection_context::clear_supported_groups() { _supported_groups.clear(); }
 
@@ -244,7 +264,9 @@ void protection_context::clear() {
     _client_hello_extension_offer_observed = false;
     clear_cipher_suites();
     clear_signature_algorithms();
+    clear_certificate_signature_algorithms();
     clear_certificate_request_signature_algorithms();
+    clear_certificate_request_certificate_signature_algorithms();
     clear_supported_groups();
     clear_supported_versions();
     clear_ec_point_formats();
@@ -639,10 +661,15 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         }
 
         auto client_hello_signature_algorithms = other._signature_algorithms;
+        auto client_hello_certificate_signature_algorithms = other._certificate_signature_algorithms;
         auto certificate_request_signature_algorithms = other._certificate_request_signature_algorithms;
+        auto certificate_request_certificate_signature_algorithms = other._certificate_request_certificate_signature_algorithms;
         _signature_algorithms = client_hello_signature_algorithms;
         _signature_algorithms_offered = other._signature_algorithms_offered;
+        _certificate_signature_algorithms = client_hello_certificate_signature_algorithms;
+        _certificate_signature_algorithms_offered = other._certificate_signature_algorithms_offered;
         _certificate_request_signature_algorithms = certificate_request_signature_algorithms;
+        _certificate_request_certificate_signature_algorithms = certificate_request_certificate_signature_algorithms;
     }
     __finally2 {}
 #if defined DEBUG
@@ -709,8 +736,21 @@ tls_sigscheme_t protection_context::select_signature_algorithm(crypto_kty_t kty,
 
 bool protection_context::has_signature_algorithms() const { return _signature_algorithms_offered; }
 
+bool protection_context::has_certificate_signature_algorithms() const { return _certificate_signature_algorithms_offered; }
+
+bool protection_context::has_certificate_request_certificate_signature_algorithms() const {
+    return false == _certificate_request_certificate_signature_algorithms.empty();
+}
+
 bool protection_context::is_signature_algorithm_offered(tls_sigscheme_t scheme) const {
     return _signature_algorithms_offered && (_signature_algorithms.end() != std::find(_signature_algorithms.begin(), _signature_algorithms.end(), scheme));
+}
+
+bool protection_context::is_certificate_signature_algorithm_offered(tls_sigscheme_t scheme) const {
+    if (_certificate_signature_algorithms_offered) {
+        return _certificate_signature_algorithms.end() != std::find(_certificate_signature_algorithms.begin(), _certificate_signature_algorithms.end(), scheme);
+    }
+    return is_signature_algorithm_offered(scheme);
 }
 
 tls_sigscheme_t protection_context::select_certificate_request_signature_algorithm(crypto_kty_t kty, uint32 nid, bool tls13) {
@@ -727,6 +767,14 @@ bool protection_context::has_certificate_request_signature_algorithms() const { 
 bool protection_context::is_certificate_request_signature_algorithm_offered(tls_sigscheme_t scheme) const {
     return _certificate_request_signature_algorithms.end() !=
            std::find(_certificate_request_signature_algorithms.begin(), _certificate_request_signature_algorithms.end(), scheme);
+}
+
+bool protection_context::is_certificate_request_certificate_signature_algorithm_offered(tls_sigscheme_t scheme) const {
+    if (false == _certificate_request_certificate_signature_algorithms.empty()) {
+        return _certificate_request_certificate_signature_algorithms.end() !=
+               std::find(_certificate_request_certificate_signature_algorithms.begin(), _certificate_request_certificate_signature_algorithms.end(), scheme);
+    }
+    return is_certificate_request_signature_algorithm_offered(scheme);
 }
 
 bool protection_context::is_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13, bool allow_unsupported) const {
@@ -752,12 +800,40 @@ bool protection_context::is_signature_algorithm_compatible(tls_sigscheme_t schem
     return true;
 }
 
+bool protection_context::is_certificate_signature_algorithm_compatible(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const {
+    auto advisor = crypto_advisor::get_instance();
+    auto hint = advisor->hintof_sigscheme(scheme);
+    if (nullptr == hint || (0 == (tls_flag_support & hint->flags)) || hint->kty != kty) {
+        return false;
+    }
+    // TLS 1.3 permits RSA PKCS#1 v1.5 for certificate signatures, but not for CertificateVerify.
+    bool scheme_binds_curve = (tls13 || sig_category_t::ecdsa != hint->category);
+    if (nid && hint->nid && scheme_binds_curve &&
+        (sig_category_t::ecdsa == hint->category || sig_category_t::brainpool == hint->category || sig_category_t::eddsa == hint->category ||
+         sig_category_t::mldsa == hint->category || sig_category_t::slhdsa == hint->category) &&
+        hint->nid != nid) {
+        return false;
+    }
+    if (tls13 && hash_algorithm_t::sha1 == hint->dgst) {
+        return false;
+    }
+    return true;
+}
+
 bool protection_context::is_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const {
     return is_signature_algorithm_offered(scheme) && is_signature_algorithm_compatible(scheme, kty, nid, tls13);
 }
 
+bool protection_context::is_certificate_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const {
+    return is_certificate_signature_algorithm_offered(scheme) && is_certificate_signature_algorithm_compatible(scheme, kty, nid, tls13);
+}
+
 bool protection_context::is_certificate_request_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const {
     return is_certificate_request_signature_algorithm_offered(scheme) && is_signature_algorithm_compatible(scheme, kty, nid, tls13);
+}
+
+bool protection_context::is_certificate_request_certificate_signature_algorithm_allowed(tls_sigscheme_t scheme, crypto_kty_t kty, uint32 nid, bool tls13) const {
+    return is_certificate_request_certificate_signature_algorithm_offered(scheme) && is_certificate_signature_algorithm_compatible(scheme, kty, nid, tls13);
 }
 
 }  // namespace net

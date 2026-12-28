@@ -558,6 +558,7 @@ enum class tls_secret_t : uint16 {
     stateless_reset_token = (TLS_SECRET_USERCONTEXT | 0x35),                  //
     client_hello_psk_identities = (TLS_SECRET_USERCONTEXT | 0x36),            // RFC 8446 4.1.2: original PSK identity order across HRR
     client_hello_psk_modes = (TLS_SECRET_USERCONTEXT | 0x37),                 // RFC 8446 4.1.2: original psk_key_exchange_modes extension
+    tls13_hrr_cookie = (TLS_SECRET_USERCONTEXT | 0x39),                       // RFC 9846 4.3.2: Cookie carried from HRR into ClientHello2
 };
 
 /**

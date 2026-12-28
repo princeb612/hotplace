@@ -158,7 +158,9 @@ HOTPLACE_NET_API hash_algorithm_t algof_mac(const tls_cipher_suite_t* info);
 declare_tls_resource(quic_packet_type_code, uint8);
 
 class tls_session;
+class protection_context;
 struct tls13_server_signature_identity_t;
+struct tls13_client_signature_identity_t;
 
 /**
  * @brief Server authentication identity selected for a TLS 1.2 handshake.
@@ -279,6 +281,11 @@ class HOTPLACE_NET_API tls_advisor {
     return_t select_tls12_server_signature_identity(tls_session* session, tls_signature_identity_t& identity);
     /** Select and pin one TLS 1.3 server identity matching the peer's offered SignatureSchemes. */
     return_t select_tls13_server_signature_identity(tls_session* session, std::shared_ptr<const tls13_server_signature_identity_t>& identity);
+    /** Select and pin a TLS 1.3 client identity matching the received CertificateRequest policy. */
+    return_t select_tls13_client_signature_identity(tls_session* session, std::shared_ptr<const tls13_client_signature_identity_t>& identity);
+    /** Select a TLS 1.3 client identity against one request-scoped PHA policy context. */
+    return_t select_tls13_client_signature_identity(tls_session* session, protection_context& context,
+                                                    std::shared_ptr<const tls13_client_signature_identity_t>& identity);
 
     /**
      * @brief Configure the locally enabled TLS cipher-suite list.

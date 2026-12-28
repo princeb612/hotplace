@@ -119,6 +119,21 @@ class t_expirable {
         return ret;
     }
 
+    template <typename PREDICATE_T>
+    return_t remove_if(PREDICATE_T predicate, token_handler_t handler = nullptr) {
+        for (auto iter = _expires.begin(); iter != _expires.end();) {
+            if (predicate(iter->second)) {
+                if (handler) {
+                    handler(iter->second);
+                }
+                iter = _expires.erase(iter);
+            } else {
+                ++iter;
+            }
+        }
+        return errorcode_t::success;
+    }
+
     virtual return_t expire(token_handler_t handler = nullptr) {
         return_t ret = errorcode_t::success;
         datetime dt;
@@ -127,8 +142,8 @@ class t_expirable {
         time_t now = ts.tv_sec;
 
         for (auto iter = _expires.begin(); iter != _expires.end();) {
-            if (now > iter->first) {
-                // past
+            if (now >= iter->first) {
+                // expired
                 if (handler) {
                     handler(iter->second);
                 }
@@ -221,11 +236,13 @@ class t_expirable_tokens : t_expirable<OBJECT_T> {
  */
 class HOTPLACE_NET_API access_token_t {
    public:
-    access_token_t(const std::string& client_id, const std::string& accesstoken, const std::string& refreshtoken, uint16 expire);
+    access_token_t(const std::string& client_id, const std::string& accesstoken, const std::string& refreshtoken, const std::string& scope, uint16 expire);
 
     std::string access_token() const;
     std::string refresh_token() const;
     std::string client_id() const;
+    std::string scope() const;
+    bool has_scope(const std::string& scope) const;
     bool expired();
     time_t expire_time();
 
@@ -236,6 +253,7 @@ class HOTPLACE_NET_API access_token_t {
     std::string _client_id;
     std::string _access_token;
     std::string _refresh_token;
+    std::string _scope;
     datetime _time;
     uint16 _expire;
 
@@ -287,6 +305,16 @@ class HOTPLACE_NET_API oauth2_credentials {
      * @brief   check
      */
     return_t check(const std::string& client_id, const std::string& redirect_uri);
+    /** @brief Determine whether a registered client has a confidential-client secret. */
+    return_t is_confidential_client(const std::string& client_id, bool& confidential);
+    /** @brief Verify a presented secret against the registered OAuth client secret. */
+    return_t authenticate_client(const std::string& client_id, const std::string& client_secret);
+    /** @brief Validate a non-empty requested scope against the client's registered allow-list. */
+    return_t validate_scope(const std::string& client_id, const std::string& scope);
+    /** @brief Retrieve the granted scope set associated with a live access token. */
+    return_t get_scope(const std::string& access_token, std::string& scope);
+    /** @brief Test whether a live access token contains the requested scope token. */
+    bool has_scope(const std::string& access_token, const std::string& scope);
 
     /**
      * @brief   list of client_id
@@ -297,10 +325,21 @@ class HOTPLACE_NET_API oauth2_credentials {
     return_t grant_code(std::string& code, uint16 expire = 10 * 60);
     /** @brief Issue a code bound to the authorizing client and its registered redirect URI. */
     return_t grant_code(std::string& code, const std::string& client_id, const std::string& redirect_uri, uint16 expire = 10 * 60);
+    /** @brief Issue a code bound to a client/redirect pair and an optional RFC 7636 PKCE challenge. */
+    return_t grant_code(std::string& code, const std::string& client_id, const std::string& redirect_uri, const std::string& code_challenge,
+                        const std::string& code_challenge_method, uint16 expire = 10 * 60);
+    /** @brief Issue an authorization code bound to the approved scope set and optional PKCE challenge. */
+    return_t grant_code(std::string& code, const std::string& client_id, const std::string& redirect_uri, const std::string& scope, const std::string& code_challenge,
+                        const std::string& code_challenge_method, uint16 expire = 10 * 60);
     /** @brief Check whether a code exists and is still live; this does not redeem it. */
     return_t verify_grant_code(const std::string& code);
     /** @brief Atomically validate the code binding and consume a successful redemption. */
     return_t consume_grant_code(const std::string& code, const std::string& client_id, const std::string& redirect_uri);
+    /** @brief Validate PKCE and atomically consume a bound authorization code. */
+    return_t consume_grant_code(const std::string& code, const std::string& client_id, const std::string& redirect_uri, const std::string& code_verifier);
+    /** @brief Validate and consume a code, returning the scope approved during authorization. */
+    return_t consume_grant_code(const std::string& code, const std::string& client_id, const std::string& redirect_uri, const std::string& code_verifier,
+                                std::string& scope);
     return_t expire_grant_codes();
     return_t clear_grant_codes();
 
@@ -314,11 +353,16 @@ class HOTPLACE_NET_API oauth2_credentials {
     return_t grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, uint16 expire = 60 * 60);
     /** @brief Issue an access token and optionally a refresh token for the selected grant profile. */
     return_t grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, uint16 expire, bool issue_refresh_token);
+    /** @brief Issue a token pair carrying the already validated scope set. */
+    return_t grant(std::string& access_token, std::string& refresh_token, const std::string& client_id, const std::string& scope, uint16 expire,
+                   bool issue_refresh_token);
     /**
      * @brief   Revoke an access token and its associated token state.
      * @param[in] access_token - (const std::string&)
      */
     return_t revoke(const std::string& access_token);
+    /** @brief Revoke an access or refresh token only when it belongs to the supplied client identifier. */
+    return_t revoke_token(const std::string& token, const std::string& client_id, const std::string& token_type_hint = std::string());
     /**
      * @brief   validate
      * @param[in] access_token - (const std::string&)
@@ -335,6 +379,9 @@ class HOTPLACE_NET_API oauth2_credentials {
     /** @brief Rotate a refresh token only when it belongs to the supplied client identifier. */
     return_t refresh(std::string& next_access_token, std::string& next_refresh_token, const std::string& refresh_token, const std::string& client_id,
                      uint16 expire = 60 * 60);
+    /** @brief Rotate a refresh token while preserving or narrowing its previously granted scope. */
+    return_t refresh(std::string& next_access_token, std::string& next_refresh_token, const std::string& refresh_token, const std::string& client_id,
+                     const std::string& requested_scope, uint16 expire);
 
     void revoke_if_expired();
 
@@ -389,12 +436,18 @@ class HOTPLACE_NET_API oauth2_credentials {
     struct grant_code_t {
         std::string client_id;
         std::string redirect_uri;
+        std::string code_challenge;
+        std::string code_challenge_method;
+        std::string scope;
         time_t expires_at = 0;
     };
     std::map<std::string, grant_code_t> _grant_codes;
 
     t_tokens<std::string, access_token_t*> _access_tokens;
     t_tokens<std::string, access_token_t*> _refresh_tokens;
+    // Retain invalidated refresh-token values so public-client reuse can revoke the active token family.
+    std::map<std::string, std::string> _refresh_token_families;        // refresh token -> family identifier
+    std::map<std::string, std::string> _refresh_family_access_tokens;  // family identifier -> active access token
     t_expirable<access_token_t*> _expirable;
 };
 

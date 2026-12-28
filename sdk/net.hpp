@@ -245,6 +245,7 @@
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_alps.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_compress_certificate.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_cookie.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_early_data.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_ec_point_formats.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_encrypted_client_hello.hpp>
@@ -256,6 +257,7 @@
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_renegotiation_info.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_session_ticket.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms_cert.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_sni.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_status_request.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_supported_groups.hpp>

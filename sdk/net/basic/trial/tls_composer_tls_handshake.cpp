@@ -189,7 +189,29 @@ return_t tls_composer::do_tls_client_handshake_flight(unsigned wto, bool tls12_r
                     ret = errorcode_t::bad_request;
                     __leave2_trace(ret);
                 }
-                client_certificate_present = (nullptr != client_certificate) && (nullptr != client_private_key);
+
+                if ((nullptr != client_certificate) && (nullptr != client_private_key)) {
+                    auto identity = session->get_tls13_client_signature_identity();
+                    if (false == static_cast<bool>(identity)) {
+                        ret = tlsadvisor->select_tls13_client_signature_identity(session, identity);
+                        if (errorcode_t::success == ret) {
+                            session->set_tls13_client_signature_identity(identity);
+                            identity = session->get_tls13_client_signature_identity();
+                        } else if (errorcode_t::handshake_failure == ret) {
+                            // A configured identity that does not satisfy the request policy is omitted.
+                            ret = errorcode_t::success;
+                        } else {
+                            __leave2_trace(ret);
+                        }
+                    }
+                    if (identity) {
+                        if ((false == static_cast<bool>(identity->certificate)) || (false == static_cast<bool>(identity->private_key))) {
+                            ret = errorcode_t::invalid_parameter;
+                            __leave2_trace(ret);
+                        }
+                        client_certificate_present = true;
+                    }
+                }
             }
 
             builder.set(dir).construct().add(&records, tls_content_type_t::change_cipher_spec, session).set_protected(true);

@@ -122,6 +122,70 @@ void testcase_gpt_http_header_fields() {
     }
 
     {
+        const char* name = "HTTP/2 preserves repeated Authorization fields and all supported schemes reject them";
+        _test_case.begin(name);
+
+        http2_session session;
+        http2_protocol protocol;
+        hpack_dynamic_table client_request_encoder;
+        hpack_stream request_encoder;
+        request_encoder.set_dyntable(&client_request_encoder)
+            .set_encode_flags(hpack_indexing | hpack_huffman)
+            .encode_header(":method", "GET")
+            .encode_header(":scheme", "https")
+            .encode_header(":path", "/protected")
+            .encode_header(":authority", "example.test")
+            .encode_header("authorization", "Basic dXNlcjpwYXNz")
+            .encode_header("authorization", "Bearer duplicate");
+
+        http2_frame_headers request_headers;
+        request_headers.set_flags(h2_flag_end_headers | h2_flag_end_stream).set_stream_id(1);
+        request_headers.set_fragment(request_encoder.get_binary());
+        request_headers.set_hpack_dyntable(&client_request_encoder);
+        binary_t request_wire;
+        request_headers.write(request_wire);
+
+        http_request* request = nullptr;
+        binary_t control_frames;
+        const return_t ret = protocol.consume(&session, request_wire.data(), request_wire.size(), &request, control_frames);
+        const auto authorization_fields = request ? request->get_http_header().get_all("authorization") : std::vector<std::string>();
+
+        naive_tcp_server_socket socket;
+        network_session auth_session(&socket);
+        http_authentication_resolver resolver;
+        bool resolver_invoked = false;
+        bool digest_resolver_invoked = false;
+        bool bearer_resolver_invoked = false;
+        resolver.basic_resolver([&](http_authentication_provider*, network_session*, http_request*, http_response*) -> bool {
+            resolver_invoked = true;
+            return true;
+        });
+        resolver.digest_resolver([&](http_authentication_provider*, network_session*, http_request*, http_response*) -> bool {
+            digest_resolver_invoked = true;
+            return true;
+        });
+        resolver.bearer_resolver([&](http_authentication_provider*, network_session*, http_request*, http_response*) -> bool {
+            bearer_resolver_invoked = true;
+            return true;
+        });
+        basic_authentication_provider basic_provider("gpt-basic");
+        digest_access_authentication_provider digest_provider("gpt-digest");
+        bearer_authentication_provider bearer_provider("gpt-bearer");
+        http_response response;
+        const bool basic_authenticated = request && resolver.resolve(&basic_provider, &auth_session, request, &response);
+        const bool digest_authenticated = request && resolver.resolve(&digest_provider, &auth_session, request, &response);
+        const bool bearer_authenticated = request && resolver.resolve(&bearer_provider, &auth_session, request, &response);
+        const bool rejected = (errorcode_t::success == ret) && (nullptr != request) && (2 == authorization_fields.size()) && (false == basic_authenticated) &&
+                              (false == digest_authenticated) && (false == bearer_authenticated) && (false == resolver_invoked) && (false == digest_resolver_invoked) &&
+                              (false == bearer_resolver_invoked);
+        if (request) {
+            request->release();
+        }
+
+        _test_case.assert(rejected, name, "HTTP/2 retains both field occurrences and rejects the ambiguous credential before resolver dispatch");
+    }
+
+    {
         const std::string original = "HTTP repeated content coding";
         binary_t gzip_encoded;
         binary_t deflate_encoded;

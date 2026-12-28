@@ -22,6 +22,7 @@
 #include <hotplace/sdk/io/basic/payload.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_alpn.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_cookie.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_pre_shared_key.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_psk_key_exchange_modes.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_session_ticket.hpp>
@@ -252,6 +253,7 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         // A new ClientHello replaces the prior TLS 1.2 signature offer. Preserve it across HRR.
         if (tls_flow_t::hello_retry_request != protection.get_flow()) {
             protection.get_protection_context().set_signature_algorithms_offered(false);
+            protection.get_protection_context().clear_certificate_signature_algorithms();
         }
         if (false == protection.is_kindof_tls1_3()) {
             // A fresh TLS 1.2 handshake/renegotiation must not activate a
@@ -304,6 +306,7 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         if (false == after_hrr) {
             // Do not let a selected_group from an earlier retry leak into a new handshake.
             session->get_session_info(from_server).get_keyvalue().set(session_key_share_group, t_underlying(tls_group_t::unknown));
+            session->get_session_info(from_server).get_keyvalue().remove(session_hrr);
         }
         early_data_state.set(session_early_data_offered, 0);
         early_data_state.set(session_early_data_limit, 0);
@@ -333,6 +336,9 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
             }
         }
         auto& secrets = protection.get_secrets();
+        if ((session_type_t::tls != session->get_type()) || (tls_flow_t::hello_retry_request != protection.get_flow())) {
+            secrets.erase_secure(tls_secret_t::tls13_hrr_cookie);
+        }
         // auto session_type = session->get_type();
         auto session_status = session->get_session_status();
 
@@ -742,7 +748,13 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
                 session->clear_session_status(session_status_server_hello);
 
                 auto& tlskey = protection.get_key();
-                tlskey.erase(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC);  // client_hello key_share
+                uint16 retry_group = t_narrow_cast(session->get_session_info(from_server).get_keyvalue().get(session_key_share_group));
+                if (static_cast<uint16>(tls_group_t::unknown) != retry_group) {
+                    // A key_share HRR replaces the original client public share.
+                    tlskey.erase(KID_TLS_CLIENTHELLO_KEYSHARE_PUBLIC);
+                }
+                // Cookie-only HRR leaves key_share unchanged; retain the
+                // ClientHello1 public share and its private key for ClientHello2.
                 tlskey.erase(KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC);  // server_hello key_share
             } break;
             case tls_flow_t::renegotiation: {
@@ -1817,6 +1829,16 @@ return_t tls_handshake_client_hello::do_read_body(tls_direction_t dir, const byt
             __leave2_trace(ret);
         }
 
+        if ((session_type_t::tls == session->get_type()) && (from_client == dir) && (tls_flow_t::hello_retry_request == protection.get_flow())) {
+            const binary_t& expected_cookie = secrets.get(tls_secret_t::tls13_hrr_cookie);
+            if ((false == expected_cookie.empty()) && (nullptr == get_extensions().get(tls_extension_type_t::cookie))) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::missing_extension);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2_trace(ret);
+            }
+        }
+
         if (tls_flow_t::renegotiation == protection.get_flow()) {
             // RFC 5746: TLS_EMPTY_RENEGOTIATION_INFO_SCSV is only valid in an
             // initial ClientHello. During renegotiation it is a fatal
@@ -1988,6 +2010,32 @@ return_t tls_handshake_client_hello::do_write_body(tls_direction_t dir, binary_t
             }
         }
 
+        if ((from_client == dir) && (session_type_t::tls == session->get_type()) && (tls_flow_t::hello_retry_request == protection.get_flow())) {
+            const binary_t& expected_cookie = secrets.get(tls_secret_t::tls13_hrr_cookie);
+            auto cookie_extension = static_cast<tls_extension_cookie*>(get_extensions().get(tls_extension_type_t::cookie));
+            if (false == expected_cookie.empty()) {
+                if (nullptr == cookie_extension) {
+                    get_extensions().add(tls_extension_type_t::cookie, dir, this, [&](tls_extension* extension) -> return_t {
+                        static_cast<tls_extension_cookie*>(extension)->set_cookie(expected_cookie);
+                        return errorcode_t::success;
+                    });
+                    ret = get_extensions().get_returncode();
+                    if (errorcode_t::success != ret) {
+                        __leave2_trace(ret);
+                    }
+                    cookie_extension = static_cast<tls_extension_cookie*>(get_extensions().get(tls_extension_type_t::cookie));
+                }
+                if ((nullptr == cookie_extension) || (cookie_extension->get_cookie() != expected_cookie)) {
+                    ret = errorcode_t::invalid_parameter;
+                    __leave2_trace(ret);
+                }
+            } else if (nullptr != cookie_extension) {
+                // An HRR without Cookie does not authorize ClientHello2 to add one.
+                ret = errorcode_t::invalid_parameter;
+                __leave2_trace(ret);
+            }
+        }
+
         auto ext_psk_offer = get_extensions().get(tls_extension_type_t::pre_shared_key);
         // tls_extensions::write omits PSK and early_data when preprocessing
         // has selected a full handshake (one_rtt). Validate the PSK offer
@@ -1995,9 +2043,15 @@ return_t tls_handshake_client_hello::do_write_body(tls_direction_t dir, binary_t
         // leave its configured extension object attached to this ClientHello.
         if ((nullptr != ext_psk_offer) && (tls_flow_t::one_rtt != protection.get_flow())) {
             auto ext_psk_modes = get_extensions().get(tls_extension_type_t::psk_key_exchange_modes);
-            auto last_extension = get_extensions().getat(get_extensions().size() - 1);
-            if ((nullptr == ext_psk_modes) || (0 == static_cast<tls_extension_psk_key_exchange_modes*>(ext_psk_modes)->get_modes()) || (nullptr == last_extension) ||
-                (tls_extension_type_t::pre_shared_key != last_extension->get_type())) {
+            tls_extension* last_non_cookie_extension = nullptr;
+            for (size_t i = 0; i < get_extensions().size(); ++i) {
+                auto extension = get_extensions().getat(i);
+                if (extension && (tls_extension_type_t::cookie != extension->get_type())) {
+                    last_non_cookie_extension = extension;
+                }
+            }
+            if ((nullptr == ext_psk_modes) || (0 == static_cast<tls_extension_psk_key_exchange_modes*>(ext_psk_modes)->get_modes()) ||
+                (ext_psk_offer != last_non_cookie_extension)) {
                 ret = errorcode_t::bad_format;
                 __leave2_trace(ret);
             }

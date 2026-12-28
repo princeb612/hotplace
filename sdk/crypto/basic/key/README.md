@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1162                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -81,7 +81,7 @@ The mode determines how input is loaded; it does not name a cryptographic algori
 
 The parameter sets differ by family. RSA uses integer components such as `n`, `e`, and optional private/CRT values; DH and DSA use public/private and domain parameters; EC uses curve identity and public/private components; OKP uses raw key material; and octet keys hold symmetric key bytes. Decoding text into bytes and constructing a valid algorithm key are separate operations.
 
-The PEM loader scans for public keys and private keys rather than promising exactly one key per input. However, it ignores the return status from each `cryptokey->add()` and returns its initial success status after the loops; a failed or duplicate insertion can therefore be reported as success. It also forwards the same rvalue `keydesc` inside the public-key loop, so only the first parsed public key is guaranteed to receive the original description; later entries can receive moved-from metadata. The certificate loader parses one X.509 certificate, extracts its public key, and can retain the certificate alongside that key. The DER path attempts private-key decoding and then certificate decoding with public-key extraction; it is not a general parser for every ASN.1 object. File helpers route mapped file contents through the same buffer-based load path.
+The PEM loader scans for public keys and private keys rather than promising exactly one key per input. However, it ignores the return status from each `cryptokey->add()` and returns its initial success status after the loops; a failed or duplicate insertion can therefore be reported as success. It also forwards the same rvalue `keydesc` inside the public-key loop, so only the first parsed public key is guaranteed to receive the original description; later entries can receive moved-from metadata. The certificate loader accepts a PEM sequence containing one or more X.509 certificates. It parses the complete sequence into a temporary key store before changing the destination; malformed trailing data rejects the input without committing parsed entries. Certificates within one input are all retained, including entries sharing the same KID and public-key NID. A later `load_cert()` call replaces pre-existing destination entries matching each incoming KID/NID/usage, while preserving other algorithms and all certificates from the current input. Each certificate is stored with its extracted public key. The DER path attempts private-key decoding and then certificate decoding with public-key extraction; it is not a general parser for every ASN.1 object. File helpers route mapped file contents through the same buffer-based load path.
 
 The output path is narrower than the general format-loading interface: `write()` currently dispatches only `key_pemfile`; `write_pem()` does not use its `flag` parameter; and `write_der()` serializes an `X509` certificate rather than a general `EVP_PKEY` DER key.
 

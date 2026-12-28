@@ -10,8 +10,8 @@
 namespace {
 
 return_t register_oauth2_token_client(http_router& router, const std::string& client_id, const std::string& redirect_uri) {
-    std::list<std::string> scope;
-    return router.get_authenticate_resolver().get_oauth2_credentials().insert(client_id, "gpt-client-secret", "gpt-user", "gpt-study-app", redirect_uri, scope);
+    std::list<std::string> scope = {"read", "write"};
+    return router.get_authenticate_resolver().get_oauth2_credentials().insert(client_id, "", "gpt-user", "gpt-study-app", redirect_uri, scope);
 }
 
 return_t open_oauth_token_request(http_request& request, const std::string& grant_type) {
@@ -22,7 +22,7 @@ return_t open_oauth_token_request(http_request& request, const std::string& gran
     return ret;
 }
 
-void assert_oauth2_success_response(http_response& response, const char* name, bool expect_refresh_token) {
+void assert_oauth2_success_response(http_response& response, const char* name, bool expect_refresh_token, const std::string& expected_scope = "") {
     _test_case.assert(200 == response.status_code(), name, "successful grant returns HTTP 200");
     _test_case.assert(std::string("application/json") == response.content_type(), name, "successful grant returns a JSON response");
     _test_case.assert(std::string("no-store") == response.get_http_header().get("Cache-Control"), name, "Cache-Control no-store is preserved");
@@ -64,6 +64,12 @@ void assert_oauth2_success_response(http_response& response, const char* name, b
             _test_case.assert(nullptr == refresh_token, name, "Client Credentials response omits refresh_token");
         }
 
+        json_t* scope = json_object_get(root, "scope");
+        if (expected_scope.empty()) {
+            _test_case.assert(nullptr == scope, name, "an empty scope is not fabricated in the token response");
+        } else {
+            _test_case.assert(json_is_string(scope) && expected_scope == json_string_value(scope), name, "the token response reports the granted scope");
+        }
         _test_case.assert(nullptr == json_object_get(root, "expire_in"), name, "the misspelled expire_in field is absent");
         _test_case.assert(nullptr == json_object_get(root, "example_parameter"), name, "the placeholder example_parameter is absent");
         _test_case.assert(nullptr == json_object_get(root, "error"), name, "a successful response has no OAuth error field");
@@ -85,7 +91,7 @@ void testcase_gpt_http_oauth_token_response() {
         _test_case.assert(errorcode_t::success == ret, name, "register the authorization-code client");
 
         std::string code;
-        ret = router.get_authenticate_resolver().get_oauth2_credentials().grant_code(code, client_id, redirect_uri, 60);
+        ret = router.get_authenticate_resolver().get_oauth2_credentials().grant_code(code, client_id, redirect_uri, "read", "", "", 60);
         _test_case.assert(errorcode_t::success == ret, name, "issue a code bound to the registered client and redirect URI");
 
         http_request request;
@@ -99,11 +105,11 @@ void testcase_gpt_http_oauth_token_response() {
         http_response response;
         oauth2_authorization_code_grant_provider provider;
         provider.token_handler(nullptr, &request, &response, &router);
-        assert_oauth2_success_response(response, name, true);
+        assert_oauth2_success_response(response, name, true, "read");
     }
 
     {
-        const char* name = "Password grant emits the successful token response schema";
+        const char* name = "Password grant is rejected as unsupported";
         _test_case.begin(name);
 
         http_router router;
@@ -124,7 +130,9 @@ void testcase_gpt_http_oauth_token_response() {
         http_response response;
         oauth2_resource_owner_password_credentials_grant_provider provider;
         provider.token_handler(nullptr, &request, &response, &router);
-        assert_oauth2_success_response(response, name, true);
+        _test_case.assert(400 == response.status_code(), name, "the deprecated password grant is rejected");
+        _test_case.assert((nullptr != response.content()) && (std::string::npos != std::string(response.content()).find("unsupported_grant_type")), name,
+                          "the endpoint returns unsupported_grant_type");
     }
 
     {
@@ -141,10 +149,56 @@ void testcase_gpt_http_oauth_token_response() {
         ret = open_oauth_token_request(request, "client_credentials");
         _test_case.assert(errorcode_t::success == ret, name, "open an HTTP/1.1 token request");
         request.get_http_uri().get_query_keyvalue().set("client_id", client_id);
+        request.get_http_uri().get_query_keyvalue().set("scope", "read");
 
         http_response response;
         oauth2_client_credentials_grant_provider provider;
         provider.token_handler(nullptr, &request, &response, &router);
-        assert_oauth2_success_response(response, name, false);
+        assert_oauth2_success_response(response, name, false, "read");
+    }
+    {
+        const char* name = "Client Credentials grant rejects an omitted scope";
+        _test_case.begin(name);
+
+        http_router router;
+        const std::string client_id = "gpt-token-client-missing-scope";
+        const std::string redirect_uri = "https://credentials.example/callback";
+        return_t ret = register_oauth2_token_client(router, client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the client allow-list");
+        http_request request;
+        ret = open_oauth_token_request(request, "client_credentials");
+        _test_case.assert(errorcode_t::success == ret, name, "open the Client Credentials request");
+        request.get_http_uri().get_query_keyvalue().set("client_id", client_id);
+
+        http_response response;
+        oauth2_client_credentials_grant_provider provider;
+        provider.token_handler(nullptr, &request, &response, &router);
+        _test_case.assert(400 == response.status_code(), name, "missing scope is rejected");
+        _test_case.assert((nullptr != response.content()) && (std::string::npos != std::string(response.content()).find("invalid_scope")), name,
+                          "the response identifies invalid_scope");
+    }
+
+    {
+        const char* name = "Client Credentials grant rejects a scope outside the registration allow-list";
+        _test_case.begin(name);
+
+        http_router router;
+        const std::string client_id = "gpt-token-client-unregistered-scope";
+        const std::string redirect_uri = "https://credentials.example/callback";
+        return_t ret = register_oauth2_token_client(router, client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the client allow-list");
+        http_request request;
+        ret = open_oauth_token_request(request, "client_credentials");
+        _test_case.assert(errorcode_t::success == ret, name, "open the Client Credentials request");
+        skey_value& kv = request.get_http_uri().get_query_keyvalue();
+        kv.set("client_id", client_id);
+        kv.set("scope", "admin");
+
+        http_response response;
+        oauth2_client_credentials_grant_provider provider;
+        provider.token_handler(nullptr, &request, &response, &router);
+        _test_case.assert(400 == response.status_code(), name, "an unregistered scope is rejected");
+        _test_case.assert((nullptr != response.content()) && (std::string::npos != std::string(response.content()).find("invalid_scope")), name,
+                          "the response identifies invalid_scope");
     }
 }

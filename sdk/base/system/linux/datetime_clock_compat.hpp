@@ -1,8 +1,7 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
-#ifndef __HOTPLACE_SDK_BASE_SYSTEM_DATETIME_CLOCK_COMPAT__
-#define __HOTPLACE_SDK_BASE_SYSTEM_DATETIME_CLOCK_COMPAT__
+#ifndef __HOTPLACE_SDK_BASE_SYSTEM_DATETIMECLOCKCOMPAT__
+#define __HOTPLACE_SDK_BASE_SYSTEM_DATETIMECLOCKCOMPAT__
 
-#if defined __linux__
 #include <errno.h>
 #include <sys/time.h>
 #include <time.h>
@@ -49,6 +48,5 @@ static inline return_t datetime_linux_clock_gettime(int clockid, struct timespec
 
 }  // namespace detail
 }  // namespace hotplace
-#endif
 
 #endif

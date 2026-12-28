@@ -44,7 +44,9 @@ return_t tls_extension_signature_algorithms::do_postprocess(tls_direction_t dir)
     switch (handshake->get_type()) {
         case tls_handshake_type_t::client_hello: {
             protection_context.clear_signature_algorithms();
+            protection_context.clear_certificate_signature_algorithms();
             protection_context.clear_certificate_request_signature_algorithms();
+            protection_context.clear_certificate_request_certificate_signature_algorithms();
             for (const auto& alg : _algorithms) {
                 protection_context.add_signature_algorithm(alg);
             }

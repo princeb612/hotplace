@@ -5,7 +5,7 @@ build_msvc
 include
 lib
 redist
-etc/cert/root*
+etc/cert/root*.der
 etc/cert/*.csr
 etc/cert/*-encrypted.key
 etc/cert/*.ext

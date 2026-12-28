@@ -555,6 +555,10 @@ static void test_tls13_external_psk_certificate_flight(bool cert_with_extern_psk
             auto algorithms = new tls_extension_signature_algorithms(request);
             algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
             request->get_extensions().add(algorithms);
+
+            auto certificate_algorithms = new tls_extension_signature_algorithms_cert(request);
+            certificate_algorithms->add(tls_sigscheme_t::rsa_pkcs1_sha256);
+            request->get_extensions().add(certificate_algorithms);
             return errorcode_t::success;
         });
         _test_case.test(ret, __FUNCTION__, "configure the main-handshake CertificateRequest before ClientHello processing");
@@ -572,6 +576,14 @@ static void test_tls13_external_psk_certificate_flight(bool cert_with_extern_psk
     auto signatures = new tls_extension_signature_algorithms(hello);
     signatures->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
     hello->get_extensions().add(signatures);
+
+    // The server Certificate chain is signed independently of the
+    // CertificateVerify key; explicitly permit the fixture's RSA issuer
+    // signatures for this certificate-authenticated external-PSK profile.
+    auto certificate_signatures = new tls_extension_signature_algorithms_cert(hello);
+    certificate_signatures->add(tls_sigscheme_t::rsa_pkcs1_sha256);
+    certificate_signatures->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+    hello->get_extensions().add(certificate_signatures);
 
     auto groups = new tls_extension_supported_groups(hello);
     groups->add(tls_group_t::x25519);

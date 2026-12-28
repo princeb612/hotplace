@@ -8,8 +8,8 @@
  * Date         Name                Description
  */
 
-#ifndef __HOTPLACE_SDK_NET_SERVER_NETWORKSTREAMQUEUE__
-#define __HOTPLACE_SDK_NET_SERVER_NETWORKSTREAMQUEUE__
+#ifndef __HOTPLACE_SDK_NET_SERVER_NETSTREAMQUEUE__
+#define __HOTPLACE_SDK_NET_SERVER_NETSTREAMQUEUE__
 
 #include <hotplace/sdk/net/server/read_queue.hpp>
 #include <hotplace/sdk/net/server/send_queue.hpp>

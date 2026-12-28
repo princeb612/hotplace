@@ -11,11 +11,16 @@
 
 namespace {
 
-const std::string refresh_authorization = "Basic Z3B0LW9hdXRoLXJlZnJlc2g6c2VjcmV0";
+std::string refresh_authorization_for(const std::string& client_id) { return "Basic " + base64_encode(client_id + ":gpt-client-secret"); }
 
 return_t register_refresh_client(oauth2_credentials& credentials, const std::string& client_id) {
-    std::list<std::string> scope;
+    std::list<std::string> scope = {"read", "write"};
     return credentials.insert(client_id, "gpt-client-secret", "gpt-user", "gpt-refresh-study-app", "", scope);
+}
+
+return_t register_public_refresh_client(oauth2_credentials& credentials, const std::string& client_id) {
+    std::list<std::string> scope = {"read", "write"};
+    return credentials.insert(client_id, "", "gpt-user", "gpt-public-refresh-study-app", "", scope);
 }
 
 return_t issue_refresh_pair(oauth2_credentials& credentials, const std::string& client_id, std::string& access_token, std::string& refresh_token,
@@ -23,15 +28,27 @@ return_t issue_refresh_pair(oauth2_credentials& credentials, const std::string& 
     return credentials.grant(access_token, refresh_token, client_id, expire);
 }
 
-return_t open_refresh_request(http_request& request, const std::string& client_id, const std::string& refresh_token) {
-    return_t ret = request.open("POST /auth/token HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    if (errorcode_t::success == ret) {
-        skey_value& kv = request.get_http_uri().get_query_keyvalue();
-        kv.set("grant_type", "refresh_token");
-        kv.set("client_id", client_id);
-        kv.set("refresh_token", refresh_token);
+std::string oauth_form_encode(const std::string& value) {
+    static const char hex[] = "0123456789ABCDEF";
+    std::string encoded;
+    for (unsigned char ch : value) {
+        if (((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || ('-' == ch) || ('.' == ch) || ('_' == ch) || ('~' == ch)) {
+            encoded.push_back(static_cast<char>(ch));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(hex[ch >> 4]);
+            encoded.push_back(hex[ch & 0x0f]);
+        }
     }
-    return ret;
+    return encoded;
+}
+
+return_t open_refresh_request(http_request& request, const std::string& client_id, const std::string& refresh_token) {
+    const std::string body = "grant_type=refresh_token&client_id=" + oauth_form_encode(client_id) + "&refresh_token=" + oauth_form_encode(refresh_token);
+    std::string message =
+        "POST /auth/token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+        body;
+    return request.open(message);
 }
 
 void configure_refresh_endpoint(http_router& router, bool configure_authentication) {
@@ -43,11 +60,21 @@ void configure_refresh_endpoint(http_router& router, bool configure_authenticati
     oauth2.apply(router);
 }
 
+bool request_has_form_client_id(http_request* request, const std::string& client_id) {
+    if (nullptr == request) return false;
+    const std::string body = request->get_content();
+    const std::string parameter = "client_id=" + oauth_form_encode(client_id);
+    size_t position = body.find(parameter);
+    if (std::string::npos == position) return false;
+    const size_t end = position + parameter.size();
+    return (end == body.size()) || ('&' == body[end]);
+}
+
 void set_refresh_resolver(http_router& router, const std::string& client_id) {
     router.get_authenticate_resolver().basic_resolver([client_id](http_authentication_provider*, network_session*, http_request* request, http_response*) -> bool {
         const std::string presented = request->get_http_header().get("Authorization");
-        const std::string requested_client = request->get_http_uri().get_query_keyvalue().get("client_id");
-        return (refresh_authorization == presented) && (client_id == requested_client);
+        const bool requested_client_matches = request_has_form_client_id(request, client_id);
+        return (refresh_authorization_for(client_id) == presented) && requested_client_matches;
     });
 }
 
@@ -83,6 +110,28 @@ bool json_has_nonempty_string(const char* body, const char* field) {
         if (json_is_string(value)) {
             const char* text = json_string_value(value);
             result = (nullptr != text && '\0' != text[0]);
+        }
+    }
+    if (nullptr != root) {
+        json_decref(root);
+    }
+    return result;
+}
+
+std::string oauth_json_string_field(const char* body, const char* field) {
+    std::string result;
+    if (nullptr == body) {
+        return result;
+    }
+    json_error_t error;
+    json_t* root = json_loads(body, 0, &error);
+    if (nullptr != root && json_is_object(root)) {
+        json_t* value = json_object_get(root, field);
+        if (json_is_string(value)) {
+            const char* text = json_string_value(value);
+            if (nullptr != text) {
+                result = text;
+            }
         }
     }
     if (nullptr != root) {
@@ -286,7 +335,7 @@ void testcase_gpt_http_oauth_refresh_token() {
         http_request request;
         ret = open_refresh_request(request, client_id, refresh_token);
         _test_case.assert(errorcode_t::success == ret, name, "prepare the refresh-token request");
-        request.get_http_header().add("Authorization", refresh_authorization);
+        request.get_http_header().add("Authorization", refresh_authorization_for(client_id));
         http_response response;
         ret = router.route(&session, &request, &response);
         _test_case.assert(errorcode_t::success == ret, name, "route the authenticated refresh request");
@@ -323,7 +372,7 @@ void testcase_gpt_http_oauth_refresh_token() {
         http_request request;
         ret = open_refresh_request(request, requested_client, refresh_token);
         _test_case.assert(errorcode_t::success == ret, name, "prepare a request naming the other client");
-        request.get_http_header().add("Authorization", refresh_authorization);
+        request.get_http_header().add("Authorization", refresh_authorization_for(authenticated_client));
         http_response response;
         ret = router.route(&session, &request, &response);
         _test_case.assert(errorcode_t::success == ret, name, "route the mismatched refresh request");
@@ -401,7 +450,7 @@ void testcase_gpt_http_oauth_refresh_token() {
         http_request first_request;
         ret = open_refresh_request(first_request, client_id, refresh_token);
         _test_case.assert(errorcode_t::success == ret, name, "prepare the initial refresh request");
-        first_request.get_http_header().add("Authorization", refresh_authorization);
+        first_request.get_http_header().add("Authorization", refresh_authorization_for(client_id));
         http_response first_response;
         ret = router.route(&session, &first_request, &first_response);
         _test_case.assert(errorcode_t::success == ret, name, "rotate the original refresh token");
@@ -409,12 +458,140 @@ void testcase_gpt_http_oauth_refresh_token() {
         http_request replay_request;
         ret = open_refresh_request(replay_request, client_id, refresh_token);
         _test_case.assert(errorcode_t::success == ret, name, "prepare a replay of the original refresh token");
-        replay_request.get_http_header().add("Authorization", refresh_authorization);
+        replay_request.get_http_header().add("Authorization", refresh_authorization_for(client_id));
         http_response replay_response;
         ret = router.route(&session, &replay_request, &replay_response);
         _test_case.assert(errorcode_t::success == ret, name, "route the replay request");
         _test_case.assert(json_string_equals(replay_response.content(), "error", "invalid_grant"), name, "the replay response identifies invalid_grant");
         _test_case.assert(std::string("no-store") == replay_response.get_http_header().get("Cache-Control"), name, "the invalid-grant response disables caching");
         _test_case.assert(std::string("no-cache") == replay_response.get_http_header().get("Pragma"), name, "the invalid-grant response preserves Pragma no-cache");
+    }
+    {
+        const char* name = "Public-client refresh-token replay revokes the latest active token family";
+        _test_case.begin(name);
+
+        oauth2_credentials credentials;
+        const std::string client_id = "gpt-public-refresh-replay";
+        const std::string other_client_id = "gpt-public-refresh-other";
+        return_t ret = register_public_refresh_client(credentials, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "register a public client without a secret");
+        ret = register_public_refresh_client(credentials, other_client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "register a second public client");
+
+        std::string access_token;
+        std::string refresh_token;
+        ret = issue_refresh_pair(credentials, client_id, access_token, refresh_token);
+        _test_case.assert(errorcode_t::success == ret, name, "issue the initial public-client token pair");
+
+        std::string second_access_token;
+        std::string second_refresh_token;
+        ret = credentials.refresh(second_access_token, second_refresh_token, refresh_token, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "rotate the initial refresh token");
+
+        std::string latest_access_token;
+        std::string latest_refresh_token;
+        ret = credentials.refresh(latest_access_token, latest_refresh_token, second_refresh_token, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "rotate the replacement refresh token");
+
+        std::string replay_access_token;
+        std::string replay_refresh_token;
+        ret = credentials.refresh(replay_access_token, replay_refresh_token, refresh_token, other_client_id);
+        _test_case.assert(errorcode_t::invalid_client == ret, name, "another client cannot trigger family revocation with a stale token");
+        _test_case.assert(errorcode_t::success == credentials.isvalid(latest_access_token), name, "the wrong-client replay leaves the active pair valid");
+        ret = credentials.refresh(replay_access_token, replay_refresh_token, refresh_token, client_id);
+        _test_case.assert(errorcode_t::not_found == ret, name, "an older refresh token is recognized as a replay");
+        _test_case.assert(errorcode_t::not_found == credentials.isvalid(latest_access_token), name, "replay revokes the latest active access token");
+        ret = credentials.refresh(replay_access_token, replay_refresh_token, latest_refresh_token, client_id);
+        _test_case.assert(errorcode_t::not_found == ret, name, "replay also invalidates the latest refresh token");
+    }
+
+    {
+        const char* name = "Public-client refresh grant dispatches without client authentication and revokes on replay";
+        _test_case.begin(name);
+
+        naive_tcp_server_socket socket;
+        network_session session(&socket);
+        http_router router;
+        oauth2_credentials& credentials = router.get_authenticate_resolver().get_oauth2_credentials();
+        const std::string client_id = "gpt-public-refresh-route";
+        return_t ret = register_public_refresh_client(credentials, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "register a public client without a secret");
+
+        std::string access_token;
+        std::string refresh_token;
+        ret = issue_refresh_pair(credentials, client_id, access_token, refresh_token);
+        _test_case.assert(errorcode_t::success == ret, name, "issue the public-client token pair");
+        configure_refresh_endpoint(router, false);
+
+        http_request request;
+        ret = open_refresh_request(request, client_id, refresh_token);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare the public refresh request");
+        http_response response;
+        ret = router.route(&session, &request, &response);
+        _test_case.assert(errorcode_t::success == ret, name, "route the unauthenticated public-client request");
+        _test_case.assert(200 == response.status_code(), name, "the public refresh grant succeeds without a client secret");
+        std::string replacement_access_token = oauth_json_string_field(response.content(), "access_token");
+        std::string replacement_refresh_token = oauth_json_string_field(response.content(), "refresh_token");
+        _test_case.assert(false == replacement_access_token.empty() && false == replacement_refresh_token.empty(), name,
+                          "the response contains the replacement token pair");
+
+        http_request replay_request;
+        ret = open_refresh_request(replay_request, client_id, refresh_token);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare a replay of the original public refresh token");
+        http_response replay_response;
+        ret = router.route(&session, &replay_request, &replay_response);
+        _test_case.assert(errorcode_t::success == ret, name, "route the public refresh-token replay");
+        _test_case.assert(400 == replay_response.status_code(), name, "the replay is rejected as invalid_grant");
+        _test_case.assert(json_string_equals(replay_response.content(), "error", "invalid_grant"), name, "the replay response identifies invalid_grant");
+        _test_case.assert(errorcode_t::not_found == credentials.isvalid(replacement_access_token), name, "replay revokes the active public-client access token");
+        std::string replayed_access_token;
+        std::string replayed_refresh_token;
+        ret = credentials.refresh(replayed_access_token, replayed_refresh_token, replacement_refresh_token, client_id);
+        _test_case.assert(errorcode_t::not_found == ret, name, "replay also invalidates the active public-client refresh token");
+    }
+
+    {
+        const char* name = "Access-token scope is exposed and refresh can only narrow it";
+        _test_case.begin(name);
+
+        oauth2_credentials credentials;
+        const std::string client_id = "gpt-refresh-scoped-client";
+        return_t ret = register_refresh_client(credentials, client_id);
+        _test_case.assert(errorcode_t::success == ret, name, "register a client with read and write allow-list entries");
+        _test_case.assert(errorcode_t::success == credentials.validate_scope(client_id, "read write"), name, "the registered scope set is accepted");
+        _test_case.assert(errorcode_t::invalid_parameter == credentials.validate_scope(client_id, "admin"), name, "a scope outside the allow-list is rejected");
+        _test_case.assert(errorcode_t::invalid_parameter == credentials.validate_scope(client_id, "read  write"), name, "empty scope tokens are rejected");
+        _test_case.assert(errorcode_t::invalid_parameter == credentials.validate_scope(client_id, "read read"), name, "duplicate scope tokens are rejected");
+        _test_case.assert(errorcode_t::invalid_parameter == credentials.validate_scope(client_id, ""), name, "an omitted scope is not treated as a default");
+
+        std::string access_token, refresh_token;
+        ret = credentials.grant(access_token, refresh_token, client_id, "read write", 3600, true);
+        _test_case.assert(errorcode_t::success == ret, name, "issue a token carrying the approved scopes");
+        std::string granted_scope;
+        ret = credentials.get_scope(access_token, granted_scope);
+        _test_case.assert(errorcode_t::success == ret && "read write" == granted_scope, name, "the token exposes its granted scope set");
+        _test_case.assert(credentials.has_scope(access_token, "read"), name, "the token includes read");
+        _test_case.assert(credentials.has_scope(access_token, "write"), name, "the token includes write");
+        _test_case.assert(false == credentials.has_scope(access_token, "admin"), name, "the token does not include admin");
+
+        std::string next_access, next_refresh;
+        ret = credentials.refresh(next_access, next_refresh, refresh_token, client_id, "admin", 3600);
+        _test_case.assert(errorcode_t::invalid_parameter == ret, name, "refresh cannot expand scope beyond the original grant");
+        _test_case.assert(errorcode_t::success == credentials.isvalid(access_token), name, "rejected scope expansion does not consume the refresh token");
+
+        ret = credentials.refresh(next_access, next_refresh, refresh_token, client_id, "read", 3600);
+        _test_case.assert(errorcode_t::success == ret, name, "refresh can narrow the original grant");
+        granted_scope.clear();
+        ret = credentials.get_scope(next_access, granted_scope);
+        _test_case.assert(errorcode_t::success == ret && "read" == granted_scope, name, "the replacement token retains only the narrowed scope");
+        _test_case.assert(credentials.has_scope(next_access, "read"), name, "the replacement token includes the retained scope");
+        _test_case.assert(false == credentials.has_scope(next_access, "write"), name, "the replacement token drops the removed scope");
+
+        std::string final_access, final_refresh;
+        ret = credentials.refresh(final_access, final_refresh, next_refresh, client_id, 3600);
+        _test_case.assert(errorcode_t::success == ret, name, "refresh without a scope parameter preserves the narrowed grant");
+        granted_scope.clear();
+        ret = credentials.get_scope(final_access, granted_scope);
+        _test_case.assert(errorcode_t::success == ret && "read" == granted_scope, name, "the omitted refresh scope retains the previous granted set");
     }
 }

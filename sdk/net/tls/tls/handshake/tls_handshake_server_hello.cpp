@@ -19,6 +19,7 @@
 #include <hotplace/sdk/crypto/basic/openssl_prng.hpp>
 #include <hotplace/sdk/io/basic/payload.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_cookie.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_pre_shared_key.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_renegotiation_info.hpp>
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_supported_groups.hpp>
@@ -191,6 +192,8 @@ void tls_handshake_server_hello::set_session_id(const binary_t& value) { _sessio
 tls_version_t tls_handshake_server_hello::get_version() { return _version; }
 
 const binary_t& tls_handshake_server_hello::get_random() { return _random; }
+
+bool tls_handshake_server_hello::is_hello_retry_request() const { return is_hello_retry_request_random(_random); }
 
 const binary_t& tls_handshake_server_hello::get_session_id() { return _session_id; }
 
@@ -1077,6 +1080,17 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
             // the handshake traffic keys before the next record is processed.
             session->schedule(this);
         }
+        if ((errorcode_t::success == ret || errorcode_t::warn_retry == ret) && (from_server == dir) && (session_type_t::tls == session_type) &&
+            protection.is_kindof_tls1_3()) {
+            auto cookie_extension = static_cast<tls_extension_cookie*>(get_extensions().get(tls_extension_type_t::cookie));
+            if (server_hello_is_hrr && (nullptr != cookie_extension)) {
+                secrets.assign(tls_secret_t::tls13_hrr_cookie, cookie_extension->get_cookie());
+            } else {
+                // No Cookie in this HRR, or a final ServerHello: do not carry
+                // an earlier retry token into another ClientHello.
+                secrets.erase_secure(tls_secret_t::tls13_hrr_cookie);
+            }
+        }
     }
     __finally2 {
         // A valid HRR is a non-fatal retry result; every other failed
@@ -1203,6 +1217,9 @@ return_t tls_handshake_server_hello::do_read_body(tls_direction_t dir, const byt
                 version = pl.t_value_of<uint16>(constexpr_version);
 
                 pl.get_binary(constexpr_random, random);
+                // Make the parsed Random available to extension codecs; Cookie must
+                // distinguish the fixed HelloRetryRequest Random before parsing its body.
+                _random = random;
 
                 // RFC 8446 4.1.4: a second HelloRetryRequest is forbidden.
                 // Check the fixed HRR random before parsing extensions: an invalid
@@ -1702,6 +1719,24 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
         }
 
         uint16 retry_group = t_narrow_cast(session->get_session_info(from_server).get_keyvalue().get(session_hrr));
+        auto cookie_extension = get_extensions().get(tls_extension_type_t::cookie);
+        auto key_share_extension = get_extensions().get(tls_extension_type_t::key_share);
+        if ((nullptr != cookie_extension) && ((from_server != dir) || (session_type_t::tls != session->get_type()) || (false == protection.is_kindof_tls1_3()))) {
+            ret = errorcode_t::bad_request;
+            __leave2;
+        }
+        if ((nullptr != cookie_extension) && (nullptr == key_share_extension)) {
+            // RFC 9846 permits a Cookie-only HRR. Use a reserved, non-NamedGroup
+            // marker so the TLS 1.3 key schedule takes the retry path without
+            // attempting to derive a shared secret from ClientHello1.
+            constexpr uint16 cookie_only_hrr_marker = 0xffff;
+            retry_group = cookie_only_hrr_marker;
+            session->get_session_info(from_server).get_keyvalue().set(session_hrr, retry_group);
+        } else if ((nullptr != cookie_extension) && (0 == retry_group)) {
+            // A Cookie extension cannot be added to an ordinary ServerHello.
+            ret = errorcode_t::bad_request;
+            __leave2;
+        }
         if ((from_server == dir) && protection.is_kindof_tls1_3() && (0 != retry_group)) {
             // RFC 8446 4.1.3: the fixed ServerHello.random identifies HelloRetryRequest.
             static const byte_t hello_retry_request_random[32] = {

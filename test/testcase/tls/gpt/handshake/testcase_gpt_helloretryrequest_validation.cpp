@@ -529,6 +529,477 @@ static void test_server_hello_after_hrr_group_validation() {
     _test_case.assert(0 == session_client.get_session_status(), __FUNCTION__, "terminate handshake after mismatched post-HRR ServerHello");
 }
 
+static bool append_client_hello_extension(binary_t& message, uint16 extension_type, const binary_t& extension_body) {
+    test_tls_client_hello_view hello;
+    if ((false == test_parse_client_hello_view(message, hello)) || (hello.record_end != message.size()) || (hello.handshake_end != hello.record_end) ||
+        (hello.extensions_end != hello.handshake_end) || (extension_body.size() > 0xffff - 4)) {
+        return false;
+    }
+
+    binary_stream entry;
+    entry.set_endian(true).append(extension_type).append(t_narrow_cast<uint16>(extension_body.size())).append(extension_body);
+    const size_t added = entry.get().size();
+    if ((added > 0xffffu - hello.extensions_length) || (added > 0xffffu - hello.record_length) || (added > 0xffffffu - hello.handshake_length)) {
+        return false;
+    }
+
+    binary_stream rewritten;
+    rewritten.set_endian(true);
+    rewritten.append(message.data(), 3)
+        .append(t_narrow_cast<uint16>(hello.record_length + added))
+        .append(message[5])
+        .append24(t_narrow_cast<uint32>(hello.handshake_length + added))
+        .append(message.data() + 9, hello.extensions_length_offset - 9)
+        .append(t_narrow_cast<uint16>(hello.extensions_length + added))
+        .append(message.data() + hello.extensions_begin, hello.extensions_end - hello.extensions_begin)
+        .append(entry.get())
+        .append(message.data() + hello.handshake_end, message.size() - hello.handshake_end);
+    message = rewritten.get();
+    return true;
+}
+
+static bool remove_client_hello_extension(binary_t& message, uint16 extension_type) {
+    test_tls_client_hello_view hello;
+    if ((false == test_parse_client_hello_view(message, hello)) || (hello.record_end != message.size()) || (hello.handshake_end != hello.record_end) ||
+        (hello.extensions_end != hello.handshake_end)) {
+        return false;
+    }
+
+    test_tls_extension_view extension;
+    if (false == test_find_tls_extension(message, hello.extensions_length_offset, hello.handshake_end, extension_type, extension)) {
+        return false;
+    }
+
+    const size_t removed = 4 + extension.extension_length;
+    if ((removed > hello.extensions_length) || (removed > hello.record_length) || (removed > hello.handshake_length)) {
+        return false;
+    }
+
+    const size_t extension_begin = extension.extension_length_offset - 2;
+    binary_stream rewritten;
+    rewritten.set_endian(true);
+    rewritten.append(message.data(), 3)
+        .append(t_narrow_cast<uint16>(hello.record_length - removed))
+        .append(message[5])
+        .append24(t_narrow_cast<uint32>(hello.handshake_length - removed))
+        .append(message.data() + 9, hello.extensions_length_offset - 9)
+        .append(t_narrow_cast<uint16>(hello.extensions_length - removed))
+        .append(message.data() + hello.extensions_begin, extension_begin - hello.extensions_begin)
+        .append(message.data() + extension.end_offset, hello.handshake_end - extension.end_offset)
+        .append(message.data() + hello.handshake_end, message.size() - hello.handshake_end);
+    message = rewritten.get();
+    return true;
+}
+
+static return_t construct_hrr_with_cookie(tls_session& client, tls_session& server, const binary_t& cookie, binary_t& hello_retry_request,
+                                          binary_t* client_hello1 = nullptr, bool include_key_share = true) {
+    binary_t client_hello;
+    return_t ret = do_test_construct_client_hello(&client, from_client, "secp256r1", client_hello);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+    if (client_hello1) {
+        *client_hello1 = client_hello;
+    }
+    ret = do_test_send_record(&server, from_client, client_hello);
+    if (errorcode_t::success != ret) {
+        return ret;
+    }
+
+    if (include_key_share) {
+        server.get_keyvalue().set(session_conf_enforce_key_share_group, t_underlying(tls_group_t::x25519));
+    }
+    return do_test_construct_server_hello(&server, &client, from_server, hello_retry_request, &cookie, include_key_share);
+}
+
+/*
+Scenario: the server requests a retry using only the TLS 1.3 Cookie extension.
+Action: the client processes HRR, composes ClientHello2, and completes the handshake.
+Expected: Cookie is echoed byte-for-byte and the original ClientHello1 key_share is unchanged.
+*/
+static void test_cookie_only_hrr_preserves_original_key_share() {
+    _test_case.begin("Cookie-only HRR echoes Cookie without changing the original key_share");
+
+    tls_session client;
+    tls_session server;
+    // Cookie-only HRR does not request a key-share group change. Select the
+    // group already present in ClientHello1 instead of the default x25519
+    // preference, which is not among this fixture's key shares.
+    server.get_keyvalue().set(session_conf_enforce_key_share_group, t_underlying(tls_group_t::secp256r1));
+    const binary_t cookie = {0x91, 0x82, 0x73, 0x64};
+    binary_t client_hello1;
+    binary_t hello_retry_request;
+    return_t ret = construct_hrr_with_cookie(client, server, cookie, hello_retry_request, &client_hello1, false);
+    _test_case.test(ret, __FUNCTION__, "construct Cookie-only HelloRetryRequest without key_share");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    size_t hrr_extensions_offset = 0;
+    bool hrr_extension_field_present = false;
+    bool hrr_extensions_parsed = test_get_hello_extensions_offset(hello_retry_request, 0x02, hrr_extensions_offset, hrr_extension_field_present);
+    test_tls_extension_view hrr_key_share_extension;
+    bool hrr_has_key_share = hrr_extensions_parsed && hrr_extension_field_present &&
+                             test_find_tls_extension(hello_retry_request, hrr_extensions_offset, hello_retry_request.size(),
+                                                     static_cast<uint16>(tls_extension_type_t::key_share), hrr_key_share_extension);
+    _test_case.assert(hrr_extensions_parsed && hrr_extension_field_present && (false == hrr_has_key_share), __FUNCTION__,
+                      "confirm HRR carries Cookie without a key_share extension");
+
+    ret = do_test_send_record(&client, from_server, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "process Cookie-only HelloRetryRequest");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(tls_flow_t::hello_retry_request == client.get_tls_protection().get_flow(), __FUNCTION__, "enter HRR flow when Cookie is the only retry extension");
+    _test_case.assert(cookie == client.get_tls_protection().get_secrets().get(tls_secret_t::tls13_hrr_cookie), __FUNCTION__, "retain the Cookie from Cookie-only HRR");
+
+    binary_t client_hello2;
+    ret = do_test_construct_client_hello(&client, from_client, "secp256r1", client_hello2);
+    _test_case.test(ret, __FUNCTION__, "construct ClientHello2 with the original key-share group");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    size_t original_key_share_pos = 0;
+    size_t original_key_share_size = 0;
+    size_t retry_key_share_pos = 0;
+    size_t retry_key_share_size = 0;
+    bool original_key_share =
+        test_find_client_hello_extension(client_hello1, static_cast<uint16>(tls_extension_type_t::key_share), original_key_share_pos, original_key_share_size);
+    bool retry_key_share =
+        test_find_client_hello_extension(client_hello2, static_cast<uint16>(tls_extension_type_t::key_share), retry_key_share_pos, retry_key_share_size);
+    _test_case.assert(original_key_share && retry_key_share && (original_key_share_size == retry_key_share_size) &&
+                          std::equal(client_hello1.begin() + original_key_share_pos, client_hello1.begin() + original_key_share_pos + original_key_share_size,
+                                     client_hello2.begin() + retry_key_share_pos),
+                      __FUNCTION__, "preserve the exact ClientHello1 key_share bytes when HRR does not select a new group");
+    if (false == original_key_share || false == retry_key_share) {
+        return;
+    }
+
+    size_t cookie_body_pos = 0;
+    size_t cookie_body_size = 0;
+    bool cookie_present = test_find_client_hello_extension(client_hello2, static_cast<uint16>(tls_extension_type_t::cookie), cookie_body_pos, cookie_body_size);
+    _test_case.assert(cookie_present && (cookie_body_size == 2 + cookie.size()) && (test_read_u16(client_hello2, cookie_body_pos) == cookie.size()) &&
+                          std::equal(cookie.begin(), cookie.end(), client_hello2.begin() + cookie_body_pos + 2),
+                      __FUNCTION__, "include the exact Cookie in ClientHello2");
+
+    ret = do_test_send_record(&server, from_client, client_hello2);
+    _test_case.test(ret, __FUNCTION__, "accept ClientHello2 and validate its Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(cookie == server.get_tls_protection().get_secrets().get(tls_secret_t::tls13_hrr_cookie), __FUNCTION__,
+                      "retain server Cookie state through ClientHello2");
+
+    binary_t final_server_hello;
+    ret = do_test_construct_server_hello(&server, &client, from_server, final_server_hello);
+    _test_case.test(ret, __FUNCTION__, "construct final ServerHello after Cookie-only HRR");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(t_underlying(tls_group_t::secp256r1) == server.get_session_info(from_server).get_keyvalue().get(session_key_share_group), __FUNCTION__,
+                      "select the original ClientHello1 key-share group after Cookie-only HRR");
+    ret = do_test_send_record(&client, from_server, final_server_hello);
+    _test_case.test(ret, __FUNCTION__, "complete the handshake after Cookie-only HRR");
+    if (errorcode_t::success != ret) {
+        client.get_alert(from_server,
+                         [&](tls_alertlevel_t level, tls_alertdesc_t desc) -> void { _logger->writeln("Cookie-only HRR client alert: level=%d desc=%d", level, desc); });
+        return;
+    }
+    _test_case.assert(client.get_tls_protection().get_secrets().get(tls_secret_t::tls13_hrr_cookie).empty() &&
+                          server.get_tls_protection().get_secrets().get(tls_secret_t::tls13_hrr_cookie).empty(),
+                      __FUNCTION__, "retire Cookie state after the final ServerHello");
+}
+
+/*
+Scenario: the server included Cookie in HelloRetryRequest.
+Action: remove Cookie from the otherwise valid ClientHello2 and send it to the server.
+Expected: the server rejects the retry with missing_extension.
+*/
+static void test_clienthello2_rejects_missing_hrr_cookie() {
+    _test_case.begin("ClientHello2 must echo the Cookie received in HelloRetryRequest");
+
+    tls_session client;
+    tls_session server;
+    const binary_t cookie = {0x31, 0x42, 0x53};
+    binary_t hello_retry_request;
+    return_t ret = construct_hrr_with_cookie(client, server, cookie, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "construct HelloRetryRequest with Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    ret = do_test_send_record(&client, from_server, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "process HelloRetryRequest and retain Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    binary_t client_hello2;
+    ret = do_test_construct_client_hello(&client, from_client, "x25519", client_hello2);
+    _test_case.test(ret, __FUNCTION__, "construct ClientHello2 with automatic Cookie echo");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    bool removed = remove_client_hello_extension(client_hello2, static_cast<uint16>(tls_extension_type_t::cookie));
+    _test_case.assert(removed, __FUNCTION__, "remove Cookie from ClientHello2 and rebuild enclosing lengths");
+    if (false == removed) {
+        return;
+    }
+
+    ret = do_test_send_record(&server, from_client, client_hello2);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject ClientHello2 without the required Cookie");
+    _test_case.assert(1 == test_count_fatal_alert(server, from_client, tls_alertdesc_t::missing_extension), __FUNCTION__,
+                      "report exactly one fatal missing_extension alert");
+}
+
+/*
+Scenario: the server included a specific opaque Cookie in HelloRetryRequest.
+Action: alter one byte in the ClientHello2 Cookie without changing its vector length.
+Expected: the server rejects the retry with illegal_parameter.
+*/
+static void test_clienthello2_rejects_modified_hrr_cookie() {
+    _test_case.begin("ClientHello2 must preserve the exact HRR Cookie bytes");
+
+    tls_session client;
+    tls_session server;
+    const binary_t cookie = {0x61, 0x72, 0x83};
+    binary_t hello_retry_request;
+    return_t ret = construct_hrr_with_cookie(client, server, cookie, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "construct HelloRetryRequest with Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    ret = do_test_send_record(&client, from_server, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "process HelloRetryRequest");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    binary_t client_hello2;
+    ret = do_test_construct_client_hello(&client, from_client, "x25519", client_hello2);
+    _test_case.test(ret, __FUNCTION__, "construct ClientHello2 with automatic Cookie echo");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    size_t cookie_body_pos = 0;
+    size_t cookie_body_size = 0;
+    bool found = test_find_client_hello_extension(client_hello2, static_cast<uint16>(tls_extension_type_t::cookie), cookie_body_pos, cookie_body_size);
+    _test_case.assert(found && (cookie_body_size == 2 + cookie.size()), __FUNCTION__, "locate the serialized Cookie extension");
+    if (false == found || (cookie_body_size < 3)) {
+        return;
+    }
+
+    const byte_t changed_value = static_cast<byte_t>(client_hello2[cookie_body_pos + cookie_body_size - 1] ^ 0xff);
+    bool changed = test_replace_wire_bytes(client_hello2, cookie_body_pos + cookie_body_size - 1, binary_t{changed_value});
+    _test_case.assert(changed, __FUNCTION__, "change one Cookie byte without changing message lengths");
+    if (false == changed) {
+        return;
+    }
+
+    ret = do_test_send_record(&server, from_client, client_hello2);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject a ClientHello2 Cookie that differs from HRR");
+    _test_case.assert(1 == test_count_fatal_alert(server, from_client, tls_alertdesc_t::illegal_parameter), __FUNCTION__,
+                      "report exactly one fatal illegal_parameter alert");
+}
+
+/*
+Scenario: ClientHello2 already contains the Cookie echoed from HelloRetryRequest.
+Action: append a second syntactically valid Cookie extension.
+Expected: the server rejects the duplicate extension with illegal_parameter.
+*/
+static void test_clienthello2_rejects_duplicate_cookie_extension() {
+    _test_case.begin("ClientHello2 must not contain duplicate Cookie extensions");
+
+    tls_session client;
+    tls_session server;
+    const binary_t cookie = {0x51, 0x62, 0x73};
+    binary_t hello_retry_request;
+    return_t ret = construct_hrr_with_cookie(client, server, cookie, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "construct HelloRetryRequest with Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    ret = do_test_send_record(&client, from_server, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "process HelloRetryRequest");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    binary_t client_hello2;
+    ret = do_test_construct_client_hello(&client, from_client, "x25519", client_hello2);
+    _test_case.test(ret, __FUNCTION__, "construct ClientHello2 with the required Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    binary_t duplicate_cookie_body;
+    duplicate_cookie_body.push_back(static_cast<byte_t>((cookie.size() >> 8) & 0xff));
+    duplicate_cookie_body.push_back(static_cast<byte_t>(cookie.size() & 0xff));
+    duplicate_cookie_body.insert(duplicate_cookie_body.end(), cookie.begin(), cookie.end());
+    bool appended = append_client_hello_extension(client_hello2, static_cast<uint16>(tls_extension_type_t::cookie), duplicate_cookie_body);
+    _test_case.assert(appended, __FUNCTION__, "append a second syntactically valid Cookie extension");
+    if (false == appended) {
+        return;
+    }
+
+    ret = do_test_send_record(&server, from_client, client_hello2);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject duplicate Cookie extensions");
+    _test_case.assert(1 == test_count_fatal_alert(server, from_client, tls_alertdesc_t::illegal_parameter), __FUNCTION__,
+                      "report exactly one fatal illegal_parameter alert");
+}
+
+/*
+Scenario: a peer sends Cookie without first receiving a HelloRetryRequest.
+Action: append a well-formed Cookie extension to the initial ClientHello.
+Expected: the server rejects the extension placement with illegal_parameter.
+*/
+static void test_initial_clienthello_rejects_cookie_extension() {
+    _test_case.begin("An initial ClientHello must not carry the TLS 1.3 Cookie extension");
+
+    tls_session client;
+    tls_session server;
+    binary_t client_hello;
+    return_t ret = do_test_construct_client_hello(&client, from_client, "secp256r1", client_hello);
+    _test_case.test(ret, __FUNCTION__, "construct an initial ClientHello");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    const binary_t cookie_body = {0x00, 0x01, 0xa5};
+    bool appended = append_client_hello_extension(client_hello, static_cast<uint16>(tls_extension_type_t::cookie), cookie_body);
+    _test_case.assert(appended, __FUNCTION__, "append a syntactically valid Cookie extension to the initial ClientHello");
+    if (false == appended) {
+        return;
+    }
+
+    ret = do_test_send_record(&server, from_client, client_hello);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject Cookie outside the ClientHello2 retry context");
+    _test_case.assert(1 == test_count_fatal_alert(server, from_client, tls_alertdesc_t::illegal_parameter), __FUNCTION__,
+                      "report exactly one fatal illegal_parameter alert");
+}
+
+/*
+Scenario: the server has a valid ClientHello and is ready to send an ordinary ServerHello.
+Action: attach a Cookie extension without triggering a retry.
+Expected: the local ServerHello writer rejects Cookie outside HelloRetryRequest.
+*/
+static void test_final_serverhello_rejects_cookie_extension() {
+    _test_case.begin("Cookie is not permitted in an ordinary ServerHello");
+
+    tls_session client;
+    tls_session server;
+    binary_t client_hello;
+    return_t ret = do_test_construct_client_hello(&client, from_client, "secp256r1", client_hello);
+    _test_case.test(ret, __FUNCTION__, "construct ClientHello1");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    ret = do_test_send_record(&server, from_client, client_hello);
+    _test_case.test(ret, __FUNCTION__, "process ClientHello1");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    server.get_keyvalue().set(session_conf_enforce_key_share_group, t_underlying(tls_group_t::secp256r1));
+    const binary_t cookie = {0xc1, 0xc2};
+    binary_t server_hello;
+    ret = do_test_construct_server_hello(&server, &client, from_server, server_hello, &cookie, true);
+    _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "reject Cookie in a non-HRR ServerHello");
+}
+
+/*
+Scenario: a HelloRetryRequest contains a Cookie vector whose declared length is inconsistent.
+Action: increase the inner Cookie length without extending the extension body.
+Expected: the client rejects the malformed vector with decode_error.
+*/
+static void test_hrr_cookie_rejects_inconsistent_cookie_length() {
+    _test_case.begin("HelloRetryRequest Cookie length must match its opaque value");
+
+    tls_session client;
+    tls_session server;
+    const binary_t cookie = {0x91, 0xa2, 0xb3};
+    binary_t hello_retry_request;
+    return_t ret = construct_hrr_with_cookie(client, server, cookie, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "construct HelloRetryRequest with Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    size_t extension_offset = 0;
+    bool extension_field_present = false;
+    bool parsed = test_get_hello_extensions_offset(hello_retry_request, 0x02, extension_offset, extension_field_present);
+    _test_case.assert(parsed && extension_field_present, __FUNCTION__, "locate the ServerHello extension vector");
+    if (false == parsed || false == extension_field_present) {
+        return;
+    }
+
+    test_tls_extension_view cookie_extension;
+    bool found =
+        test_find_tls_extension(hello_retry_request, extension_offset, hello_retry_request.size(), static_cast<uint16>(tls_extension_type_t::cookie), cookie_extension);
+    _test_case.assert(found && (cookie_extension.extension_length >= 3), __FUNCTION__, "locate the HRR Cookie body");
+    if (false == found || (cookie_extension.extension_length < 3)) {
+        return;
+    }
+
+    // Keep the extension envelope unchanged but claim one more Cookie byte
+    // than the body contains. The codec must reject the inconsistent vector.
+    const uint16 declared_length = t_narrow_cast<uint16>(cookie.size() + 1);
+    binary_t malformed_length = {static_cast<byte_t>((declared_length >> 8) & 0xff), static_cast<byte_t>(declared_length & 0xff)};
+    bool mutated = test_replace_wire_bytes(hello_retry_request, cookie_extension.body_offset, malformed_length);
+    _test_case.assert(mutated, __FUNCTION__, "increase the Cookie vector length without extending the body");
+    if (false == mutated) {
+        return;
+    }
+
+    ret = do_test_send_record(&client, from_server, hello_retry_request);
+    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject a Cookie vector whose declared length exceeds its body");
+    _test_case.assert(1 == test_count_fatal_alert(client, from_server, tls_alertdesc_t::decode_error), __FUNCTION__, "report exactly one fatal decode_error alert");
+}
+
+/*
+Scenario: a HelloRetryRequest contains a Cookie extension with an empty vector.
+Action: change the Cookie vector length to zero while retaining the extension envelope.
+Expected: the client rejects the malformed body with decode_error.
+*/
+static void test_hrr_cookie_rejects_empty_cookie_vector() {
+    _test_case.begin("HelloRetryRequest Cookie must contain a non-empty opaque value");
+
+    tls_session client;
+    tls_session server;
+    const binary_t cookie = {0xb1, 0xb2};
+    binary_t hello_retry_request;
+    return_t ret = construct_hrr_with_cookie(client, server, cookie, hello_retry_request);
+    _test_case.test(ret, __FUNCTION__, "construct HelloRetryRequest with Cookie");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    size_t extension_offset = 0;
+    bool extension_field_present = false;
+    bool parsed = test_get_hello_extensions_offset(hello_retry_request, 0x02, extension_offset, extension_field_present);
+    _test_case.assert(parsed && extension_field_present, __FUNCTION__, "locate the ServerHello extension vector");
+    if (false == parsed || false == extension_field_present) {
+        return;
+    }
+    test_tls_extension_view cookie_extension;
+    bool found =
+        test_find_tls_extension(hello_retry_request, extension_offset, hello_retry_request.size(), static_cast<uint16>(tls_extension_type_t::cookie), cookie_extension);
+    _test_case.assert(found && (cookie_extension.extension_length >= 3), __FUNCTION__, "locate the HRR Cookie body");
+    if (false == found || (cookie_extension.extension_length < 3)) {
+        return;
+    }
+
+    const binary_t empty_length = {0x00, 0x00};
+    bool mutated = test_replace_wire_bytes(hello_retry_request, cookie_extension.body_offset, empty_length);
+    _test_case.assert(mutated, __FUNCTION__, "set the Cookie vector length to zero");
+    if (false == mutated) {
+        return;
+    }
+
+    ret = do_test_send_record(&client, from_server, hello_retry_request);
+    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject an empty HRR Cookie vector");
+    _test_case.assert(1 == test_count_fatal_alert(client, from_server, tls_alertdesc_t::decode_error), __FUNCTION__, "report exactly one fatal decode_error alert");
+}
+
 void testcase_gpt_helloretryrequest_validation() {
     test_server_hello_hrr_random_and_key_share_shape_must_match();
     test_server_hello_key_share_validation("ServerHello key_share not offered", nullptr, true);
@@ -538,5 +1009,13 @@ void testcase_gpt_helloretryrequest_validation() {
     test_hello_retry_request_group_validation("HRR selected_group already offered", nullptr, tls_group_t::secp256r1);
     test_clienthello2_requires_hrr_key_share();
     test_clienthello2_rejects_invalid_hrr_key_share_entries();
+    test_initial_clienthello_rejects_cookie_extension();
+    test_final_serverhello_rejects_cookie_extension();
+    test_hrr_cookie_rejects_empty_cookie_vector();
+    test_hrr_cookie_rejects_inconsistent_cookie_length();
+    test_clienthello2_rejects_missing_hrr_cookie();
+    test_clienthello2_rejects_modified_hrr_cookie();
+    test_clienthello2_rejects_duplicate_cookie_extension();
+    test_cookie_only_hrr_preserves_original_key_share();
     test_server_hello_after_hrr_group_validation();
 }

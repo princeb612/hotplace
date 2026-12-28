@@ -49,7 +49,8 @@ return_t do_test_construct_client_hello(tls_session* session, tls_direction_t di
 
                            handshake->add_ciphersuites("TLS_AES_128_GCM_SHA256");
 
-                           handshake->get_extensions()
+                           auto& extensions = handshake->get_extensions();
+                           extensions
                                .add(tls_extension_type_t::server_name, dir, handshake,
                                     [](tls_extension* extension) -> return_t {
                                         (*(tls_extension_sni*)extension).set_hostname("test.server.com");
@@ -118,9 +119,15 @@ return_t do_test_construct_client_hello(tls_session* session, tls_direction_t di
 
                            if (include_key_share) {
                                handshake->get_extensions().add(tls_extension_type_t::key_share, dir, handshake, [&](tls_extension* extension) -> return_t {
-                                   tls_extension_client_key_share* keyshare = (tls_extension_client_key_share*)extension;
-                                   keyshare->clear();
-                                   keyshare->add(group);
+                                   auto& protection = session->get_tls_protection();
+                                   uint16 retry_group = t_narrow_cast(session->get_session_info(from_server).get_keyvalue().get(session_key_share_group));
+                                   bool preserve_original_share =
+                                       (tls_flow_t::hello_retry_request == protection.get_flow()) && (static_cast<uint16>(tls_group_t::unknown) == retry_group);
+                                   if (false == preserve_original_share) {
+                                       tls_extension_client_key_share* keyshare = static_cast<tls_extension_client_key_share*>(extension);
+                                       keyshare->clear();
+                                       keyshare->add(group);
+                                   }
                                    return errorcode_t::success;
                                });
 
@@ -134,6 +141,9 @@ return_t do_test_construct_client_hello(tls_session* session, tls_direction_t di
                                handshake->get_extensions().add(tls_extension_type_t::pre_shared_key, dir, handshake, nullptr);
                            }
 
+                           if (errorcode_t::success != extensions.get_returncode()) {
+                               return extensions.get_returncode();
+                           }
                            return errorcode_t::success;
                        })
                   .write(dir, bin);
@@ -142,7 +152,8 @@ return_t do_test_construct_client_hello(tls_session* session, tls_direction_t di
     return ret;
 }
 
-return_t do_test_construct_server_hello(tls_session* session, tls_session* client_session, tls_direction_t dir, binary_t& bin) {
+return_t do_test_construct_server_hello(tls_session* session, tls_session* client_session, tls_direction_t dir, binary_t& bin, const binary_t* hrr_cookie,
+                                        bool include_key_share) {
     return_t ret = errorcode_t::success;
 
     __try2 {
@@ -189,18 +200,30 @@ return_t do_test_construct_server_hello(tls_session* session, tls_session* clien
                                handshake->set_cipher_suite(server_cs);
                            }
 
-                           handshake->get_extensions()
-                               .add(tls_extension_type_t::supported_versions, dir, handshake,
-                                    [&](tls_extension* extension) -> return_t {
-                                        (*(tls_extension_server_supported_versions*)extension).set(server_version);
-                                        return errorcode_t::success;
-                                    })
-                               .add(tls_extension_type_t::key_share, dir, handshake, [](tls_extension* extension) -> return_t {
-                                   tls_extension_server_key_share* keyshare = (tls_extension_server_key_share*)extension;
+                           auto& extensions = handshake->get_extensions();
+                           extensions.add(tls_extension_type_t::supported_versions, dir, handshake, [&](tls_extension* extension) -> return_t {
+                               static_cast<tls_extension_server_supported_versions*>(extension)->set(server_version);
+                               return errorcode_t::success;
+                           });
+                           if (include_key_share) {
+                               extensions.add(tls_extension_type_t::key_share, dir, handshake, [](tls_extension* extension) -> return_t {
+                                   tls_extension_server_key_share* keyshare = static_cast<tls_extension_server_key_share*>(extension);
                                    keyshare->clear();
                                    keyshare->add_keyshare();
                                    return errorcode_t::success;
                                });
+                           }
+
+                           if (nullptr != hrr_cookie) {
+                               handshake->get_extensions().add(tls_extension_type_t::cookie, dir, handshake, [&](tls_extension* extension) -> return_t {
+                                   static_cast<tls_extension_cookie*>(extension)->set_cookie(*hrr_cookie);
+                                   return errorcode_t::success;
+                               });
+                               if ((errorcode_t::success != handshake->get_extensions().get_returncode()) ||
+                                   (nullptr == handshake->get_extensions().get(tls_extension_type_t::cookie))) {
+                                   return errorcode_t::invalid_parameter;
+                               }
+                           }
 
                            return errorcode_t::success;
                        })
@@ -208,59 +231,6 @@ return_t do_test_construct_server_hello(tls_session* session, tls_session* clien
     }
     __finally2 {}
     return ret;
-}
-
-static bool test_append_server_hello_extension(binary_t& message, uint16 extension_type, const binary_t& extension_data) {
-    if ((message.size() < 9) || (0x16 != message[0]) || (0x02 != message[5]) || (test_read_u16(message, 3) != message.size() - 5) ||
-        (test_read_u24(message, 6) != message.size() - 9) || (extension_data.size() > 0xffff - 4)) {
-        return false;
-    }
-
-    size_t pos = 9 + 2 + 32;
-    if (pos >= message.size()) {
-        return false;
-    }
-    size_t session_id_length = message[pos++];
-    if (session_id_length > message.size() - pos) {
-        return false;
-    }
-    pos += session_id_length;
-    if (message.size() - pos < 2 + 1 + 2) {
-        return false;
-    }
-    pos += 2 + 1;
-    const size_t extension_length_offset = pos;
-    const size_t extension_length = test_read_u16(message, extension_length_offset);
-    const size_t extension_data_offset = extension_length_offset + sizeof(uint16);
-    if ((extension_length != message.size() - extension_data_offset) || (extension_length + extension_data.size() + 4 > 0xffff)) {
-        return false;
-    }
-
-    binary_stream entry_builder;
-    entry_builder.set_endian(true).append(extension_type).append(t_narrow_cast<uint16>(extension_data.size())).append(extension_data);
-    const binary_t& entry = entry_builder.get();
-    const size_t record_length = test_read_u16(message, 3);
-    const size_t handshake_length = test_read_u24(message, 6);
-    if ((entry.size() > static_cast<size_t>(0xffffu - record_length)) || (entry.size() > static_cast<size_t>(0xffffffu - handshake_length))) {
-        return false;
-    }
-
-    // Rebuild the ServerHello so its extension vector, Handshake, and record
-    // lengths remain synchronized with the appended extension.
-    binary_stream rewritten;
-    rewritten.set_endian(true);
-    rewritten.append(message.data(), 3).append(t_narrow_cast<uint16>(record_length + entry.size()));
-    rewritten.append(message.data() + 5, 1);
-    const size_t updated_handshake_length = handshake_length + entry.size();
-    rewritten.append(t_narrow_cast<uint8>((updated_handshake_length >> 16) & 0xff))
-        .append(t_narrow_cast<uint8>((updated_handshake_length >> 8) & 0xff))
-        .append(t_narrow_cast<uint8>(updated_handshake_length & 0xff));
-    rewritten.append(message.data() + 9, extension_length_offset - 9);
-    rewritten.append(t_narrow_cast<uint16>(extension_length + entry.size()));
-    rewritten.append(message.data() + extension_data_offset, message.size() - extension_data_offset);
-    rewritten.append(entry);
-    message = rewritten.get();
-    return true;
 }
 
 return_t do_test_send_record(tls_session* session, tls_direction_t dir, const binary_t& bin) {
@@ -374,6 +344,10 @@ void test_helloretryrequest(const char* cligroup, const char* retrygroup, tls_gr
 
         ret = do_test_construct_client_hello(&session_client, dir, retrygroup, bin);
         _test_case.test(ret, __FUNCTION__, "%s %s", dirstr.c_str(), step.c_str());
+        size_t cookie_body_pos = 0;
+        size_t cookie_body_size = 0;
+        bool cookie_present = test_find_client_hello_extension(bin, static_cast<uint16>(tls_extension_type_t::cookie), cookie_body_pos, cookie_body_size);
+        _test_case.assert(false == cookie_present, __FUNCTION__, "do not add Cookie when HelloRetryRequest did not carry it");
         ret = do_test_send_record(&session_server, dir, bin);
         _test_case.test(ret, __FUNCTION__, "%s %s", dirstr.c_str(), step.c_str());
 
@@ -478,8 +452,9 @@ void test_helloretryrequest(const char* cligroup, const char* retrygroup, tls_gr
  *     (EC)DHE handshake secrets.
  *
  * Purpose:
- *   Cover RFC 8446 sections 4.1.4, 4.2.8, 4.2.11 and 7.1 together. This is a
- *   PSK-rejection/key-schedule test, not an anti-replay test (RFC 8446 section 8).
+ *   Cover RFC 8446 sections 4.1.4, 4.2.8, 4.2.11 and 7.1 together with the
+ *   RFC 9846 Cookie echo in ClientHello2. This is a PSK-rejection/key-schedule
+ *   test, not an anti-replay test (RFC 8446 section 8).
  */
 static void test_hrr_psk_decline_uses_full_handshake_schedule() {
     // Scenario under test: TLS 1.3 HRR ClientHello2 PSK decline uses the full-handshake key schedule.
@@ -547,7 +522,8 @@ static void test_hrr_psk_decline_uses_full_handshake_schedule() {
 
     server.get_keyvalue().set(session_conf_enforce_key_share_group, t_underlying(tls_group_t::x25519));
     binary_t hello_retry_request;
-    ret = do_test_construct_server_hello(&server, &client, from_server, hello_retry_request);
+    const binary_t hrr_cookie_data = {0xa1, 0xb2};
+    ret = do_test_construct_server_hello(&server, &client, from_server, hello_retry_request, &hrr_cookie_data);
     _test_case.test(ret, __FUNCTION__, "construct HelloRetryRequest requesting x25519");
     if (errorcode_t::success != ret) {
         return;
@@ -557,12 +533,6 @@ static void test_hrr_psk_decline_uses_full_handshake_schedule() {
     auto& client_extension_offer = client.get_tls_protection().get_protection_context();
     _test_case.assert(false == client_extension_offer.is_client_hello_extension_type_offered(tls_extension_cookie_type), __FUNCTION__,
                       "confirm ClientHello1 did not offer the TLS 1.3 cookie extension");
-    const binary_t hrr_cookie_data = {0x00, 0x02, 0xa1, 0xb2};
-    bool cookie_added = test_append_server_hello_extension(hello_retry_request, tls_extension_cookie_type, hrr_cookie_data);
-    _test_case.assert(cookie_added, __FUNCTION__, "append a syntactically encoded cookie extension to HelloRetryRequest");
-    if (false == cookie_added) {
-        return;
-    }
 
     ret = do_test_send_record(&client, from_server, hello_retry_request);
     _test_case.test(ret, __FUNCTION__, "process HelloRetryRequest and retain the HRR transcript");
@@ -572,6 +542,10 @@ static void test_hrr_psk_decline_uses_full_handshake_schedule() {
     const binary_t& post_hrr_psk_snapshot = client.get_tls_protection().get_secrets().get(tls_secret_t::client_hello_psk_identities);
     _test_case.assert(expected_psk_identity_snapshot == post_hrr_psk_snapshot, __FUNCTION__, "preserve the ClientHello1 PSK identity snapshot while processing HRR");
     _test_case.assert(tls_flow_t::hello_retry_request == client.get_tls_protection().get_flow(), __FUNCTION__, "enter the HRR flow before constructing ClientHello2");
+    _test_case.assert(hrr_cookie_data == client.get_tls_protection().get_secrets().get(tls_secret_t::tls13_hrr_cookie), __FUNCTION__,
+                      "retain the exact Cookie received in HelloRetryRequest");
+    _test_case.assert(hrr_cookie_data == server.get_tls_protection().get_secrets().get(tls_secret_t::tls13_hrr_cookie), __FUNCTION__,
+                      "retain the Cookie sent in HelloRetryRequest for ClientHello2 validation");
 
     binary_t client_hello2;
     ret = do_test_construct_client_hello(&client, from_client, "x25519", client_hello2, nullptr, true, true);
@@ -579,11 +553,19 @@ static void test_hrr_psk_decline_uses_full_handshake_schedule() {
     if (errorcode_t::success != ret) {
         return;
     }
+    size_t cookie_body_pos = 0;
+    size_t cookie_body_size = 0;
+    bool cookie_present = test_find_client_hello_extension(client_hello2, tls_extension_cookie_type, cookie_body_pos, cookie_body_size);
+    _test_case.assert(cookie_present && (cookie_body_size == 2 + hrr_cookie_data.size()) && (test_read_u16(client_hello2, cookie_body_pos) == hrr_cookie_data.size()) &&
+                          std::equal(hrr_cookie_data.begin(), hrr_cookie_data.end(), client_hello2.begin() + cookie_body_pos + 2),
+                      __FUNCTION__, "echo the exact HRR Cookie bytes in ClientHello2");
     ret = do_test_send_record(&server, from_client, client_hello2);
     _test_case.test(ret, __FUNCTION__, "process ClientHello2 and decline the unknown PSK identity");
     if (errorcode_t::success != ret) {
         return;
     }
+    _test_case.assert(hrr_cookie_data == server.get_tls_protection().get_secrets().get(tls_secret_t::tls13_hrr_cookie), __FUNCTION__,
+                      "validate ClientHello2 against the server's HRR Cookie state");
     const binary_t offered_identity = {0xd1, 0x18};
     auto identity_pos = std::search(client_hello2.begin(), client_hello2.end(), offered_identity.begin(), offered_identity.end());
     _test_case.assert(client_hello2.end() != identity_pos, __FUNCTION__, "confirm ClientHello2 carries the original PSK identity on the wire");
@@ -609,6 +591,8 @@ static void test_hrr_psk_decline_uses_full_handshake_schedule() {
     auto& server_secrets = server_protection.get_secrets();
     _test_case.assert(tls_flow_t::one_rtt == client_protection.get_flow(), __FUNCTION__, "complete the client transition to the full-handshake flow");
     _test_case.assert(tls_flow_t::one_rtt == server_protection.get_flow(), __FUNCTION__, "complete the server transition to the full-handshake flow");
+    _test_case.assert(client_secrets.get(tls_secret_t::tls13_hrr_cookie).empty() && server_secrets.get(tls_secret_t::tls13_hrr_cookie).empty(), __FUNCTION__,
+                      "retire the HRR Cookie state after the final ServerHello");
     _test_case.assert(client_secrets.get(tls_secret_t::resumption_early).empty(), __FUNCTION__, "discard the offered PSK before deriving the client handshake secrets");
     _test_case.assert(server_secrets.get(tls_secret_t::resumption_early).empty(), __FUNCTION__,
                       "discard any provisional PSK state before deriving the server handshake secrets");

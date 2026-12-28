@@ -46,8 +46,10 @@ return_t asn1_bytestream::read_node(const byte_t* stream, size_t size, size_t& p
         }
 
         size_t tpos = pos;
+#if defined DEBUG
         size_t typepos = 0;
         size_t lenpos = 0;
+#endif
 
         uint8 ident = 0;
         uint64 tag = 0;
@@ -56,13 +58,17 @@ return_t asn1_bytestream::read_node(const byte_t* stream, size_t size, size_t& p
 
         test = asn1_encode::read_identifier(stream, size, tpos, ident, tag);  // T
         if (errorcode_t::success != test) return test;
+#if defined DEBUG
         typepos = tpos;
+#endif
         test = asn1_encode::read_length(stream, size, tpos, len);  // L
         if (errorcode_t::do_nothing == test)
             ;  // case [APPLICATION 31]
         else if (errorcode_t::success != test)
             return test;
+#if defined DEBUG
         lenpos = tpos;
+#endif
 
         if (tpos + len > size) return errorcode_t::bad_data;
         if (parent) {

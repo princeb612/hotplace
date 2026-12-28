@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_http_bearer_syntax.cpp
  * @author GPT
- * @desc   Isolated RFC 6750 Bearer credential syntax and challenge scenarios.
+ * @desc   RFC 6750 Bearer syntax, OAuth token-store integration, and challenge scenarios.
  */
 
 #include <hotplace/test/testcase/net/sample.hpp>
@@ -18,6 +18,17 @@ class gpt_http_bearer_fixture {
     http_request request;
     http_response response;
 };
+
+return_t gpt_http_bearer_issue_oauth_token(http_authentication_resolver& resolver, const std::string& client_id, uint16 expire, std::string& access_token) {
+    std::list<std::string> scope;
+    std::string client_secret = "gpt-bearer-oauth-secret";
+    return_t ret = resolver.get_oauth2_credentials().insert(client_id, client_secret, "gpt-bearer-oauth-user", "gpt-bearer-oauth-app", "", scope);
+    if (errorcode_t::success == ret) {
+        std::string refresh_token;
+        ret = resolver.get_oauth2_credentials().grant(access_token, refresh_token, client_id, expire, false);
+    }
+    return ret;
+}
 
 void gpt_http_bearer_invalid_syntax(const char* name, const std::string& authorization) {
     _test_case.begin(name);
@@ -63,6 +74,104 @@ void testcase_gpt_http_bearer_syntax() {
 
         const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
         _test_case.assert(authenticated, name, "the exact configured token is accepted after one-or-more SP");
+    }
+
+    {
+        const char* name = "Default Bearer resolver accepts a valid OAuth-issued access token";
+        _test_case.begin(name);
+
+        gpt_http_bearer_fixture fixture;
+        http_authentication_resolver resolver;
+        std::string access_token;
+        return_t ret = gpt_http_bearer_issue_oauth_token(resolver, "gpt-bearer-oauth-valid", 60 * 60, access_token);
+        _test_case.assert(errorcode_t::success == ret && false == access_token.empty(), name, "issue an OAuth access token in the resolver-owned OAuth store");
+        _test_case.assert(errorcode_t::success == resolver.get_oauth2_credentials().isvalid(access_token), name,
+                          "the OAuth credential store recognizes the issued token");
+
+        bearer_authentication_provider provider("gpt-bearer-oauth-valid");
+        ret = fixture.request.open("GET / HTTP/1.1");
+        _test_case.assert(errorcode_t::success == ret, name, "request fixture is prepared independently");
+        fixture.request.get_http_header().add("Authorization", "Bearer " + access_token);
+
+        const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(authenticated, name, "the default Bearer resolver validates the token through oauth2_credentials");
+    }
+
+    {
+        const char* name = "Default Bearer resolver rejects an expired OAuth-issued access token";
+        _test_case.begin(name);
+
+        gpt_http_bearer_fixture fixture;
+        http_authentication_resolver resolver;
+        std::string access_token;
+        return_t ret = gpt_http_bearer_issue_oauth_token(resolver, "gpt-bearer-oauth-expired", 0, access_token);
+        _test_case.assert(errorcode_t::success == ret && false == access_token.empty(), name, "issue a zero-lifetime OAuth access token");
+        _test_case.assert(errorcode_t::expired == resolver.get_oauth2_credentials().isvalid(access_token), name,
+                          "the OAuth credential store reports the token as expired");
+
+        bearer_authentication_provider provider("gpt-bearer-oauth-expired");
+        ret = fixture.request.open("GET / HTTP/1.1");
+        _test_case.assert(errorcode_t::success == ret, name, "request fixture is prepared independently");
+        fixture.request.get_http_header().add("Authorization", "Bearer " + access_token);
+
+        const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(false == authenticated, name, "an expired OAuth token is not accepted by default Bearer authentication");
+        ret = provider.request_auth(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret && 401 == fixture.response.status_code(), name, "expiry rejection produces HTTP 401");
+        _test_case.assert(std::string::npos != fixture.response.get_http_header().get("WWW-Authenticate").find("error=\"invalid_token\""), name,
+                          "expiry rejection identifies invalid_token");
+    }
+
+    {
+        const char* name = "Default Bearer resolver rejects a revoked OAuth-issued access token";
+        _test_case.begin(name);
+
+        gpt_http_bearer_fixture fixture;
+        http_authentication_resolver resolver;
+        std::string access_token;
+        return_t ret = gpt_http_bearer_issue_oauth_token(resolver, "gpt-bearer-oauth-revoked", 60 * 60, access_token);
+        _test_case.assert(errorcode_t::success == ret && false == access_token.empty(), name, "issue an OAuth access token");
+        ret = resolver.get_oauth2_credentials().revoke(access_token);
+        _test_case.assert(errorcode_t::success == ret, name, "revoke the access token in the OAuth credential store");
+        _test_case.assert(errorcode_t::not_found == resolver.get_oauth2_credentials().isvalid(access_token), name,
+                          "the revoked token is absent from the OAuth access-token index");
+
+        bearer_authentication_provider provider("gpt-bearer-oauth-revoked");
+        ret = fixture.request.open("GET / HTTP/1.1");
+        _test_case.assert(errorcode_t::success == ret, name, "request fixture is prepared independently");
+        fixture.request.get_http_header().add("Authorization", "Bearer " + access_token);
+
+        const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(false == authenticated, name, "a revoked OAuth token is not accepted by default Bearer authentication");
+        ret = provider.request_auth(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret && 401 == fixture.response.status_code(), name, "revocation rejection produces HTTP 401");
+        _test_case.assert(std::string::npos != fixture.response.get_http_header().get("WWW-Authenticate").find("error=\"invalid_token\""), name,
+                          "revocation rejection identifies invalid_token");
+    }
+
+    {
+        const char* name = "Application Bearer resolver remains authoritative for OAuth-issued tokens";
+        _test_case.begin(name);
+
+        gpt_http_bearer_fixture fixture;
+        http_authentication_resolver resolver;
+        std::string access_token;
+        return_t ret = gpt_http_bearer_issue_oauth_token(resolver, "gpt-bearer-oauth-callback", 60 * 60, access_token);
+        _test_case.assert(errorcode_t::success == ret && false == access_token.empty(), name, "issue an OAuth access token");
+        bool callback_invoked = false;
+        resolver.bearer_resolver([&](http_authentication_provider*, network_session*, http_request*, http_response*) -> bool {
+            callback_invoked = true;
+            return false;
+        });
+
+        bearer_authentication_provider provider("gpt-bearer-oauth-callback");
+        ret = fixture.request.open("GET / HTTP/1.1");
+        _test_case.assert(errorcode_t::success == ret, name, "request fixture is prepared independently");
+        fixture.request.get_http_header().add("Authorization", "Bearer " + access_token);
+
+        const bool authenticated = resolver.resolve(&provider, &fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(callback_invoked, name, "the configured application callback is invoked");
+        _test_case.assert(false == authenticated, name, "the built-in OAuth store does not bypass an application callback decision");
     }
 
     {

@@ -5,7 +5,7 @@
 │ hotplace source tree                         │
 │ Edition 1 · Revision 1107                    │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1149                  │
+│ Source base : Revision 1162                  │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
@@ -94,6 +94,19 @@ The final contextual branch is not decided by the envelope parser alone. A paylo
 A recognized extension identifier does not prove that its payload is supported or valid in every handshake message, role, or TLS version. Parsing, protocol validation, negotiation, and applying the negotiated result are separate steps.
 
 ALPN contributes to application-protocol selection; it does not route HTTP requests. QUIC transport parameters contribute to QUIC connection configuration; they do not construct packets. Those consumers remain outside the extension representation layer.
+
+### TLS 1.3 Cookie and HelloRetryRequest
+
+The TLS 1.3 `cookie` extension (type `0x002c`) carries a non-empty opaque value in a uint16-length-prefixed vector. Its permitted wire contexts are deliberately narrow:
+
+- Server to client in a TLS 1.3 HelloRetryRequest.
+- Client to server in the second ClientHello sent in response to that HRR.
+
+An initial ClientHello, an ordinary ServerHello, or another handshake message must not carry this extension. ClientHello2 copies the Cookie bytes from HRR exactly; it does not generate a replacement or reinterpret the opaque contents. The extension codec checks the vector bounds and message/direction context. The handshake layer retains the expected Cookie in Session state, inserts it automatically when composing ClientHello2, checks that the peer echoed the expected bytes, and retires the state after the final ServerHello or a new initial ClientHello.
+
+A Cookie may accompany a key-share HRR or be the only retry extension. For a Cookie-only HRR, the client preserves the original ClientHello1 `key_share` values; it changes no key-share group because the server did not select a new one. When HRR includes `key_share`, the normal selected-group replacement rules still apply.
+
+`tls_extension_cookie` exposes `set_cookie()` and `get_cookie()` for the opaque value. The server application is responsible for generating the token and protecting/validating its contents (for example, binding the ClientHello transcript and peer address). The in-tree session path checks the exact echo against the Cookie it sent; it does not generate a token or provide a stateless cookie-authentication service.
 
 ### TLS 1.3 PSK is a special extension path
 

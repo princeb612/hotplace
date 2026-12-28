@@ -8,8 +8,8 @@
  * Date         Name                Description
  */
 
-#ifndef __HOTPLACE_SDK_NET_SERVER_NETWORKSTREAMBASE__
-#define __HOTPLACE_SDK_NET_SERVER_NETWORKSTREAMBASE__
+#ifndef __HOTPLACE_SDK_NET_SERVER_NETSTREAMBASE__
+#define __HOTPLACE_SDK_NET_SERVER_NETSTREAMBASE__
 
 #include <hotplace/sdk/base/stream/types.hpp>
 #include <hotplace/sdk/net/server/netstream_data.hpp>

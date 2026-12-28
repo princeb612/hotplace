@@ -642,6 +642,20 @@ return_t tls_protection::calc(tls_session* session, tls_handshake_type_t type, t
                     get_secrets().erase_secure(tls_secret_t::handshake_quic_server_hp);
                 };
 
+                if (from_server == dir) {
+                    constexpr uint16 cookie_only_hrr_marker = 0xffff;
+                    auto& server_state = session->get_session_info(from_server).get_keyvalue();
+                    if (cookie_only_hrr_marker == server_state.get(session_hrr)) {
+                        // Cookie-only HRR deliberately has no ServerHello key_share.
+                        // Consume its marker and take the normal transcript-retry path
+                        // without deriving a shared secret from ClientHello1.
+                        server_state.remove(session_hrr);
+                        lambda_clear_server_hello_outputs(use_pre_master_secret());
+                        ret = errorcode_t::warn_retry;
+                        __leave2_trace(ret);
+                    }
+                }
+
                 if (use_pre_master_secret()) {
                     // from SSLKEYLOGFILE
                     secret_handshake_client = get_secrets().get(tls_secret_t::c_hs_traffic);

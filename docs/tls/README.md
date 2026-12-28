@@ -1,7 +1,7 @@
 # TLS
 
 > Edition 2 · Revision 1156  
-> Source base : Revision 1156
+> Source base : Revision 1162
 > Documented with GPT-6 — concepts, learning & examples
 
 ## Context
@@ -250,6 +250,32 @@ completed handshake
 
 The distinction matters when reading the implementation: KeyUpdate is a post-handshake key-generation transition, PHA is a separately correlated authentication exchange, and TLS 1.2 renegotiation re-enters handshake negotiation.
 
+For TLS 1.3 PHA, the client identity is selected against the policy carried by each CertificateRequest, rather than reusing the main-handshake identity automatically. The request context identifies the pending exchange and its signature policy:
+
+```text
+CertificateRequest
+  ├─ request_context
+  ├─ signature_algorithms
+  └─ signature_algorithms_cert (when present)
+             |
+             v
+   request-scoped policy lookup
+             |
+             v
+   compatible client identity
+             |
+             v
+   pin identity to request_context
+             |
+       +-----+------+
+       |            |
+       v            v
+  Certificate  CertificateVerify
+   same chain     same key + scheme
+```
+
+A request without `signature_algorithms_cert` uses the RFC 9846 fallback to `signature_algorithms` for certificate-signature policy. A request with no compatible configured identity can be answered with an empty Certificate list (decline); a selected identity is retained for that request so Certificate and CertificateVerify cannot independently choose different credentials. Distinct outstanding request contexts keep their identity and policy state separate.
+
 
 ## Cross-Topic Boundary
 
@@ -431,6 +457,8 @@ ClientHello.signature_algorithms (peer order)
 ```
 
 This selection is not the same as choosing a TLS cipher suite or a supported group. The first usable offered SignatureScheme wins; another Session can independently select a different credential.
+
+The certificate-chain signature policy is a separate filter. `signature_algorithms_cert` constrains signatures that the peer must validate in the transmitted certificate chain; it does not constrain the self-signature of a self-signed leaf, because that certificate is not being validated as a chain signature. A self-signed leaf can therefore remain the sole Certificate entry even when its own signature scheme is absent from that extension.
 
 ### Version eligibility: from offer to selected ServerHello
 
@@ -969,7 +997,7 @@ TLS therefore owns the handshake/security semantics shared with QUIC, while TCP/
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 2 · Revision 1156            │
+│ Edition 2 · Revision 1162            │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

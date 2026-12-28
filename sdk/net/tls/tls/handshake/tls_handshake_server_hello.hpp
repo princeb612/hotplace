@@ -77,6 +77,7 @@ class HOTPLACE_NET_API tls_handshake_server_hello : public tls_handshake {
     void set_session_id(const binary_t& value);
     tls_version_t get_version();
     const binary_t& get_random();
+    bool is_hello_retry_request() const;
     const binary_t& get_session_id();
     uint16 get_cipher_suite();
     /** @brief Select the negotiated cipher suite by its registry value. */

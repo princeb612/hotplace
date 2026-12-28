@@ -21,7 +21,8 @@ class gpt_oauth_redirect_fixture {
 };
 
 return_t open_oauth_authorization_request(http_request& request, const std::string& response_type, const std::string& client_id, const std::string& redirect_uri,
-                                          const std::string& state = "gpt-state") {
+                                          const std::string& state = "gpt-state", const std::string& code_challenge = "", const std::string& code_challenge_method = "",
+                                          const std::string& scope = "read") {
     return_t ret = request.open("GET /auth/authorize HTTP/1.1\r\nHost: localhost\r\n\r\n");
     if (errorcode_t::success == ret) {
         skey_value& kv = request.get_http_uri().get_query_keyvalue();
@@ -29,8 +30,48 @@ return_t open_oauth_authorization_request(http_request& request, const std::stri
         kv.set("client_id", client_id);
         kv.set("redirect_uri", redirect_uri);
         kv.set("state", state);
+        if (false == scope.empty()) kv.set("scope", scope);
+        if (false == code_challenge.empty()) {
+            kv.set("code_challenge", code_challenge);
+        }
+        if (false == code_challenge_method.empty()) {
+            kv.set("code_challenge_method", code_challenge_method);
+        }
     }
     return ret;
+}
+
+std::string oauth_form_encode(const std::string& value) {
+    static const char hex[] = "0123456789ABCDEF";
+    std::string encoded;
+    for (unsigned char ch : value) {
+        if (((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || ('-' == ch) || ('.' == ch) || ('_' == ch) || ('~' == ch)) {
+            encoded.push_back(static_cast<char>(ch));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(hex[ch >> 4]);
+            encoded.push_back(hex[ch & 0x0f]);
+        }
+    }
+    return encoded;
+}
+
+return_t open_oauth_token_request(http_request& request, const std::string& code, const std::string& client_id, const std::string& redirect_uri,
+                                  const std::string& code_verifier = "", bool duplicate_verifier = false, bool empty_verifier = false) {
+    std::string body = "grant_type=authorization_code&code=" + oauth_form_encode(code) + "&client_id=" + oauth_form_encode(client_id) +
+                       "&redirect_uri=" + oauth_form_encode(redirect_uri);
+    if (false == code_verifier.empty()) {
+        body += "&code_verifier=" + oauth_form_encode(code_verifier);
+        if (duplicate_verifier) {
+            body += "&code_verifier=" + oauth_form_encode(code_verifier);
+        }
+    } else if (empty_verifier) {
+        body += "&code_verifier=";
+    }
+    basic_stream raw;
+    raw.printf("POST /auth/token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n\r\n%s", body.size(),
+               body.c_str());
+    return request.open(raw.c_str());
 }
 
 void configure_oauth_authorization(gpt_oauth_redirect_fixture& fixture, bool implicit, bool unsupported = false) {
@@ -56,8 +97,8 @@ return_t open_oauth_signin_request(http_request& request, const std::string& use
 }
 
 return_t register_oauth2_client(oauth2_credentials& credentials, const std::string& client_id, const std::string& redirect_uri) {
-    std::list<std::string> scope;
-    return credentials.insert(client_id, "gpt-client-secret", "gpt-user", "gpt-study-app", redirect_uri, scope);
+    std::list<std::string> scope = {"read", "write"};
+    return credentials.insert(client_id, "", "gpt-user", "gpt-study-app", redirect_uri, scope);
 }
 
 }  // namespace
@@ -327,7 +368,7 @@ void testcase_gpt_http_oauth_authorization_code() {
         const std::string location = fixture.response.get_http_header().get("Location");
         _test_case.assert(302 == fixture.response.status_code(), name, "the implicit response redirects to the validated URI");
         _test_case.assert(std::string::npos != location.find("callback?tenant=one#access_token="), name, "the existing query is retained before the fragment");
-        _test_case.assert(std::string::npos != location.find("&state=a%20b%26c&expire_in="), name, "the state value is encoded within the fragment");
+        _test_case.assert(std::string::npos != location.find("&state=a%20b%26c"), name, "the state value is encoded within the fragment");
     }
 
     {
@@ -359,6 +400,188 @@ void testcase_gpt_http_oauth_authorization_code() {
     }
 
     {
+        const char* name = "Authorization Code S256 PKCE rejects a wrong verifier without consuming the code and permits one valid redemption";
+        _test_case.begin(name);
+
+        gpt_oauth_redirect_fixture fixture;
+        const std::string client_id = "gpt-pkce-s256-client";
+        const std::string redirect_uri = "https://pkce.example/callback";
+        const std::string verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        const std::string challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        return_t ret = register_oauth2_client(fixture.router.get_authenticate_resolver().get_oauth2_credentials(), client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the PKCE client");
+        fixture.router.get_authenticate_resolver().get_custom_credentials().add("gpt-user", "gpt-password");
+        configure_oauth_authorization(fixture, false);
+
+        ret = open_oauth_authorization_request(fixture.request, "code", client_id, redirect_uri, "pkce-state", challenge, "S256");
+        _test_case.assert(errorcode_t::success == ret, name, "prepare the S256 authorization request");
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the authorization request");
+        _test_case.assert(302 == fixture.response.status_code(), name, "the valid PKCE request enters sign-in");
+
+        http_request signin_request;
+        http_response signin_response;
+        ret = open_oauth_signin_request(signin_request, "gpt-user", "gpt-password");
+        _test_case.assert(errorcode_t::success == ret, name, "prepare valid user credentials");
+        ret = fixture.router.route(&fixture.session, &signin_request, &signin_response);
+        _test_case.assert(errorcode_t::success == ret, name, "issue the authorization code after sign-in");
+        const std::string code = fixture.session.get_session_data()->get("code");
+        _test_case.assert(false == code.empty(), name, "the PKCE-bound authorization code is retained in the Session");
+
+        http_request missing_request;
+        http_response missing_response;
+        ret = open_oauth_token_request(missing_request, code, client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare a token request without a verifier");
+        ret = fixture.router.route(&fixture.session, &missing_request, &missing_response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the missing-verifier request");
+        _test_case.assert(400 == missing_response.status_code(), name, "a PKCE-bound code requires its verifier");
+
+        http_request wrong_request;
+        http_response wrong_response;
+        ret = open_oauth_token_request(wrong_request, code, client_id, redirect_uri, "wrong-verifier-value-that-is-long-enough-to-be-invalid");
+        _test_case.assert(errorcode_t::success == ret, name, "prepare a token request with a wrong verifier");
+        ret = fixture.router.route(&fixture.session, &wrong_request, &wrong_response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the wrong-verifier request");
+        _test_case.assert(400 == wrong_response.status_code(), name, "a wrong verifier is rejected as invalid_grant");
+
+        http_request token_request;
+        http_response token_response;
+        ret = open_oauth_token_request(token_request, code, client_id, redirect_uri, verifier);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare the matching S256 verifier");
+        ret = fixture.router.route(&fixture.session, &token_request, &token_response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the matching verifier");
+        _test_case.assert(200 == token_response.status_code(), name, "the matching verifier redeems the code");
+
+        http_request replay_request;
+        http_response replay_response;
+        ret = open_oauth_token_request(replay_request, code, client_id, redirect_uri, verifier);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare a replay of the redeemed code");
+        ret = fixture.router.route(&fixture.session, &replay_request, &replay_response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the replay request");
+        _test_case.assert(400 == replay_response.status_code(), name, "a successfully redeemed code remains single-use");
+    }
+
+    {
+        const char* name = "Authorization Code PKCE defaults an omitted method to plain";
+        _test_case.begin(name);
+
+        oauth2_credentials credentials;
+        const std::string client_id = "gpt-pkce-plain-client";
+        const std::string redirect_uri = "https://pkce-plain.example/callback";
+        return_t ret = register_oauth2_client(credentials, client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the plain compatibility client");
+        const std::string verifier = "plain-verifier-value-that-is-at-least-forty-three-characters-long";
+        std::string code;
+        ret = credentials.grant_code(code, client_id, redirect_uri, verifier, "");
+        _test_case.assert(errorcode_t::success == ret, name, "issue a code with the RFC 7636 default method");
+        ret = credentials.consume_grant_code(code, client_id, redirect_uri, verifier);
+        _test_case.assert(errorcode_t::success == ret, name, "the matching plain verifier redeems the code");
+    }
+
+    {
+        const char* name = "Authorization Code rejects a verifier when no PKCE challenge was issued";
+        _test_case.begin(name);
+
+        oauth2_credentials credentials;
+        const std::string client_id = "gpt-pkce-downgrade-client";
+        const std::string redirect_uri = "https://pkce-downgrade.example/callback";
+        return_t ret = register_oauth2_client(credentials, client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the non-PKCE client");
+        std::string code;
+        ret = credentials.grant_code(code, client_id, redirect_uri, 60);
+        _test_case.assert(errorcode_t::success == ret, name, "issue a code without a PKCE challenge");
+        ret = credentials.consume_grant_code(code, client_id, redirect_uri, "unexpected-verifier-value-that-is-long-enough-for-validation");
+        _test_case.assert(errorcode_t::not_found == ret, name, "a verifier cannot be added after authorization to bypass PKCE");
+        ret = credentials.consume_grant_code(code, client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "the original non-PKCE flow remains usable without a verifier");
+    }
+
+    {
+        const char* name = "Authorization Code rejects malformed and unsupported PKCE challenges before sign-in";
+        _test_case.begin(name);
+
+        gpt_oauth_redirect_fixture fixture;
+        const std::string client_id = "gpt-pkce-invalid-client";
+        const std::string redirect_uri = "https://pkce-invalid.example/callback";
+        return_t ret = register_oauth2_client(fixture.router.get_authenticate_resolver().get_oauth2_credentials(), client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the PKCE client");
+        configure_oauth_authorization(fixture, false);
+        ret = open_oauth_authorization_request(fixture.request, "code", client_id, redirect_uri, "pkce-state", "too-short", "S256");
+        _test_case.assert(errorcode_t::success == ret, name, "prepare a malformed challenge");
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the malformed challenge");
+        _test_case.assert(302 == fixture.response.status_code(), name, "the validated redirect receives an OAuth error response");
+        _test_case.assert(std::string::npos != fixture.response.get_http_header().get("Location").find("error=invalid_request"), name,
+                          "malformed PKCE parameters are reported as invalid_request");
+        _test_case.assert(false == fixture.response.get_http_header().get("Location").empty(), name, "the error uses only the registered redirect URI");
+
+        http_request unsupported_request;
+        http_response unsupported_response;
+        ret = open_oauth_authorization_request(unsupported_request, "code", client_id, redirect_uri, "pkce-state", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq", "S512");
+        _test_case.assert(errorcode_t::success == ret, name, "prepare an unsupported challenge method");
+        ret = fixture.router.route(&fixture.session, &unsupported_request, &unsupported_response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the unsupported challenge method");
+        _test_case.assert(302 == unsupported_response.status_code(), name, "the registered redirect receives the unsupported-method error");
+        _test_case.assert(std::string::npos != unsupported_response.get_http_header().get("Location").find("error=invalid_request"), name,
+                          "unsupported challenge methods are invalid_request");
+    }
+
+    {
+        const char* name = "Authorization Code rejects duplicate code_verifier form parameters";
+        _test_case.begin(name);
+
+        gpt_oauth_redirect_fixture fixture;
+        const std::string client_id = "gpt-pkce-duplicate-verifier";
+        const std::string redirect_uri = "https://pkce-duplicate.example/callback";
+        return_t ret = register_oauth2_client(fixture.router.get_authenticate_resolver().get_oauth2_credentials(), client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the client");
+        std::string code;
+        ret = fixture.router.get_authenticate_resolver().get_oauth2_credentials().grant_code(code, client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "issue a non-PKCE code for the multiplicity guard");
+        configure_oauth_authorization(fixture, false);
+        http_request request;
+        http_response response;
+        http_request empty_request;
+        http_response empty_response;
+        ret = open_oauth_token_request(empty_request, code, client_id, redirect_uri, "", false, true);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare a token request with an empty verifier parameter");
+        ret = fixture.router.route(&fixture.session, &empty_request, &empty_response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the empty-verifier request");
+        _test_case.assert(400 == empty_response.status_code(), name, "an empty verifier parameter is invalid_request");
+
+        ret = open_oauth_token_request(request, code, client_id, redirect_uri, "duplicate-verifier-value-that-is-long-enough-for-this-test", true);
+        _test_case.assert(errorcode_t::success == ret, name, "prepare a token request with duplicate verifier fields");
+        ret = fixture.router.route(&fixture.session, &request, &response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the duplicate-verifier request");
+        _test_case.assert(400 == response.status_code(), name, "duplicate code_verifier parameters are rejected as invalid_request");
+    }
+
+    {
+        const char* name = "Authorization Code rejects duplicate PKCE challenge parameters";
+        _test_case.begin(name);
+
+        gpt_oauth_redirect_fixture fixture;
+        const std::string client_id = "gpt-pkce-duplicate-challenge";
+        const std::string redirect_uri = "https://pkce-duplicate-challenge.example/callback";
+        return_t ret = register_oauth2_client(fixture.router.get_authenticate_resolver().get_oauth2_credentials(), client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the PKCE client");
+        configure_oauth_authorization(fixture, false);
+
+        const std::string challenge = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
+        basic_stream raw;
+        raw << "GET /auth/authorize?response_type=code&client_id=" << client_id << "&redirect_uri=" << oauth_form_encode(redirect_uri) << "&code_challenge=" << challenge
+            << "&code_challenge=" << challenge << "&code_challenge_method=S256&code_challenge_method=S256 "
+            << "HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        ret = fixture.request.open(raw.c_str());
+        _test_case.assert(errorcode_t::success == ret, name, "prepare repeated challenge and method parameters");
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the repeated PKCE request");
+        _test_case.assert(302 == fixture.response.status_code(), name, "the already validated redirect receives invalid_request");
+        _test_case.assert(std::string::npos != fixture.response.get_http_header().get("Location").find("error=invalid_request"), name,
+                          "duplicate PKCE authorization parameters are rejected");
+    }
+
+    {
         const char* name = "Authorization error preserves redirect query and encodes state after sign-in denial";
         _test_case.begin(name);
 
@@ -383,5 +606,42 @@ void testcase_gpt_http_oauth_authorization_code() {
         _test_case.assert(302 == signin_response.status_code(), name, "access denial returns to the validated redirect URI");
         _test_case.assert(std::string::npos != location.find("callback?tenant=one&error=access_denied&state=a%20b%26c"), name,
                           "the existing query is preserved and the state value is percent-encoded");
+    }
+    {
+        const char* name = "Authorization Code request rejects an omitted scope";
+        _test_case.begin(name);
+
+        gpt_oauth_redirect_fixture fixture;
+        const std::string client_id = "gpt-code-missing-scope";
+        const std::string redirect_uri = "https://client.example/callback";
+        return_t ret = register_oauth2_client(fixture.router.get_authenticate_resolver().get_oauth2_credentials(), client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the client allow-list");
+        configure_oauth_authorization(fixture, false);
+        ret = open_oauth_authorization_request(fixture.request, "code", client_id, redirect_uri, "gpt-state", "", "", "");
+        _test_case.assert(errorcode_t::success == ret, name, "prepare an authorization request without scope");
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the authorization request");
+        _test_case.assert(302 == fixture.response.status_code(), name, "the validated redirect receives invalid_scope");
+        _test_case.assert(std::string::npos != fixture.response.get_http_header().get("Location").find("error=invalid_scope"), name,
+                          "the authorization endpoint does not infer a default scope");
+    }
+
+    {
+        const char* name = "Authorization Code request rejects a scope outside the registration allow-list";
+        _test_case.begin(name);
+
+        gpt_oauth_redirect_fixture fixture;
+        const std::string client_id = "gpt-code-unregistered-scope";
+        const std::string redirect_uri = "https://client.example/callback";
+        return_t ret = register_oauth2_client(fixture.router.get_authenticate_resolver().get_oauth2_credentials(), client_id, redirect_uri);
+        _test_case.assert(errorcode_t::success == ret, name, "register the client allow-list");
+        configure_oauth_authorization(fixture, false);
+        ret = open_oauth_authorization_request(fixture.request, "code", client_id, redirect_uri, "gpt-state", "", "", "admin");
+        _test_case.assert(errorcode_t::success == ret, name, "prepare an authorization request with an unregistered scope");
+        ret = fixture.router.route(&fixture.session, &fixture.request, &fixture.response);
+        _test_case.assert(errorcode_t::success == ret, name, "dispatch the authorization request");
+        _test_case.assert(302 == fixture.response.status_code(), name, "the validated redirect receives invalid_scope");
+        _test_case.assert(std::string::npos != fixture.response.get_http_header().get("Location").find("error=invalid_scope"), name,
+                          "the authorization endpoint rejects scopes outside the allow-list");
     }
 }

@@ -575,6 +575,7 @@ static const X509* find_tls_certificate(tls_session* session, const char* kid, c
 }
 
 struct tls13_candidate_key_t {
+    tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
     std::shared_ptr<const EVP_PKEY> key;
     crypto_kty_t key_type = kty_unknown;
     uint32 key_nid = 0;
@@ -611,6 +612,7 @@ static void collect_tls13_private_keys(crypto_key& keys, tls_session* session, t
         }
 
         tls13_candidate_key_t candidate;
+        candidate.scheme = scheme;
         candidate.key = std::shared_ptr<const EVP_PKEY>(pkey, [](const EVP_PKEY* value) -> void { EVP_PKEY_free(const_cast<EVP_PKEY*>(value)); });
         candidate.key_type = hint.kty;
         candidate.key_nid = hint.nid;
@@ -618,44 +620,285 @@ static void collect_tls13_private_keys(crypto_key& keys, tls_session* session, t
     });
 }
 
-static std::shared_ptr<const X509> find_tls13_certificate(crypto_key& keys, const EVP_PKEY* private_key) {
-    std::shared_ptr<const X509> certificate;
-    if (nullptr == private_key) {
-        return certificate;
-    }
-
+static void collect_tls13_client_private_keys(crypto_key& keys, protection_context& context, std::vector<tls13_candidate_key_t>& candidates) {
+    auto advisor = crypto_advisor::get_instance();
     keys.for_each([&](const crypto_key_object* item, void*) -> void {
-        if (certificate || (nullptr == item)) {
+        if (nullptr == item) {
             return;
         }
         const auto& desc = item->get_desc();
-        if ((desc.get_kid_str() != KID_TLS_SERVER_CERTIFICATE_PUBLIC) || (0 == (desc.get_use() & crypto_use_t::use_sig))) {
+        if ((desc.get_kid_str() != KID_TLS_CLIENT_CERTIFICATE_PRIVATE) || (0 == (desc.get_use() & crypto_use_t::use_sig))) {
             return;
         }
 
-        auto candidate = item->get_x509();
-        if ((nullptr == candidate) || (false == tls_certificate_matches_private_key(private_key, candidate))) {
+        auto pkey = item->get_pkey();
+        if (nullptr == pkey) {
             return;
         }
-        if (1 == X509_up_ref(const_cast<X509*>(candidate))) {
-            certificate = std::shared_ptr<const X509>(candidate, [](const X509* value) -> void { X509_free(const_cast<X509*>(value)); });
+
+        hint_advisor_t hint;
+        advisor->hintof_pkey(pkey, hint);
+        tls_sigscheme_t scheme = context.select_certificate_request_signature_algorithm(hint.kty, hint.nid, true);
+        if (tls_sigscheme_t::unknown == scheme) {
+            return;
         }
+        if (1 != EVP_PKEY_up_ref(const_cast<EVP_PKEY*>(pkey))) {
+            return;
+        }
+
+        tls13_candidate_key_t candidate;
+        candidate.scheme = scheme;
+        candidate.key = std::shared_ptr<const EVP_PKEY>(pkey, [](const EVP_PKEY* value) -> void { EVP_PKEY_free(const_cast<EVP_PKEY*>(value)); });
+        candidate.key_type = hint.kty;
+        candidate.key_nid = hint.nid;
+        candidates.emplace_back(std::move(candidate));
     });
-    return certificate;
 }
 
-static std::shared_ptr<const X509> find_tls13_server_certificate(tls_session* session, const EVP_PKEY* private_key) {
-    std::shared_ptr<const X509> certificate;
-    if (nullptr == session || nullptr == private_key) {
-        return certificate;
+static bool tls_certificate_is_self_signed(const X509* certificate) {
+    if (nullptr == certificate) {
+        return false;
     }
 
-    auto& local_keys = session->get_tls_protection().get_key();
-    certificate = find_tls13_certificate(local_keys, private_key);
-    if (!certificate) {
-        certificate = find_tls13_certificate(tls_advisor::get_instance()->get_certs(), private_key);
+    const X509_NAME* issuer_name = X509_get_issuer_name(const_cast<X509*>(certificate));
+    const X509_NAME* subject_name = X509_get_subject_name(const_cast<X509*>(certificate));
+    if ((nullptr == issuer_name) || (nullptr == subject_name) || (0 != X509_NAME_cmp(issuer_name, subject_name))) {
+        return false;
     }
-    return certificate;
+
+    crypto::EVP_PKEY_ptr public_key(X509_get_pubkey(const_cast<X509*>(certificate)));
+    return (nullptr != public_key.get()) && (1 == X509_verify(const_cast<X509*>(certificate), public_key.get()));
+}
+
+static bool tls_certificate_signature_scheme(const X509* certificate, const X509* issuer, tls_sigscheme_t& scheme, crypto_kty_t& issuer_kty, uint32& issuer_nid) {
+    if ((nullptr == certificate) || (nullptr == issuer)) {
+        return false;
+    }
+
+    crypto::EVP_PKEY_ptr issuer_key(X509_get_pubkey(const_cast<X509*>(issuer)));
+    if (nullptr == issuer_key.get()) {
+        return false;
+    }
+
+    int mdnid = NID_undef;
+    int pknid = NID_undef;
+    int security_bits = 0;
+    if ((1 != X509_get_signature_info(const_cast<X509*>(certificate), &mdnid, &pknid, &security_bits, nullptr)) || (security_bits <= 0)) {
+        return false;
+    }
+
+    issuer_kty = crypto::ktyof_evp_pkey(issuer_key.get());
+    if (errorcode_t::success != crypto::nidof_evp_pkey(issuer_key.get(), issuer_nid)) {
+        return false;
+    }
+
+    hash_algorithm_t digest = hash_algorithm_t{};
+    switch (mdnid) {
+        case NID_sha1:
+            digest = hash_algorithm_t::sha1;
+            break;
+        case NID_sha224:
+            digest = hash_algorithm_t::sha2_224;
+            break;
+        case NID_sha256:
+            digest = hash_algorithm_t::sha2_256;
+            break;
+        case NID_sha384:
+            digest = hash_algorithm_t::sha2_384;
+            break;
+        case NID_sha512:
+            digest = hash_algorithm_t::sha2_512;
+            break;
+        default:
+            break;
+    }
+
+    sig_category_t category = sig_category_t::unknown;
+    if (NID_rsaEncryption == pknid) {
+        category = sig_category_t::rsassa_pkcs15;
+    } else if (NID_rsassaPss == pknid) {
+        category = sig_category_t::rsassa_pss;
+    } else if (NID_X9_62_id_ecPublicKey == pknid) {
+        // X509_get_signature_info() reports the signature's public-key algorithm;
+        // the issuer public key supplies the curve/NID.
+        category = sig_category_t::ecdsa;
+    } else if ((kty_eddsa == issuer_kty) || (NID_ED25519 == pknid) || (NID_ED448 == pknid)) {
+        category = sig_category_t::eddsa;
+    } else if (kty_mldsa == issuer_kty) {
+        category = sig_category_t::mldsa;
+    } else if (kty_slhdsa == issuer_kty) {
+        category = sig_category_t::slhdsa;
+    } else {
+        return false;
+    }
+
+    tls_sigscheme_t matched = tls_sigscheme_t::unknown;
+    size_t matches = 0;
+    auto advisor = crypto_advisor::get_instance();
+    advisor->for_each_sigscheme([&](const hint_sigscheme_t* hint) -> void {
+        if ((nullptr != hint) && (hint->category == category) && (hint->dgst == digest) && (hint->kty == issuer_kty) && (hint->nid == issuer_nid)) {
+            matched = hint->scheme;
+            ++matches;
+        }
+    });
+    if (1 != matches) {
+        return false;
+    }
+
+    scheme = matched;
+    return true;
+}
+
+static void collect_tls13_certificates(crypto_key& keys, std::vector<std::shared_ptr<const X509>>& certificates, const char* leaf_kid = nullptr) {
+    keys.for_each([&](const crypto_key_object* item, void*) -> void {
+        if (nullptr == item) {
+            return;
+        }
+        const auto& desc = item->get_desc();
+        const X509* certificate = item->get_x509();
+        if ((0 == (desc.get_use() & crypto_use_t::use_sig)) || (nullptr == certificate) ||
+            (nullptr != leaf_kid && (desc.get_kid_str() != leaf_kid))) {
+            return;
+        }
+
+        bool duplicate = false;
+        for (const auto& existing : certificates) {
+            if (0 == X509_cmp(const_cast<X509*>(existing.get()), const_cast<X509*>(certificate))) {
+                duplicate = true;
+                break;
+            }
+        }
+        if ((false == duplicate) && (1 == X509_up_ref(const_cast<X509*>(certificate)))) {
+            certificates.emplace_back(std::shared_ptr<const X509>(certificate, [](const X509* value) -> void { X509_free(const_cast<X509*>(value)); }));
+        }
+    });
+}
+
+static bool build_tls13_certificate_chain(const std::vector<std::shared_ptr<const X509>>& leaves, const std::vector<std::shared_ptr<const X509>>& candidates,
+                                          const EVP_PKEY* private_key, const protection_context& context, bool client_request,
+                                          std::vector<std::shared_ptr<const X509>>& certificate_chain) {
+    certificate_chain.clear();
+    if (nullptr == private_key) {
+        return false;
+    }
+
+    for (const auto& leaf : leaves) {
+        if ((nullptr == leaf) || (false == tls_certificate_matches_private_key(private_key, leaf.get()))) {
+            continue;
+        }
+
+        std::vector<std::shared_ptr<const X509>> ordered;
+        ordered.emplace_back(leaf);
+        bool chain_valid = true;
+        bool chain_complete = false;
+        while (true) {
+            const X509* current = ordered.back().get();
+            if (tls_certificate_is_self_signed(current)) {
+                chain_complete = true;
+                break;
+            }
+
+            const X509_NAME* issuer_name = X509_get_issuer_name(const_cast<X509*>(current));
+            if (nullptr == issuer_name) {
+                chain_valid = false;
+                break;
+            }
+
+            std::shared_ptr<const X509> issuer;
+            for (const auto& candidate : candidates) {
+                if ((nullptr == candidate) || (0 == X509_cmp(const_cast<X509*>(candidate.get()), const_cast<X509*>(current)))) {
+                    continue;
+                }
+
+                const X509_NAME* candidate_subject = X509_get_subject_name(const_cast<X509*>(candidate.get()));
+                if ((nullptr == candidate_subject) || (0 != X509_NAME_cmp(issuer_name, candidate_subject))) {
+                    continue;
+                }
+                if (X509_check_ca(const_cast<X509*>(candidate.get())) <= 0) {
+                    continue;
+                }
+                if (X509_check_issued(const_cast<X509*>(candidate.get()), const_cast<X509*>(current)) != X509_V_OK) {
+                    continue;
+                }
+
+                crypto::EVP_PKEY_ptr issuer_key(X509_get_pubkey(const_cast<X509*>(candidate.get())));
+                if ((nullptr == issuer_key.get()) || (1 != X509_verify(const_cast<X509*>(current), issuer_key.get()))) {
+                    continue;
+                }
+                if (issuer) {
+                    chain_valid = false;
+                    break;
+                }
+                issuer = candidate;
+            }
+            if ((false == chain_valid) || (nullptr == issuer)) {
+                chain_valid = false;
+                break;
+            }
+
+            bool already_visited = false;
+            for (const auto& visited : ordered) {
+                if (0 == X509_cmp(const_cast<X509*>(visited.get()), const_cast<X509*>(issuer.get()))) {
+                    already_visited = true;
+                    break;
+                }
+            }
+            if (already_visited) {
+                chain_valid = false;
+                break;
+            }
+            ordered.emplace_back(std::move(issuer));
+        }
+        if ((false == chain_valid) || (false == chain_complete)) {
+            continue;
+        }
+
+        // A multi-certificate path ends at a trust anchor, which is not sent.
+        // A self-signed certificate is not validated as a chain signature, so
+        // its signature algorithm is not constrained by signature_algorithms_cert.
+        const size_t send_count = (ordered.size() > 1) ? ordered.size() - 1 : 1;
+        const size_t policy_check_count = (ordered.size() > 1) ? send_count : 0;
+        bool policy_allowed = true;
+        for (size_t i = 0; i < policy_check_count; ++i) {
+            const X509* issuer = (i + 1 < ordered.size()) ? ordered[i + 1].get() : ordered[i].get();
+            tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
+            crypto_kty_t issuer_kty = kty_unknown;
+            uint32 issuer_nid = 0;
+            if ((false == tls_certificate_signature_scheme(ordered[i].get(), issuer, scheme, issuer_kty, issuer_nid)) ||
+                (false == (client_request ? context.is_certificate_request_certificate_signature_algorithm_allowed(scheme, issuer_kty, issuer_nid, true)
+                                          : context.is_certificate_signature_algorithm_allowed(scheme, issuer_kty, issuer_nid, true)))) {
+                policy_allowed = false;
+                break;
+            }
+        }
+        if (false == policy_allowed) {
+            continue;
+        }
+
+        for (size_t i = 0; i < send_count; ++i) {
+            certificate_chain.emplace_back(ordered[i]);
+        }
+        if (false == certificate_chain.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool find_tls13_certificate_chain(tls_session* session, const EVP_PKEY* private_key, const char* leaf_kid, bool client_request,
+                                         const protection_context& context, std::vector<std::shared_ptr<const X509>>& certificate_chain) {
+    if ((nullptr == session) || (nullptr == private_key)) {
+        return false;
+    }
+
+    std::vector<std::shared_ptr<const X509>> candidates;
+    std::vector<std::shared_ptr<const X509>> leaves;
+    auto& local_keys = session->get_tls_protection().get_key();
+    collect_tls13_certificates(local_keys, candidates);
+    collect_tls13_certificates(tls_advisor::get_instance()->get_certs(), candidates);
+    collect_tls13_certificates(local_keys, leaves, leaf_kid);
+    collect_tls13_certificates(tls_advisor::get_instance()->get_certs(), leaves, leaf_kid);
+    return build_tls13_certificate_chain(leaves, candidates, private_key, context, client_request, certificate_chain);
 }
 
 const EVP_PKEY* tls_advisor::get_key(tls_session* session, const char* kid) {
@@ -914,11 +1157,16 @@ return_t tls_advisor::select_tls13_server_signature_identity(tls_session* sessio
         context.for_each_signature_algorithms([&](tls_sigscheme_t scheme, bool* stop) -> void {
             std::vector<tls13_candidate_key_t> candidates;
             collect_tls13_private_keys(local_keys, session, scheme, candidates);
-            collect_tls13_private_keys(global_keys, session, scheme, candidates);
+            // A Session-local credential set is authoritative when it contains a
+            // compatible private key. Do not silently replace an incomplete or
+            // invalid local identity with an unrelated process-wide identity.
+            if (candidates.empty()) {
+                collect_tls13_private_keys(global_keys, session, scheme, candidates);
+            }
 
             for (const auto& candidate : candidates) {
-                auto certificate = find_tls13_server_certificate(session, candidate.key.get());
-                if (!certificate) {
+                std::vector<std::shared_ptr<const X509>> certificate_chain;
+                if (false == find_tls13_certificate_chain(session, candidate.key.get(), KID_TLS_SERVER_CERTIFICATE_PUBLIC, false, context, certificate_chain)) {
                     continue;
                 }
 
@@ -927,12 +1175,78 @@ return_t tls_advisor::select_tls13_server_signature_identity(tls_session* sessio
                 result->key_type = candidate.key_type;
                 result->key_nid = candidate.key_nid;
                 result->private_key = candidate.key;
-                result->certificate = std::move(certificate);
+                result->certificate = certificate_chain.front();
+                result->certificate_chain = std::move(certificate_chain);
                 selected = std::move(result);
                 *stop = true;
                 break;
             }
         });
+
+        if (selected) {
+            identity = std::move(selected);
+            ret = errorcode_t::success;
+        }
+    }
+    __finally2 {}
+    return ret;
+}
+
+return_t tls_advisor::select_tls13_client_signature_identity(tls_session* session, std::shared_ptr<const tls13_client_signature_identity_t>& identity) {
+    if (nullptr == session) {
+        identity.reset();
+        return errorcode_t::invalid_parameter;
+    }
+    return select_tls13_client_signature_identity(session, session->get_tls_protection().get_protection_context(), identity);
+}
+
+return_t tls_advisor::select_tls13_client_signature_identity(tls_session* session, protection_context& context,
+                                                              std::shared_ptr<const tls13_client_signature_identity_t>& identity) {
+    return_t ret = errorcode_t::handshake_failure;
+    identity.reset();
+
+    __try2 {
+        if (nullptr == session) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        auto& protection = session->get_tls_protection();
+        if (false == protection.is_kindof_tls1_3()) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+        if (false == context.has_certificate_request_signature_algorithms()) {
+            __leave2;
+        }
+
+        auto& local_keys = protection.get_key();
+        auto& global_keys = get_certs();
+        std::vector<tls13_candidate_key_t> candidates;
+        collect_tls13_client_private_keys(local_keys, context, candidates);
+        // A Session-local credential set is authoritative when it contains a
+        // CertificateRequest-compatible private key.
+        if (candidates.empty()) {
+            collect_tls13_client_private_keys(global_keys, context, candidates);
+        }
+
+        std::shared_ptr<const tls13_client_signature_identity_t> selected;
+        for (const auto& candidate : candidates) {
+            std::vector<std::shared_ptr<const X509>> certificate_chain;
+            if (false == find_tls13_certificate_chain(session, candidate.key.get(), KID_TLS_CLIENT_CERTIFICATE_PUBLIC, true, context, certificate_chain)) {
+                continue;
+            }
+
+            auto result = std::make_shared<tls13_client_signature_identity_t>();
+            result->scheme = candidate.scheme;
+            result->key_type = candidate.key_type;
+            result->key_nid = candidate.key_nid;
+            result->private_key = candidate.key;
+            result->certificate = certificate_chain.front();
+            result->certificate_chain = std::move(certificate_chain);
+            selected = std::move(result);
+            break;
+        }
 
         if (selected) {
             identity = std::move(selected);

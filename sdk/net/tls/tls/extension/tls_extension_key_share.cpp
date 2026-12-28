@@ -359,13 +359,20 @@ return_t tls_extension_client_key_share::do_write_body(tls_direction_t dir, bina
         uint16 group = 0;
 
         if (tls_flow_t::hello_retry_request == protection.get_flow()) {
-            clear();
             group = t_narrow_cast(session->get_session_info(from_server).get_keyvalue().get(session_key_share_group));
-            t_enum_type<tls_group_t> etgroup(group);
-            ret = add(etgroup);
-            if (errorcode_t::success != ret) {
-                __leave2_trace(ret);
+            if (static_cast<uint16>(tls_group_t::unknown) != group) {
+                // A key_share HRR selects a new group and replaces the original
+                // ClientHello share list with exactly that group.
+                clear();
+                t_enum_type<tls_group_t> etgroup(group);
+                ret = add(etgroup);
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
             }
+            // A Cookie-only HRR has no selected_group. Preserve ClientHello1's
+            // key_share groups and key material so ClientHello2 changes only
+            // the extensions permitted by RFC 9846.
         }
 
         auto& tlskey = protection.get_key();

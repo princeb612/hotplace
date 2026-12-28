@@ -7,6 +7,8 @@
  */
 
 #include "gpt/http1/testcase_gpt_http_bearer_syntax.hpp"
+#include "gpt/http1/testcase_gpt_http_oauth_lifecycle.hpp"
+#include "gpt/http1/testcase_gpt_http_oauth_revocation.hpp"
 #include "sample.hpp"
 
 void testcase_server_socket_adapter();
@@ -72,6 +74,8 @@ void testcase_gpt() {
     testcase_gpt_http_oauth_token_response();
     testcase_gpt_http_oauth_client_authentication();
     testcase_gpt_http_oauth_refresh_token();
+    testcase_gpt_http_oauth_lifecycle();
+    testcase_gpt_http_oauth_revocation();
     testcase_gpt_http_oauth_parameter_multiplicity();
     testcase_gpt_hpack();
     testcase_http2_frame();

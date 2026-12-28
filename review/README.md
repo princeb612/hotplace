@@ -6,7 +6,7 @@ The documents here are not replacements for the source-tree `README.md` files an
 
 ## Source Baseline
 
-- Source revision: 1158 (incremental review; each document records its own verified coverage)
+- Source revision: 1162 (incremental review; each document records its own verified coverage)
 - Review scope: source-tree architecture and development relationships
 - Companion study area: `/docs`
 - Source-tree documentation: directory/module `README.md` and topic Markdown files
@@ -422,6 +422,9 @@ DTLS
  ↓
 QUIC
 ```
+
+The TLS review also tracks the distinction between a main-handshake client
+identity and request-context-scoped TLS 1.3 PHA identities.
 
 **Source-tree connections**
 

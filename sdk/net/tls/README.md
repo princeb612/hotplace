@@ -334,6 +334,8 @@ remove expired cache entries                for each offered identity
 
 After HRR, the selected cipher suite is fixed. ClientHello2 must preserve the original ClientHello1 PSK identity provenance and may not introduce a new PSK merely because a mutable cache now contains one. A PSK whose hash differs from the retry suite cannot be selected, even if its binder would be valid under its original hash. The server's `selected_identity` indexes the identities actually emitted in the latest ClientHello—not a cache-array index—and the selected identity is not committed to the key schedule until the mode, key_share, hash, and binder checks succeed.
 
+The TLS 1.3 Cookie extension (type `0x002c`) is a separate HRR retry mechanism. The client echoes the exact opaque Cookie in ClientHello2. The SDK supports both Cookie combined with a key-share retry and Cookie-only HRR; in the latter case the original ClientHello1 key_share material is preserved. The stateful Session path checks the echoed value against the Cookie sent in HRR. Cookie-token generation, integrity protection, and application-specific validation remain the server application's responsibility. See the [extension model](tls/extension/README.md) and [handshake flow](tls/handshake/README.md).
+
 Early data adds stricter conditions on top of resumption eligibility: only identity zero can be selected for 0-RTT; the ticket must carry a nonzero allowance; ticket age must be within the implementation's tolerance; and the version, cipher suite, and negotiated ALPN must match. A ticket can remain valid for 1-RTT resumption even when it is not eligible for early data.
 
 ### TLS 1.3 negotiation and post-handshake source evidence

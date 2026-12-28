@@ -5,6 +5,7 @@
  * @desc   TLS 1.2 ClientHello extension-offer capture and ServerHello response validation tests.
  */
 
+
 #include "testcase_gpt_common.hpp"
 
 static return_t test_build_tls12_server_hello_with_extension_response(tls_session& client, tls_session& server, tls_extension_type_t extension_type, bool offer_extension,
@@ -313,9 +314,151 @@ static void test_tls_clienthello_extension_offer_capture() {
                       "preserve the established connection's ClientHello offer when renegotiation is refused");
 }
 
+static bool test_mutate_tls13_signature_algorithms_cert_vector(binary_t& wire, uint16 declared_length) {
+    size_t extension_offset = 0;
+    bool field_present = false;
+    if (false == test_get_hello_extensions_offset(wire, 0x01, extension_offset, field_present) || (false == field_present)) {
+        return false;
+    }
+
+    size_t pos = extension_offset + sizeof(uint16);
+    const size_t end = pos + test_read_u16(wire, extension_offset);
+    while ((pos + 2 * sizeof(uint16)) <= end) {
+        const uint16 type = test_read_u16(wire, pos);
+        const uint16 length = test_read_u16(wire, pos + sizeof(uint16));
+        const size_t body = pos + 2 * sizeof(uint16);
+        if (length > end - body) {
+            return false;
+        }
+        if (static_cast<uint16>(tls_extension_type_t::signature_algorithms_cert) == type) {
+            if (length < sizeof(uint16)) {
+                return false;
+            }
+            wire[body] = static_cast<uint8>(declared_length >> 8);
+            wire[body + 1] = static_cast<uint8>(declared_length);
+            return true;
+        }
+        pos = body + length;
+    }
+    return false;
+}
+
+static return_t test_build_tls13_signature_algorithms_cert_client_hello(tls_session& client, binary_t& wire) {
+    client.set_type(session_type_t::tls);
+    client.get_tls_protection().set_tls_version(tls1_3);
+    auto hello = new tls_handshake_client_hello(&client);
+    hello->add_ciphersuite(0x1301);
+    hello->get_extensions().add(tls_extension_type_t::signature_algorithms_cert, from_client, hello, [](tls_extension* extension) -> return_t {
+        static_cast<tls_extension_signature_algorithms_cert*>(extension)->add(tls_sigscheme_t::rsa_pkcs1_sha256);
+        return errorcode_t::success;
+    });
+    tls_record_handshake record(&client);
+    record << hello;
+    return record.write(from_client, wire);
+}
+
+static void test_tls13_signature_algorithms_cert_malformed_vectors() {
+    // Scenario: the peer sends a malformed SignatureSchemeList in ClientHello.
+    // Action: vary the declared vector length without changing the enclosing extension framing.
+    // Expected: reject zero, odd, and overlong vectors with exactly one fatal decode_error.
+    const auto run_case = [](uint16 declared_length, const char* label) -> void {
+        _test_case.begin(label);
+        tls_session client;
+        binary_t wire;
+        return_t ret = test_build_tls13_signature_algorithms_cert_client_hello(client, wire);
+        _test_case.test(ret, __FUNCTION__, "construct a valid ClientHello before mutating its certificate-signature vector");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+        const bool mutated = test_mutate_tls13_signature_algorithms_cert_vector(wire, declared_length);
+        _test_case.assert(mutated, __FUNCTION__, "locate and mutate only the signature_algorithms_cert vector length");
+        if (false == mutated) {
+            return;
+        }
+
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        tls_records incoming;
+        ret = incoming.read(&server, from_client, wire);
+        _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject the malformed SignatureSchemeList");
+        std::set<tls_alertdesc_t> alerts;
+        const size_t count = test_collect_fatal_alerts(server, from_client, alerts);
+        _test_case.assert((1 == count) && (alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::decode_error}), __FUNCTION__,
+                          "queue exactly one fatal decode_error for the malformed vector");
+    };
+
+    run_case(0, "signature_algorithms_cert rejects an empty SignatureSchemeList");
+    run_case(1, "signature_algorithms_cert rejects an odd SignatureSchemeList length");
+    run_case(4, "signature_algorithms_cert rejects a declared vector longer than its payload");
+}
+
+static void test_tls13_signature_algorithms_cert_offer_and_policy() {
+    // Scenario: signature_algorithms_cert constrains certificate signatures independently
+    // from signature_algorithms, which remains the CertificateVerify offer.
+    _test_case.begin("TLS 1.3 signature_algorithms_cert is retained independently and permits certificate-only RSA PKCS1");
+
+    tls_session client;
+    client.set_type(session_type_t::tls);
+    client.get_tls_protection().set_tls_version(tls1_3);
+    auto client_hello = new tls_handshake_client_hello(&client);
+    client_hello->add_ciphersuite(0x1301);
+    client_hello->get_extensions().add(tls_extension_type_t::signature_algorithms, from_client, client_hello, [](tls_extension* extension) -> return_t {
+        auto algorithms = static_cast<tls_extension_signature_algorithms*>(extension);
+        algorithms->add(static_cast<tls_sigscheme_t>(0x0804));
+        return errorcode_t::success;
+    });
+    client_hello->get_extensions().add(tls_extension_type_t::signature_algorithms_cert, from_client, client_hello, [](tls_extension* extension) -> return_t {
+        auto algorithms = static_cast<tls_extension_signature_algorithms_cert*>(extension);
+        algorithms->add(static_cast<tls_sigscheme_t>(0x0401));
+        return errorcode_t::success;
+    });
+
+    tls_record_handshake outgoing(&client);
+    outgoing << client_hello;
+    binary_t wire;
+    return_t ret = outgoing.write(from_client, wire);
+    _test_case.test(ret, __FUNCTION__, "serialize ClientHello with separate handshake and certificate signature offers");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session server;
+    server.set_type(session_type_t::tls);
+    tls_records incoming;
+    ret = incoming.read(&server, from_client, wire);
+    _test_case.test(ret, __FUNCTION__, "parse ClientHello and dispatch signature_algorithms_cert to its typed codec");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    auto& context = server.get_tls_protection().get_protection_context();
+    const auto rsa_pkcs1_sha256 = static_cast<tls_sigscheme_t>(0x0401);
+    const auto rsa_pss_rsae_sha256 = static_cast<tls_sigscheme_t>(0x0804);
+    _test_case.assert(context.has_certificate_signature_algorithms(), __FUNCTION__, "retain the presence of the ClientHello certificate-signature extension");
+    _test_case.assert(context.is_certificate_signature_algorithm_offered(rsa_pkcs1_sha256), __FUNCTION__, "retain RSA PKCS1 SHA-256 in the certificate-signature offer");
+    _test_case.assert(false == context.is_signature_algorithm_offered(rsa_pkcs1_sha256), __FUNCTION__,
+                      "do not merge certificate-signature schemes into CertificateVerify offers");
+    _test_case.assert(context.is_signature_algorithm_offered(rsa_pss_rsae_sha256), __FUNCTION__, "retain the independent RSA-PSS CertificateVerify offer");
+    _test_case.assert(context.is_certificate_signature_algorithm_compatible(rsa_pkcs1_sha256, kty_rsa, 0, true), __FUNCTION__,
+                      "allow RSA PKCS1 SHA-256 for a TLS 1.3 certificate signature");
+    _test_case.assert(false == context.is_signature_algorithm_compatible(rsa_pkcs1_sha256, kty_rsa, 0, true), __FUNCTION__,
+                      "continue to forbid RSA PKCS1 SHA-256 for TLS 1.3 CertificateVerify");
+
+    _test_case.begin("TLS 1.3 absent signature_algorithms_cert falls back to signature_algorithms");
+    tls_session fallback;
+    auto& fallback_context = fallback.get_tls_protection().get_protection_context();
+    fallback_context.add_signature_algorithm(rsa_pss_rsae_sha256);
+    _test_case.assert(false == fallback_context.has_certificate_signature_algorithms(), __FUNCTION__,
+                      "distinguish an absent certificate-signature extension from an explicit offer");
+    _test_case.assert(fallback_context.is_certificate_signature_algorithm_offered(rsa_pss_rsae_sha256), __FUNCTION__,
+                      "apply the RFC fallback to the signature_algorithms offer when signature_algorithms_cert is absent");
+}
+
 void testcase_gpt_negotiation_extensions() {
     // Validate the ClientHello offer and the corresponding ServerHello response.
     test_tls12_serverhello_writer_extension_offer_validation();
     test_tls12_serverhello_extension_offer_validation();
     test_tls_clienthello_extension_offer_capture();
+    test_tls13_signature_algorithms_cert_offer_and_policy();
+    test_tls13_signature_algorithms_cert_malformed_vectors();
 }

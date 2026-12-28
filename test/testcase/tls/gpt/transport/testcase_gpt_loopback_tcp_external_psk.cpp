@@ -511,6 +511,9 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
                 auto algorithms = new tls_extension_signature_algorithms(request);
                 algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
                 request->get_extensions().add(algorithms);
+                auto certificate_algorithms = new tls_extension_signature_algorithms_cert(request);
+                certificate_algorithms->add(tls_sigscheme_t::rsa_pkcs1_sha256);
+                request->get_extensions().add(certificate_algorithms);
                 return errorcode_t::success;
             });
             _test_case.test(ret, function_name, "configure the main-handshake CertificateRequest for negotiated type 33");

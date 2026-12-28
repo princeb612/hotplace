@@ -35,9 +35,23 @@ namespace hotplace {
 namespace net {
 
 /**
+ * @brief Owning TLS 1.3 client identity selected for one main-handshake CertificateRequest.
+ * @details The pinned key and leaf certificate are reused by Certificate and
+ *          CertificateVerify; the ordered certificate chain is retained with the identity.
+ */
+struct tls13_client_signature_identity_t {
+    tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
+    crypto_kty_t key_type = kty_unknown;
+    uint32 key_nid = 0;
+    std::shared_ptr<const EVP_PKEY> private_key;
+    std::shared_ptr<const X509> certificate;
+    std::vector<std::shared_ptr<const X509>> certificate_chain;
+};
+
+/**
  * @brief Owning TLS 1.3 server identity selected for one connection handshake.
  * @details The pinned key and leaf certificate are reused by Certificate and
- *          CertificateVerify and released independently from configured credentials.
+ *          CertificateVerify; the ordered certificate chain is retained with the identity.
  */
 struct tls13_server_signature_identity_t {
     tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
@@ -45,6 +59,7 @@ struct tls13_server_signature_identity_t {
     uint32 key_nid = 0;
     std::shared_ptr<const EVP_PKEY> private_key;
     std::shared_ptr<const X509> certificate;
+    std::vector<std::shared_ptr<const X509>> certificate_chain;
 };
 
 /**
@@ -427,6 +442,24 @@ class HOTPLACE_NET_API tls_session {
     tls_session& operator=(tls_session&& other) = delete;
 
     tls_protection& get_tls_protection();
+    /** Return the owning client identity selected for the TLS 1.3 main handshake. */
+    std::shared_ptr<const tls13_client_signature_identity_t> get_tls13_client_signature_identity() const;
+    /** Publish the selected client identity shared by Certificate and CertificateVerify. */
+    void set_tls13_client_signature_identity(std::shared_ptr<const tls13_client_signature_identity_t> identity);
+    /** Clear only the selected client identity; configured credentials remain registered. */
+    void clear_tls13_client_signature_identity();
+    /** Return the client identity pinned to one pending TLS 1.3 PHA request context. */
+    std::shared_ptr<const tls13_client_signature_identity_t> get_tls13_pha_client_signature_identity(const binary_t& context);
+    /** Publish one PHA identity without replacing an identity already pinned for that request. */
+    void set_tls13_pha_client_signature_identity(const binary_t& context, std::shared_ptr<const tls13_client_signature_identity_t> identity);
+    /** Return the identity pinned to the currently active PHA Certificate response. */
+    std::shared_ptr<const tls13_client_signature_identity_t> get_pha_certificate_response_client_signature_identity();
+    /** Retain the peer's TLS 1.3 Certificate entries in wire order (empty clears the identity). */
+    void set_tls13_peer_certificate_chain(tls_direction_t dir, const std::vector<binary_t>& chain);
+    /** Return an owned snapshot of the peer's TLS 1.3 Certificate entries in wire order. */
+    std::vector<binary_t> get_tls13_peer_certificate_chain(tls_direction_t dir) const;
+    /** Clear peer certificate identities for both handshake directions. */
+    void clear_tls13_peer_certificate_chains();
     /** Return the owning server identity selected for this TLS 1.3 handshake. */
     std::shared_ptr<const tls13_server_signature_identity_t> get_tls13_server_signature_identity() const;
     /** Publish the first selected identity shared by TLS 1.3 Certificate and CertificateVerify. */
@@ -640,6 +673,9 @@ class HOTPLACE_NET_API tls_session {
     bool set_certificate_request_signature_algorithms(const binary_t& context, const std::vector<tls_sigscheme_t>& algorithms);
     bool get_certificate_request_signature_algorithms(const binary_t& context, std::vector<tls_sigscheme_t>& algorithms);
     bool get_pha_certificate_response_signature_algorithms(std::vector<tls_sigscheme_t>& algorithms);
+    bool set_certificate_request_certificate_signature_algorithms(const binary_t& context, const std::vector<tls_sigscheme_t>& algorithms);
+    bool get_certificate_request_certificate_signature_algorithms(const binary_t& context, std::vector<tls_sigscheme_t>& algorithms);
+    bool get_pha_certificate_response_certificate_signature_algorithms(std::vector<tls_sigscheme_t>& algorithms);
     /** Begin tracking the expected client response sequence for one PHA request context. */
     void set_pha_certificate_response(const binary_t& context, bool certificate_present);
     bool is_pha_certificate_response_active();
@@ -722,12 +758,18 @@ class HOTPLACE_NET_API tls_session {
     t_shared_reference<tls_session> _shared;
 
     std::map<tls_direction_t, session_info> _direction;
+    mutable critical_section _tls13_client_identity_lock;
+    std::shared_ptr<const tls13_client_signature_identity_t> _tls13_client_identity;
     mutable critical_section _tls13_server_identity_lock;
     std::shared_ptr<const tls13_server_signature_identity_t> _tls13_server_identity;
+    mutable critical_section _tls13_peer_certificate_chain_lock;
+    std::map<tls_direction_t, std::vector<binary_t>> _tls13_peer_certificate_chains;
     critical_section _certificate_request_context_lock;
     std::vector<binary_t> _certificate_request_contexts;
     std::vector<binary_t> _pending_certificate_request_contexts;
     std::map<binary_t, std::vector<tls_sigscheme_t>> _certificate_request_signature_algorithms;
+    std::map<binary_t, std::vector<tls_sigscheme_t>> _certificate_request_certificate_signature_algorithms;
+    std::map<binary_t, std::shared_ptr<const tls13_client_signature_identity_t>> _tls13_pha_client_identities;
     binary_t _pha_certificate_response_context;
     bool _pha_certificate_response_active = false;
     bool _pha_certificate_response_has_certificate = false;

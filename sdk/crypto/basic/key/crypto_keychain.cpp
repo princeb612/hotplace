@@ -8,6 +8,7 @@
  * Date         Name                Description
  */
 
+#include <cctype>
 #include <fstream>
 #include <hotplace/sdk/base/nostd/binary.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
@@ -113,7 +114,7 @@ return_t crypto_keychain::load_pem(crypto_key* cryptokey, const char* buffer, si
 return_t crypto_keychain::load_cert(crypto_key* cryptokey, const char* buffer, size_t size, keydesc&& desc, int flags) {
     return_t ret = errorcode_t::success;
     __try2 {
-        if (nullptr == buffer) {
+        if (nullptr == cryptokey || nullptr == buffer || 0 == size) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
@@ -124,33 +125,91 @@ return_t crypto_keychain::load_cert(crypto_key* cryptokey, const char* buffer, s
             __leave2;
         }
 
-        BIO_write(bio.get(), buffer, t_narrow_cast(size));
-        X509_ptr cert(PEM_read_bio_X509(bio.get(), NULL, NULL, NULL));
-        if (nullptr == cert.get()) {
+        if (size != static_cast<size_t>(BIO_write(bio.get(), buffer, t_narrow_cast(size)))) {
             ret = errorcode_t::internal_error;
             __leave2;
         }
 
-        EVP_PKEY_ptr pkey(X509_get_pubkey(cert.get()));
-        if (nullptr == pkey.get()) {
-            ret = errorcode_t::internal_error;
-            __leave2;
+        // Parse the complete input before changing the destination key store.
+        crypto_key staged;
+        size_t cert_count = 0;
+        while (true) {
+            char* input = nullptr;
+            long input_size = BIO_get_mem_data(bio.get(), &input);
+            long pending_size = BIO_ctrl_pending(bio.get());
+            if (pending_size < 0 || pending_size > input_size) {
+                ret = errorcode_t::internal_error;
+                __leave2;
+            }
+            long input_offset = input_size - pending_size;
+            bool whitespace_only = true;
+            for (long i = input_offset; i < input_size; ++i) {
+                if (!std::isspace(static_cast<unsigned char>(input[i]))) {
+                    whitespace_only = false;
+                    break;
+                }
+            }
+
+            if (whitespace_only) {
+                if (0 == cert_count) {
+                    ret = errorcode_t::bad_format;
+                }
+                break;
+            }
+
+            ERR_clear_error();
+            X509_ptr cert(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr));
+            if (nullptr == cert.get()) {
+                ret = errorcode_t::bad_format;
+                ERR_clear_error();
+                break;
+            }
+
+            EVP_PKEY_ptr pkey(X509_get_pubkey(cert.get()));
+            if (nullptr == pkey.get()) {
+                ret = errorcode_t::bad_format;
+                __leave2;
+            }
+
+            uint32 nid = 0;
+            ret = nidof_evp_pkey(pkey.get(), nid);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+
+            crypto_key_object key(pkey.get(), cert.get(), desc);
+            ret = staged.add(std::move(key));
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+            pkey.release();
+            cert.release();
+            ++cert_count;
         }
 
-        uint32 nid = 0;
-        ret = nidof_evp_pkey(pkey.get(), nid);
         if (errorcode_t::success != ret) {
             __leave2;
         }
 
-        cryptokey->remove_nid(desc.get_kid_cstr(), nid, static_cast<crypto_use_t>(desc.get_use()));
-        crypto_key_object key(pkey.get(), cert.get(), std::forward<keydesc>(desc));
-        ret = cryptokey->add(std::move(key));
-        if (errorcode_t::success == ret) {
-            pkey.release();  // cryptokey own pkey
-            cert.release();  // cryptokey own cert
-        }
+        // Replace matching entries already in the destination, but retain every
+        // certificate from this PEM sequence, including same-KID/same-NID entries.
+        staged.for_each([&](const crypto_key_object* key, void*) -> void {
+            if (errorcode_t::success == ret) {
+                uint32 nid = 0;
+                ret = nidof_evp_pkey(key->get_pkey(), nid);
+                if (errorcode_t::success == ret) {
+                    cryptokey->remove_nid(key->get_desc().get_kid_cstr(), nid, static_cast<crypto_use_t>(key->get_desc().get_use()));
+                }
+            }
+        });
 
+        // The staged store owns all parsed objects; up_ref transfers shared ownership
+        // only after the complete PEM sequence has been accepted and old entries removed.
+        staged.for_each([&](const crypto_key_object* key, void*) -> void {
+            if (errorcode_t::success == ret) {
+                ret = cryptokey->add(*key, true);
+            }
+        });
         ERR_clear_error();
     }
     __finally2 {}

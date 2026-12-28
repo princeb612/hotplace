@@ -255,9 +255,9 @@ void test_tls13_pha_certificate_context_and_empty_decline() {
 }
 
 void test_tls13_pha_certificate_request_signature_policy_correlation() {
-    // Scenario under test: multiple outstanding PHA requests retain independent signature policies.
-    // Action: issue two requests with different RSA-PSS schemes and sign/verify responses out of order.
-    // Expected: each CertificateVerify is constrained by the request_context echoed in its Certificate.
+    // Scenario under test: multiple outstanding PHA requests retain independent signature and certificate-signature policies.
+    // Action: issue two requests with different lists and sign/verify responses out of order.
+    // Expected: each policy remains correlated with the request_context echoed in its Certificate.
     _test_case.begin("TLS 1.3 PHA CertificateRequest signature policy correlation");
 
     EVP_PKEY_CTX* keygen = nullptr;
@@ -284,6 +284,8 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     const binary_t second_context{0xb2, 0x02};
     const tls_sigscheme_t first_scheme = tls_sigscheme_t::rsa_pss_rsae_sha256;
     const tls_sigscheme_t second_scheme = tls_sigscheme_t::rsa_pss_rsae_sha384;
+    const tls_sigscheme_t first_certificate_scheme = tls_sigscheme_t::rsa_pkcs1_sha256;
+    const tls_sigscheme_t second_certificate_scheme = tls_sigscheme_t::rsa_pss_rsae_sha384;
     const auto configure_pha_session = [&](tls_session& session) -> void {
         session.set_type(session_type_t::tls);
         session.get_tls_protection().set_tls_version(tls1_3);
@@ -295,12 +297,16 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
         session.update_session_status(session_status_client_finished);
         session.get_keyvalue().set(session_client_post_handshake_auth, 1);
     };
-    const auto write_request = [&](tls_session& session, const binary_t& context, tls_sigscheme_t scheme, binary_t& wire) -> return_t {
+    const auto write_request = [&](tls_session& session, const binary_t& context, tls_sigscheme_t scheme, tls_sigscheme_t certificate_scheme,
+                                   binary_t& wire) -> return_t {
         tls_handshake_certificate_request request(&session);
         request.set_request_context(context);
         auto algorithms = new tls_extension_signature_algorithms(&request);
         algorithms->add(scheme);
         request.get_extensions().add(algorithms);
+        auto certificate_algorithms = new tls_extension_signature_algorithms_cert(&request);
+        certificate_algorithms->add(certificate_scheme);
+        request.get_extensions().add(certificate_algorithms);
         return request.write(from_server, wire);
     };
 
@@ -311,7 +317,7 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     return_t ret;
     {
         timescope elapsed(_test_case, "reqwrite");
-        ret = write_request(signer, first_context, first_scheme, first_request);
+        ret = write_request(signer, first_context, first_scheme, first_certificate_scheme, first_request);
     }
     _test_case.test(ret, __FUNCTION__, "write first PHA CertificateRequest with RSA-PSS-SHA256");
     if (errorcode_t::success != ret) {
@@ -320,7 +326,7 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     }
     {
         timescope elapsed(_test_case, "reqwrite");
-        ret = write_request(signer, second_context, second_scheme, second_request);
+        ret = write_request(signer, second_context, second_scheme, second_certificate_scheme, second_request);
     }
     _test_case.test(ret, __FUNCTION__, "write second PHA CertificateRequest with RSA-PSS-SHA384");
     if (errorcode_t::success != ret) {
@@ -328,9 +334,22 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
         return;
     }
 
+    std::vector<tls_sigscheme_t> retained_certificate_algorithms;
+    _test_case.assert(signer.get_certificate_request_certificate_signature_algorithms(first_context, retained_certificate_algorithms) &&
+                          retained_certificate_algorithms == std::vector<tls_sigscheme_t>{first_certificate_scheme},
+                      __FUNCTION__, "retain the first request's certificate-signature policy");
+    retained_certificate_algorithms.clear();
+    _test_case.assert(signer.get_certificate_request_certificate_signature_algorithms(second_context, retained_certificate_algorithms) &&
+                          retained_certificate_algorithms == std::vector<tls_sigscheme_t>{second_certificate_scheme},
+                      __FUNCTION__, "retain the second request's distinct certificate-signature policy");
+
     tls_sigscheme_t second_selected = tls_sigscheme_t::unknown;
     binary_t second_signature;
     signer.set_pha_certificate_response(second_context, true);
+    retained_certificate_algorithms.clear();
+    _test_case.assert(signer.get_pha_certificate_response_certificate_signature_algorithms(retained_certificate_algorithms) &&
+                          retained_certificate_algorithms == std::vector<tls_sigscheme_t>{second_certificate_scheme},
+                      __FUNCTION__, "select the second request's certificate-signature policy by active response context");
     testable_tls_handshake_certificate_verify second_signer(&signer);
     {
         timescope elapsed(_test_case, "sign");
@@ -342,6 +361,10 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
     tls_sigscheme_t first_selected = tls_sigscheme_t::unknown;
     binary_t first_signature;
     signer.set_pha_certificate_response(first_context, true);
+    retained_certificate_algorithms.clear();
+    _test_case.assert(signer.get_pha_certificate_response_certificate_signature_algorithms(retained_certificate_algorithms) &&
+                          retained_certificate_algorithms == std::vector<tls_sigscheme_t>{first_certificate_scheme},
+                      __FUNCTION__, "restore the first request's certificate-signature policy for its response");
     testable_tls_handshake_certificate_verify first_signer(&signer);
     {
         timescope elapsed(_test_case, "sign");
@@ -373,6 +396,15 @@ void test_tls13_pha_certificate_request_signature_policy_correlation() {
         }
         parsed->release();
     }
+
+    retained_certificate_algorithms.clear();
+    _test_case.assert(verifier.get_certificate_request_certificate_signature_algorithms(first_context, retained_certificate_algorithms) &&
+                          retained_certificate_algorithms == std::vector<tls_sigscheme_t>{first_certificate_scheme},
+                      __FUNCTION__, "parse and retain the first request's certificate-signature policy");
+    retained_certificate_algorithms.clear();
+    _test_case.assert(verifier.get_certificate_request_certificate_signature_algorithms(second_context, retained_certificate_algorithms) &&
+                          retained_certificate_algorithms == std::vector<tls_sigscheme_t>{second_certificate_scheme},
+                      __FUNCTION__, "parse and retain the second request's independent certificate-signature policy");
 
     {
         timescope elapsed(_test_case, "verify");
@@ -550,9 +582,12 @@ void test_tls13_session_reset_retires_pha_context_state() {
     tls_session session;
     const binary_t request_context{0x52, 0x53, 0x54};
     const std::vector<tls_sigscheme_t> algorithms{tls_sigscheme_t::rsa_pss_rsae_sha256};
+    const std::vector<tls_sigscheme_t> certificate_algorithms{tls_sigscheme_t::rsa_pkcs1_sha256};
 
     _test_case.assert(session.register_certificate_request_context(request_context, true), __FUNCTION__, "register a pending PHA request context");
     _test_case.assert(session.set_certificate_request_signature_algorithms(request_context, algorithms), __FUNCTION__, "associate the PHA request's signature policy");
+    _test_case.assert(session.set_certificate_request_certificate_signature_algorithms(request_context, certificate_algorithms), __FUNCTION__,
+                      "associate the PHA request's certificate-signature policy");
     session.set_pha_certificate_response(request_context, true);
     session.mark_pha_certificate_response_certificate();
     session.mark_pha_certificate_response_certificate_verified();
@@ -570,6 +605,8 @@ void test_tls13_session_reset_retires_pha_context_state() {
     std::vector<tls_sigscheme_t> retained_algorithms;
     _test_case.assert(false == session.get_certificate_request_signature_algorithms(request_context, retained_algorithms), __FUNCTION__,
                       "retire the request-specific signature policy on session reset");
+    _test_case.assert(false == session.get_certificate_request_certificate_signature_algorithms(request_context, retained_algorithms), __FUNCTION__,
+                      "retire the request-specific certificate-signature policy on session reset");
     _test_case.assert(session.register_certificate_request_context(request_context, true), __FUNCTION__,
                       "allow the same request_context on a fresh handshake after session reset");
 }
@@ -590,6 +627,11 @@ void test_tls13_pending_certificate_request_context_lifecycle() {
 
     _test_case.assert(session.register_certificate_request_context(first_context, true), __FUNCTION__, "register the first PHA request as pending");
     _test_case.assert(session.register_certificate_request_context(second_context, true), __FUNCTION__, "register a second outstanding PHA request");
+    const std::vector<tls_sigscheme_t> certificate_algorithms{tls_sigscheme_t::rsa_pkcs1_sha256};
+    _test_case.assert(session.set_certificate_request_certificate_signature_algorithms(first_context, certificate_algorithms), __FUNCTION__,
+                      "associate certificate-signature policy with the first pending request");
+    _test_case.assert(session.set_certificate_request_certificate_signature_algorithms(second_context, certificate_algorithms), __FUNCTION__,
+                      "associate certificate-signature policy with the second pending request");
     _test_case.assert(false == session.register_certificate_request_context(first_context, true), __FUNCTION__,
                       "reject a duplicate request context across the connection");
 
@@ -603,6 +645,9 @@ void test_tls13_pending_certificate_request_context_lifecycle() {
     _test_case.assert(session.has_pending_certificate_request_context(second_context), __FUNCTION__, "find the second pending context");
 
     _test_case.assert(session.complete_pending_certificate_request_context(second_context), __FUNCTION__, "complete the second request before the first");
+    std::vector<tls_sigscheme_t> completed_certificate_algorithms;
+    _test_case.assert(false == session.get_certificate_request_certificate_signature_algorithms(second_context, completed_certificate_algorithms), __FUNCTION__,
+                      "retire the completed request's certificate-signature policy");
     _test_case.assert(false == session.has_pending_certificate_request_context(second_context), __FUNCTION__, "remove a completed context from pending state");
     _test_case.assert(false == session.complete_pending_certificate_request_context(second_context), __FUNCTION__,
                       "reject a replayed completion for an already completed context");
@@ -623,12 +668,73 @@ void test_tls13_pending_certificate_request_context_lifecycle() {
     _test_case.assert(1 == session.get_pending_certificate_request_contexts().size(), __FUNCTION__, "reset clears both used and pending context collections");
 }
 
+void test_tls13_pha_certificate_request_certificate_signature_fallback() {
+    // Scenario under test: RFC 9846 fallback for a PHA CertificateRequest without signature_algorithms_cert.
+    // Action: serialize and parse a request containing only signature_algorithms.
+    // Expected: the request-scoped certificate-signature policy falls back to signature_algorithms.
+    _test_case.begin("TLS 1.3 PHA certificate-signature policy falls back when signature_algorithms_cert is absent");
+
+    const binary_t request_context{0xc3, 0x03};
+    const std::vector<tls_sigscheme_t> expected{tls_sigscheme_t::rsa_pss_rsae_sha256};
+    const auto configure_pha_session = [&](tls_session& session) -> void {
+        session.set_type(session_type_t::tls);
+        session.get_tls_protection().set_tls_version(tls1_3);
+        session.get_tls_protection().set_cipher_suite(0x1301);
+        session.update_session_status(session_status_client_hello);
+        session.update_session_status(session_status_server_hello);
+        session.update_session_status(session_status_encrypted_extensions);
+        session.update_session_status(session_status_server_finished);
+        session.update_session_status(session_status_client_finished);
+        session.get_keyvalue().set(session_client_post_handshake_auth, 1);
+    };
+
+    tls_session writer;
+    configure_pha_session(writer);
+    tls_handshake_certificate_request request(&writer);
+    request.set_request_context(request_context);
+    auto algorithms = new tls_extension_signature_algorithms(&request);
+    algorithms->add(expected.front());
+    request.get_extensions().add(algorithms);
+
+    binary_t wire;
+    return_t ret = request.write(from_server, wire);
+    _test_case.test(ret, __FUNCTION__, "serialize a PHA CertificateRequest without signature_algorithms_cert");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    std::vector<tls_sigscheme_t> retained;
+    _test_case.assert(writer.get_certificate_request_certificate_signature_algorithms(request_context, retained) && retained == expected,
+                      __FUNCTION__, "use signature_algorithms as the request's certificate-signature fallback");
+    writer.set_pha_certificate_response(request_context, true);
+    retained.clear();
+    _test_case.assert(writer.get_pha_certificate_response_certificate_signature_algorithms(retained) && retained == expected,
+                      __FUNCTION__, "expose the fallback policy for the active PHA response");
+
+    tls_session reader;
+    configure_pha_session(reader);
+    size_t pos = 0;
+    auto parsed = tls_handshake::read(&reader, from_server, wire.data(), wire.size(), pos);
+    _test_case.assert(nullptr != parsed, __FUNCTION__, "parse a PHA CertificateRequest without signature_algorithms_cert");
+    if (nullptr != parsed) {
+        parsed->release();
+    }
+    retained.clear();
+    _test_case.assert(reader.get_certificate_request_certificate_signature_algorithms(request_context, retained) && retained == expected,
+                      __FUNCTION__, "apply the fallback after parsing the PHA CertificateRequest");
+    reader.set_pha_certificate_response(request_context, true);
+    retained.clear();
+    _test_case.assert(reader.get_pha_certificate_response_certificate_signature_algorithms(retained) && retained == expected,
+                      __FUNCTION__, "select the parsed fallback policy by active request_context");
+}
+
 void testcase_gpt_post_handshake_auth() {
     // Request-context and Certificate response lifecycle invariants.
     test_tls13_pending_certificate_request_context_lifecycle();
     test_tls13_pha_certificate_context_and_empty_decline();
     test_tls13_empty_certificate_list_direction_policy();
     test_tls13_pha_certificate_request_signature_policy_correlation();
+    test_tls13_pha_certificate_request_certificate_signature_fallback();
     test_tls13_session_reset_retires_pha_context_state();
 
     // Request ordering, context, offer, direction, and HRR gates precede composition.

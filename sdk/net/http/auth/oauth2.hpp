@@ -135,12 +135,13 @@ class HOTPLACE_NET_API oauth2_unsupported_provider : public oauth2_grant_provide
     virtual oauth2_grant_t type();
 };
 
-/** Keys identifying the configured OAuth 2.0 authorization/token and sign-page endpoints. */
+/** Keys identifying the configured OAuth 2.0 authorization, token, revocation, and sign-page endpoints. */
 enum oauth2_provider_key_t {
     oauth2_authorization_endpoint = 1,
     oauth2_token_endpoint = 2,
     oauth2_signpage = 3,
     oauth2_signin = 4,
+    oauth2_revocation_endpoint = 5,
 };
 /**
  * @brief OAuth 2.0 endpoint and grant-provider registry.
@@ -177,12 +178,14 @@ class HOTPLACE_NET_API oauth2_provider {
 
     /** @brief Register a grant provider; ownership follows the provider reference-counting contract. */
     oauth2_provider& add(oauth2_grant_provider* provider);
-    /** @brief Set an authorization, token, sign-page, or sign-in endpoint path. */
+    /** @brief Set an authorization, token, revocation, sign-page, or sign-in endpoint path. */
     oauth2_provider& set(oauth2_provider_key_t key, const std::string& value);
     std::string get(oauth2_provider_key_t key);
-    /** @brief Configure token-endpoint authentication before apply(); required for Client Credentials and refresh-token grants.
-     *  @details The configured provider's resolver must validate the client credentials and bind
-     *           the authenticated client identity to any client_id supplied in the request.
+    /** @brief Configure an optional route-level token-endpoint authentication provider before apply().
+     *  @details The built-in OAuth verifier requires registered secrets for confidential clients and
+     *           Client Credentials. If a route-level provider is configured, its resolver must bind
+     *           the authenticated identity to any client_id in the request and permit public-client
+     *           refresh requests when those clients use refresh-token rotation.
      */
     oauth2_provider& set_token_endpoint_authentication(http_authentication_provider* auth);
     /** @brief Register the configured OAuth 2.0 endpoints with an HTTP router. */
@@ -197,6 +200,7 @@ class HOTPLACE_NET_API oauth2_provider {
 
     void authorization_handler(network_session* session, http_request* request, http_response* response, http_router* router);
     void token_handler(network_session* session, http_request* request, http_response* response, http_router* router);
+    void revocation_handler(network_session* session, http_request* request, http_response* response, http_router* router);
     void signpage_handler(network_session* session, http_request* request, http_response* response, http_router* router);
     void signin_handler(network_session* session, http_request* request, http_response* response, http_router* router);
 

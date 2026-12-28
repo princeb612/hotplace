@@ -61,6 +61,43 @@ void test_der() {
 
     _logger->hdump("DER", bin_der, 16, 3);
     _test_case.assert(bin_der == bin_sample, __FUNCTION__, "write DER");
+
+    BIO* pem_bio = BIO_new(BIO_s_mem());
+    _test_case.assert(nullptr != pem_bio, __FUNCTION__, "allocate PEM chain buffer");
+    if (pem_bio) {
+        int first_written = PEM_write_bio_X509(pem_bio, const_cast<X509*>(x509));
+        int second_written = PEM_write_bio_X509(pem_bio, const_cast<X509*>(x509));
+        char* pem_data = nullptr;
+        long pem_size = BIO_get_mem_data(pem_bio, &pem_data);
+        _test_case.assert((1 == first_written) && (1 == second_written) && (0 < pem_size), __FUNCTION__, "encode two certificates");
+        if ((1 == first_written) && (1 == second_written) && (0 < pem_size)) {
+            std::string pem_chain(pem_data, static_cast<size_t>(pem_size));
+            crypto_key chain;
+            ret = keychain.load_cert(&chain, pem_chain.data(), pem_chain.size(), keydesc("chain"));
+            _test_case.test(ret, __FUNCTION__, "load every certificate from a PEM chain");
+            _test_case.assert(2 == chain.size(), __FUNCTION__, "retain both certificates sharing one KID and key type");
+
+            size_t certificate_count = 0;
+            chain.for_each([&](const crypto_key_object* item, void*) -> void {
+                if (nullptr != item->get_x509()) {
+                    ++certificate_count;
+                }
+            });
+            _test_case.assert(2 == certificate_count, __FUNCTION__, "retain both X.509 certificate objects in the chain store");
+
+            std::string malformed_chain = pem_chain + "invalid trailing data";
+            crypto_key unchanged;
+            ret = keychain.load_cert(&unchanged, malformed_chain.data(), malformed_chain.size(), keydesc("malformed"));
+            _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject non-PEM trailing data");
+            _test_case.assert(0 == unchanged.size(), __FUNCTION__, "do not modify the key store when PEM chain parsing fails");
+        }
+        BIO_free(pem_bio);
+    }
+
+    crypto_key_object released(const_cast<EVP_PKEY*>(key.find(kid, kty_rsa)), const_cast<X509*>(x509), keydesc("release"));
+    released.release();
+    released.release();
+    _test_case.assert((nullptr == released.get_pkey()) && (nullptr == released.get_x509()), __FUNCTION__, "release is idempotent for key and certificate");
 }
 
 void testcase_der() { test_der(); }

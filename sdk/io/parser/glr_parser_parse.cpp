@@ -31,7 +31,9 @@ using parse_gss_node_ptr = parse_gss::node_ptr;
 
 return_t glr_parser::parse(const std::vector<parser_token>& tokens, parse_tree* pt) {
     return_t ret = errorcode_t::success;
+#if defined DEBUG
     size_t shifted = 0;
+#endif
     size_t token_idx = 0;
 #if defined DEBUG
     struct trace_info {
@@ -219,7 +221,9 @@ return_t glr_parser::parse(const std::vector<parser_token>& tokens, parse_tree* 
                 if (nullptr != pt) {
                     pt->on_shift(typestring, current_token.value);
                 }
+#if defined DEBUG
                 ++shifted;
+#endif
             } else if (next_heads.empty()) {
 #if defined DEBUG
                 if (istraceable(trace_category_t::trace_category_internal, loglevel_t::loglevel_trace)) {

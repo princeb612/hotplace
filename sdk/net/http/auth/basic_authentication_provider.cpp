@@ -33,6 +33,12 @@ bool basic_authentication_provider::try_auth(http_authentication_resolver* resol
             __leave2;
         }
 
+        // Authorization is a singleton field; reject repeated field lines before selecting a scheme.
+        const auto authorization_fields = request->get_http_header().get_all("Authorization");
+        if (1 != authorization_fields.size()) {
+            __leave2;
+        }
+
         // Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==
         std::string token_scheme;
         request->get_http_header().get_token("Authorization", 0, token_scheme);

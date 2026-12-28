@@ -24,6 +24,53 @@
 namespace hotplace {
 namespace net {
 
+static inline bool digest_algorithm_supported(const std::string& algorithm) {
+    return ("MD5" == algorithm) || ("MD5-sess" == algorithm) || ("SHA-256" == algorithm) || ("SHA-256-sess" == algorithm) || ("SHA-512-256" == algorithm) ||
+           ("SHA-512-256-sess" == algorithm);
+}
+
+static inline bool digest_qop_supported(const std::string& options, const std::string& qop) {
+    if (("auth" != qop) && ("auth-int" != qop)) {
+        return false;
+    }
+
+    size_t begin = 0;
+    while (begin <= options.size()) {
+        const size_t end = options.find(',', begin);
+        std::string option = options.substr(begin, (std::string::npos == end) ? std::string::npos : end - begin);
+        ltrim(rtrim(option));
+        if (option == qop) {
+            return true;
+        }
+        if (std::string::npos == end) {
+            break;
+        }
+        begin = end + 1;
+    }
+    return false;
+}
+
+static inline bool digest_qop_options_valid(const std::string& options) {
+    if (options.empty()) {
+        return true;
+    }
+
+    size_t begin = 0;
+    while (begin <= options.size()) {
+        const size_t end = options.find(',', begin);
+        std::string option = options.substr(begin, (std::string::npos == end) ? std::string::npos : end - begin);
+        ltrim(rtrim(option));
+        if (("auth" != option) && ("auth-int" != option)) {
+            return false;
+        }
+        if (std::string::npos == end) {
+            break;
+        }
+        begin = end + 1;
+    }
+    return true;
+}
+
 digest_access_authentication_provider::digest_access_authentication_provider(const std::string& realm)
     : http_authentication_provider(realm), _qop("auth, auth-int"), _userhash(false) {}
 
@@ -49,6 +96,12 @@ bool digest_access_authentication_provider::try_auth(http_authentication_resolve
 
         // Authorization: Digest username="test", realm="Protected", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", uri="/login",
         // response="dc17f5db4addad1490b3f565064c3621", opaque="5ccc069c403ebaf9f0171e9517f40e41", qop=auth, nc=00000001, cnonce="3ceef920aacfb49e"
+        // Authorization is a singleton field; reject repeated field lines before selecting a scheme.
+        const auto authorization_fields = request->get_http_header().get_all("Authorization");
+        if (1 != authorization_fields.size()) {
+            __leave2;
+        }
+
         std::string token_scheme;
         request->get_http_header().get_token("Authorization", 0, token_scheme);
 
@@ -64,6 +117,15 @@ return_t digest_access_authentication_provider::request_auth(network_session* se
     return_t ret = errorcode_t::success;
     __try2 {
         if (nullptr == request || nullptr == response) {
+            ret = errorcode_t::invalid_parameter;
+            __leave2;
+        }
+
+        const std::string configured_algorithm = get_algorithm();
+        const std::string challenge_algorithm = configured_algorithm.empty() ? "MD5" : configured_algorithm;
+        const std::string qop_options = get_qop();
+        if ((false == digest_algorithm_supported(challenge_algorithm)) || (false == digest_qop_options_valid(qop_options)) ||
+            (qop_options.empty() && ends_with(challenge_algorithm, "-sess"))) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
@@ -114,6 +176,9 @@ return_t digest_access_authentication_provider::prepare_digest_access(network_se
 
         if (false == opaque_session.empty()) {
             std::string challenge = get_challenge(request);
+            // Digest auth-param names are case-insensitive; normalize the empty output map.
+            kv.clear();
+            kv.set(0);
             http_header::to_keyvalue(challenge, kv);
 
             // RFC 7616 3.4.6: validate the Digest uri only after the
@@ -137,17 +202,36 @@ return_t digest_access_authentication_provider::prepare_digest_access(network_se
                 __leave2;
             }
 
-            // RFC 2617 / RFC 7616: qop selects the request-digest form.
-            // With qop, cnonce is required and nc must be exactly 8 hex digits.
-            // Without qop, use the legacy response form. If the challenge omitted
-            // qop-options, cnonce/nc are forbidden; otherwise -sess still needs cnonce.
+            // RFC 7616: when the challenge advertises qop-options, the response
+            // must select one of them and include cnonce plus an eight-digit nc.
+            // The no-qop form is retained only for an explicitly configured
+            // RFC 2617 compatibility challenge.
             const std::string qop = kv.get("qop");
             const std::string cnonce = kv.get("cnonce");
             const std::string nc = kv.get("nc");
             const bool has_cnonce = kv.exist("cnonce");
             const bool has_nc = kv.exist("nc");
-            const std::string algorithm = kv.get("algorithm").empty() ? get_algorithm() : kv.get("algorithm");
-            const bool session_algorithm = ends_with(algorithm, "-sess");
+            const bool has_algorithm = kv.exist("algorithm");
+
+            const std::string configured_algorithm = get_algorithm();
+            const std::string challenge_algorithm = configured_algorithm.empty() ? "MD5" : configured_algorithm;
+            const std::string request_algorithm = has_algorithm ? kv.get("algorithm") : "MD5";
+            if (false == digest_algorithm_supported(challenge_algorithm) || (request_algorithm != challenge_algorithm)) {
+                __leave2;
+            }
+            const bool session_algorithm = ends_with(challenge_algorithm, "-sess");
+
+            const std::string qop_options = get_qop();
+            if (qop_options.empty()) {
+                // The explicit no-qop profile is retained for RFC 2617 compatibility.
+                // A qop value cannot be accepted unless the challenge advertised it.
+                if ((false == qop.empty()) || has_nc || has_cnonce || session_algorithm) {
+                    __leave2;
+                }
+            } else if (qop.empty() || (false == digest_qop_supported(qop_options, qop))) {
+                // RFC 7616 requires the selected qop to be one of the challenge options.
+                __leave2;
+            }
 
             if (has_cnonce) {
                 if (cnonce.empty()) {
@@ -179,35 +263,6 @@ return_t digest_access_authentication_provider::prepare_digest_access(network_se
                 if (false == valid_nc) {
                     __leave2;
                 }
-            } else {
-                if (false == get_qop().empty()) {
-                    // A client may use the legacy no-qop response form even when
-                    // the challenge advertises qop. Any supplied nc still has
-                    // the defined eight-hex-digit syntax, and -sess needs cnonce.
-                    if (has_nc) {
-                        if (8 != nc.size()) {
-                            __leave2;
-                        }
-                        bool valid_nc = true;
-                        for (unsigned char ch : nc) {
-                            if (false == ascii::isxdigit(ch)) {
-                                valid_nc = false;
-                                break;
-                            }
-                        }
-                        if (false == valid_nc) {
-                            __leave2;
-                        }
-                    }
-                    if (session_algorithm && (false == has_cnonce)) {
-                        __leave2;
-                    }
-                } else if (has_nc || has_cnonce || session_algorithm) {
-                    // RFC 2617: do not send qop-specific directives when the
-                    // server's challenge did not advertise qop-options. A
-                    // -sess algorithm cannot use this no-qop profile.
-                    __leave2;
-                }
             }
 
             ret = errorcode_t::success;
@@ -233,12 +288,12 @@ return_t digest_access_authentication_provider::auth_digest_access(network_sessi
             __leave2;
         }
 
-        std::string alg;
         std::string hashalg = get_algorithm();
-        std::string qop;
-
-        alg = kv.get("algorithm");
-        qop = kv.get("qop");
+        if (hashalg.empty()) {
+            hashalg = "MD5";
+        }
+        const std::string alg = kv.get("algorithm").empty() ? hashalg : kv.get("algorithm");
+        const std::string qop = kv.get("qop");
 
         rfc2617_digest dgst_a1;
         rfc2617_digest dgst_a2;
@@ -263,9 +318,8 @@ return_t digest_access_authentication_provider::auth_digest_access(network_sessi
         if ("auth-int" == qop) {
             // RFC 2616 Hypertext Transfer Protocol -- HTTP/1.1
             // 7.2 Entity Body
-            basic_stream entity_body(request->get_content().c_str());
             rfc2617_digest entity_dgst;
-            entity_dgst.add(entity_body).digest(hashalg);
+            entity_dgst.add(request->get_content()).digest(hashalg);
             dgst_a2.add(":").add(entity_dgst.get());
         }
         digest_ha2 = dgst_a2.digest(hashalg).get();

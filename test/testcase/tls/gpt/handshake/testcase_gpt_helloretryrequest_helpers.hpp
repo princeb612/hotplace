@@ -12,7 +12,8 @@
 
 return_t do_test_construct_client_hello(tls_session* session, tls_direction_t dir, const char* group, binary_t& bin, const char* omit_supported_group = nullptr,
                                         bool include_key_share = true, bool include_psk = false);
-return_t do_test_construct_server_hello(tls_session* session, tls_session* client_session, tls_direction_t dir, binary_t& bin);
+return_t do_test_construct_server_hello(tls_session* session, tls_session* client_session, tls_direction_t dir, binary_t& bin, const binary_t* hrr_cookie = nullptr,
+                                        bool include_key_share = true);
 return_t do_test_send_record(tls_session* session, tls_direction_t dir, const binary_t& bin);
 
 #endif

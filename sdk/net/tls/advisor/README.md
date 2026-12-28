@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1156                    │
-│ Source base : Revision 1156                  │
+│ Edition 3 · Revision 1162                    │
+│ Source base : Revision 1162                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -88,30 +88,41 @@ negotiable groups and key shares
 
 The shared advisor is a policy/metadata service, not a per-listener cryptographic context. A Trial builder that changes the TLS group policy changes the shared tls_advisor policy used by other Trial sessions as well. Do not infer per-socket isolation from the fact that a builder method supplied the setting.
 
-### TLS 1.3 server signing identity
+### TLS 1.3 server signing identity and certificate chain
 
-For TLS 1.3 server authentication, `select_tls13_server_signature_identity()` walks the peer's ClientHello `signature_algorithms` list in its offered order. For each scheme it searches session-associated and advisor-registered signing keys, filters them by key/scheme compatibility, and locates a leaf certificate matching the selected private key.
+For TLS 1.3 server authentication, select_tls13_server_signature_identity() walks the peer's ClientHello signature_algorithms list in offered order and selects a compatible private key. The matching server leaf is restricted to the server-certificate public-key registration. Other session-associated and advisor-registered certificates can supply issuer certificates for the chain.
 
 ```text
-peer SignatureScheme order
-          |
-          v
-find compatible private key
-          |
-          v
-find certificate for that key
-          |
-          v
-publish scheme + key + certificate
-          |
-          v
-tls_session pins the first identity
-          |
-          +--> Certificate
-          +--> CertificateVerify
+ClientHello.signature_algorithms (peer order)
+                    |
+                    v
+        compatible server private key
+                    |
+                    v
+       matching registered server leaf
+                    |
+                    v
+     collect issuer candidates (local + global)
+                    |
+                    v
+       verify issuer signatures and order path
+                    |
+                    v
+  apply signature_algorithms_cert / fallback policy
+                    |
+                    v
+       tls_session pins key + leaf + chain
+              |                    |
+              v                    v
+        Certificate          CertificateVerify
+        ordered chain         same leaf key/scheme
 ```
 
-The advisor performs candidate selection; the Session owns the pinned identity for that handshake. Certificate and CertificateVerify therefore use the same certificate/key/scheme tuple. TLS 1.2 server identity selection remains a separate path.
+The chain builder matches an issuer name to candidate subject names, then verifies the child certificate signature with the candidate issuer public key. It rejects a missing issuer, multiple distinct issuer certificates that both verify, and a cycle. A certificate is considered self-signed only when issuer and subject names match and its signature verifies with its own public key. A verified self-signed trust root is not sent in the TLS 1.3 Certificate list; a self-signed leaf remains the single leaf entry.
+
+Certificate signature schemes are identified from the certificate's signature metadata and the actual issuer key type/identifier. The certificate-specific offer is checked independently of the CertificateVerify offer; when signature_algorithms_cert is absent, the protection context uses the RFC-defined fallback to signature_algorithms. TLS 1.3 RSA PKCS#1 v1.5 remains eligible for certificate signatures while SHA-1 is rejected. Full X.509 path validation, trust-anchor policy, revocation, and application identity checks remain separate responsibilities.
+
+The advisor performs candidate selection; the Session owns the pinned identity and ordered chain for that handshake. Certificate and CertificateVerify therefore use the same leaf/key/scheme tuple. TLS 1.2 server identity selection remains a separate path.
 
 ### Hybrid groups and component metadata
 

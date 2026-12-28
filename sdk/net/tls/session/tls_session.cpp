@@ -104,6 +104,7 @@ tls_session* tls_session::duplicate(tls_session_copy_t type) const {
 }
 
 tls_session::~tls_session() {
+    clear_tls13_client_signature_identity();
     clear_tls13_server_signature_identity();
     secure_clear_tls13_ticket_psks(_pending_tls13_resumption_tickets);
     secure_clear_tls13_ticket_psks(_offered_resumption_tickets);
@@ -125,6 +126,73 @@ tls_session::~tls_session() {
 }
 
 tls_protection& tls_session::get_tls_protection() { return _tls_protection; }
+
+std::shared_ptr<const tls13_client_signature_identity_t> tls_session::get_tls13_client_signature_identity() const {
+    critical_section_guard guard(_tls13_client_identity_lock);
+    return _tls13_client_identity;
+}
+
+void tls_session::set_tls13_client_signature_identity(std::shared_ptr<const tls13_client_signature_identity_t> identity) {
+    critical_section_guard guard(_tls13_client_identity_lock);
+    if (false == static_cast<bool>(_tls13_client_identity)) {
+        _tls13_client_identity = std::move(identity);
+    }
+}
+
+void tls_session::clear_tls13_client_signature_identity() {
+    critical_section_guard guard(_tls13_client_identity_lock);
+    _tls13_client_identity.reset();
+}
+
+std::shared_ptr<const tls13_client_signature_identity_t> tls_session::get_tls13_pha_client_signature_identity(const binary_t& context) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    auto iter = _tls13_pha_client_identities.find(context);
+    return (_tls13_pha_client_identities.end() == iter) ? nullptr : iter->second;
+}
+
+void tls_session::set_tls13_pha_client_signature_identity(const binary_t& context, std::shared_ptr<const tls13_client_signature_identity_t> identity) {
+    if (false == static_cast<bool>(identity)) {
+        return;
+    }
+    critical_section_guard guard(_certificate_request_context_lock);
+    const bool pending = std::find(_pending_certificate_request_contexts.begin(), _pending_certificate_request_contexts.end(), context) !=
+                         _pending_certificate_request_contexts.end();
+    if (pending && (_tls13_pha_client_identities.end() == _tls13_pha_client_identities.find(context))) {
+        _tls13_pha_client_identities.emplace(context, std::move(identity));
+    }
+}
+
+std::shared_ptr<const tls13_client_signature_identity_t> tls_session::get_pha_certificate_response_client_signature_identity() {
+    critical_section_guard guard(_certificate_request_context_lock);
+    if (false == _pha_certificate_response_active) {
+        return nullptr;
+    }
+    auto iter = _tls13_pha_client_identities.find(_pha_certificate_response_context);
+    return (_tls13_pha_client_identities.end() == iter) ? nullptr : iter->second;
+}
+
+void tls_session::set_tls13_peer_certificate_chain(tls_direction_t dir, const std::vector<binary_t>& chain) {
+    critical_section_guard guard(_tls13_peer_certificate_chain_lock);
+    if (chain.empty()) {
+        _tls13_peer_certificate_chains.erase(dir);
+    } else {
+        _tls13_peer_certificate_chains[dir] = chain;
+    }
+}
+
+std::vector<binary_t> tls_session::get_tls13_peer_certificate_chain(tls_direction_t dir) const {
+    critical_section_guard guard(_tls13_peer_certificate_chain_lock);
+    auto iter = _tls13_peer_certificate_chains.find(dir);
+    if (_tls13_peer_certificate_chains.end() == iter) {
+        return std::vector<binary_t>();
+    }
+    return iter->second;
+}
+
+void tls_session::clear_tls13_peer_certificate_chains() {
+    critical_section_guard guard(_tls13_peer_certificate_chain_lock);
+    _tls13_peer_certificate_chains.clear();
+}
 
 std::shared_ptr<const tls13_server_signature_identity_t> tls_session::get_tls13_server_signature_identity() const {
     critical_section_guard guard(_tls13_server_identity_lock);
@@ -629,7 +697,9 @@ void tls_session::discard_pending_handshake_state() {
 }
 
 void tls_session::reset_session_status() {
+    clear_tls13_client_signature_identity();
     clear_tls13_server_signature_identity();
+    clear_tls13_peer_certificate_chains();
     _status.store(0, std::memory_order_release);
     _sem.signal();
     discard_pending_handshake_state();
@@ -825,6 +895,8 @@ bool tls_session::complete_pending_certificate_request_context(const binary_t& c
         if (*iter == context) {
             _pending_certificate_request_contexts.erase(iter);
             _certificate_request_signature_algorithms.erase(context);
+            _certificate_request_certificate_signature_algorithms.erase(context);
+            _tls13_pha_client_identities.erase(context);
             return true;
         }
     }
@@ -869,6 +941,64 @@ bool tls_session::get_pha_certificate_response_signature_algorithms(std::vector<
     }
 
     algorithms = iter->second;
+    return true;
+}
+
+bool tls_session::set_certificate_request_certificate_signature_algorithms(const binary_t& context, const std::vector<tls_sigscheme_t>& algorithms) {
+    if (algorithms.empty()) {
+        return false;
+    }
+
+    critical_section_guard guard(_certificate_request_context_lock);
+    bool found = false;
+    for (const auto& pending : _pending_certificate_request_contexts) {
+        if (pending == context) {
+            _certificate_request_certificate_signature_algorithms[context] = algorithms;
+            found = true;
+            break;
+        }
+    }
+    return found;
+}
+
+bool tls_session::get_certificate_request_certificate_signature_algorithms(const binary_t& context, std::vector<tls_sigscheme_t>& algorithms) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    auto iter = _certificate_request_certificate_signature_algorithms.find(context);
+    if (_certificate_request_certificate_signature_algorithms.end() != iter) {
+        algorithms = iter->second;
+        return true;
+    }
+
+    // RFC 9846: when signature_algorithms_cert is absent, use signature_algorithms.
+    auto fallback = _certificate_request_signature_algorithms.find(context);
+    if (_certificate_request_signature_algorithms.end() == fallback) {
+        return false;
+    }
+
+    algorithms = fallback->second;
+    return true;
+}
+
+bool tls_session::get_pha_certificate_response_certificate_signature_algorithms(std::vector<tls_sigscheme_t>& algorithms) {
+    critical_section_guard guard(_certificate_request_context_lock);
+    if (false == _pha_certificate_response_active) {
+        return false;
+    }
+
+    auto iter = _certificate_request_certificate_signature_algorithms.find(_pha_certificate_response_context);
+    if (_certificate_request_certificate_signature_algorithms.end() != iter) {
+        algorithms = iter->second;
+        return true;
+    }
+
+    // RFC 9846: an omitted signature_algorithms_cert inherits the request's
+    // signature_algorithms list for certificate-chain signature policy.
+    auto fallback = _certificate_request_signature_algorithms.find(_pha_certificate_response_context);
+    if (_certificate_request_signature_algorithms.end() == fallback) {
+        return false;
+    }
+
+    algorithms = fallback->second;
     return true;
 }
 
@@ -937,6 +1067,8 @@ bool tls_session::mark_pha_certificate_response_finished() {
         if (*iter == _pha_certificate_response_context) {
             _pending_certificate_request_contexts.erase(iter);
             _certificate_request_signature_algorithms.erase(_pha_certificate_response_context);
+            _certificate_request_certificate_signature_algorithms.erase(_pha_certificate_response_context);
+            _tls13_pha_client_identities.erase(_pha_certificate_response_context);
             found = true;
             break;
         }
@@ -959,6 +1091,8 @@ void tls_session::reset_certificate_request_contexts() {
     _certificate_request_contexts.clear();
     _pending_certificate_request_contexts.clear();
     _certificate_request_signature_algorithms.clear();
+    _certificate_request_certificate_signature_algorithms.clear();
+    _tls13_pha_client_identities.clear();
     _pha_certificate_response_context.clear();
     _pha_certificate_response_active = false;
     _pha_certificate_response_has_certificate = false;

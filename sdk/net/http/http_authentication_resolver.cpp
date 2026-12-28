@@ -109,7 +109,10 @@ bool http_authentication_resolver::bearer_authenticate(http_authentication_provi
                 }
                 if (pos < challenge.size()) {
                     token = challenge.substr(pos);
-                    ret_value = get_bearer_credentials(provider->get_realm()).verify(provider, token);
+                    ret_value = (errorcode_t::success == get_oauth2_credentials().isvalid(token));
+                    if (false == ret_value) {
+                        ret_value = get_bearer_credentials(provider->get_realm()).verify(provider, token);
+                    }
                     if ((false == ret_value) && (nullptr != response)) {
                         response->get_http_header().add("WWW-Authenticate", format("Bearer realm=\"%s\", error=\"invalid_token\"", provider->get_realm().c_str()));
                     }
