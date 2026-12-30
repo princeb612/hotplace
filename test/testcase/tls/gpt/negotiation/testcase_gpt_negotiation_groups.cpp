@@ -5,9 +5,191 @@
  * @desc   TLS 1.2/1.3 supported-group eligibility, PQC preference, and HRR key-share tests.
  */
 
+#include <hotplace/sdk/net/basic/openssl/openssl_tls_context.hpp>
 #include <list>
 
 #include "testcase_gpt_common.hpp"
+
+static void test_tls_openssl_group_list_rejects_undersized_ecdh() {
+    // Scenario under test: the OpenSSL socket adapter has an independent SSL_CTX group-list path.
+    // Action: request weak ECDH groups, then configure a backend-supported stronger EC group and FFDHE.
+    // Expected: reject weak groups before OpenSSL applies the list; keep backend capability separate from policy eligibility.
+    _test_case.begin("OpenSSL TLS group-list configuration enforces the ECDH floor without requiring unsupported curves");
+
+    openssl_tls_context context(tlscontext_flag_tls);
+    return_t ret = context.set_group_list_checked("?secp192r1");
+    _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "reject a weak ECDH group even when marked optional");
+
+    ret = context.set_group_list_checked("?PRIME192V1");
+    _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "reject a weak ECDH curve through its case-insensitive X9.62 alias");
+
+    // The RFC floor permits 224-bit ECDH, but OpenSSL builds need not implement every permitted group.
+    // P-256 verifies that a supported, non-weak EC group passes the adapter policy and backend configuration.
+    ret = context.set_group_list_checked("P-256");
+    _test_case.test(ret, __FUNCTION__, "allow a supported ECDH group above the 224-bit floor");
+
+    ret = context.set_group_list_checked("ffdhe2048");
+    _test_case.test(ret, __FUNCTION__, "keep finite-field FFDHE groups outside the ECDH curve-size floor");
+}
+
+static void test_tls_ecdh_group_minimum_strength() {
+    // Scenario under test: RFC 9325 excludes ECDH groups below 224 bits.
+    // Action: inspect the default ClientHello, explicit group configuration, and server capability selection.
+    // Expected: reject every sub-224-bit ECDH group while retaining the exact 224-bit boundary.
+    _test_case.begin("TLS excludes ECDH groups below 224 bits and retains the 224-bit boundary");
+
+    const tls_group_t undersized_groups[] = {tls_group_t::sect163k1, tls_group_t::sect163r1, tls_group_t::sect163r2, tls_group_t::sect193r1, tls_group_t::sect193r2,
+                                             tls_group_t::secp160k1, tls_group_t::secp160r1, tls_group_t::secp160r2, tls_group_t::secp192k1, tls_group_t::secp192r1};
+    auto cryptoadvisor = crypto_advisor::get_instance();
+    for (const auto group : undersized_groups) {
+        const hint_group_t* hint = cryptoadvisor->hintof_tls_group(group);
+        _test_case.assert((nullptr != hint) && (0 == (tls_flag_support & hint->flags)), __FUNCTION__, "disable the registered sub-224-bit ECDH group");
+    }
+
+    test_tls_group_policy_guard group_policy_guard;
+    auto tlsadvisor = tls_advisor::get_instance();
+    return_t ret = group_policy_guard.reset();
+    _test_case.test(ret, __FUNCTION__, "start with the unrestricted default group policy");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session default_client;
+    default_client.set_type(session_type_t::tls);
+    binary_t default_wire;
+    ret = test_client_supportedversion_clienthello(&default_client, tls1_3, tls1_3, default_wire);
+    _test_case.test(ret, __FUNCTION__, "compose a default TLS 1.3 ClientHello");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session default_server;
+    default_server.set_type(session_type_t::tls);
+    tls_records default_records;
+    ret = default_records.read(&default_server, from_client, default_wire);
+    _test_case.test(ret, __FUNCTION__, "decode the default TLS 1.3 ClientHello through the production record parser");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    std::list<tls_group_t> offered_groups;
+    default_server.get_tls_protection().get_protection_context().for_each_supported_groups([&](tls_group_t group, bool*) { offered_groups.push_back(group); });
+    _test_case.assert(false == offered_groups.empty(), __FUNCTION__, "decode the supported_groups extension");
+    if (offered_groups.empty()) {
+        return;
+    }
+    bool offered_undersized_group = false;
+    bool offered_secp224k1 = false;
+    bool offered_secp224r1 = false;
+    for (const auto group : offered_groups) {
+        for (const auto undersized : undersized_groups) {
+            offered_undersized_group = offered_undersized_group || (group == undersized);
+        }
+        offered_secp224k1 = offered_secp224k1 || (tls_group_t::secp224k1 == group);
+        offered_secp224r1 = offered_secp224r1 || (tls_group_t::secp224r1 == group);
+    }
+    _test_case.assert(false == offered_undersized_group, __FUNCTION__, "omit every ECDH group below 224 bits from the default TLS offer");
+    _test_case.assert(offered_secp224k1 && offered_secp224r1, __FUNCTION__, "retain both exactly 224-bit prime curves");
+
+    tls_session dtls_client;
+    dtls_client.set_type(session_type_t::dtls);
+    binary_t dtls_wire;
+    ret = test_client_supportedversion_clienthello(&dtls_client, dtls1_3, dtls1_3, dtls_wire);
+    _test_case.test(ret, __FUNCTION__, "compose a default DTLS 1.3 ClientHello");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session dtls_server;
+    dtls_server.set_type(session_type_t::dtls);
+    tls_records dtls_records;
+    ret = dtls_records.read(&dtls_server, from_client, dtls_wire);
+    _test_case.test(ret, __FUNCTION__, "decode the default DTLS 1.3 ClientHello through the production record parser");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    std::list<tls_group_t> offered_dtls_groups;
+    dtls_server.get_tls_protection().get_protection_context().for_each_supported_groups([&](tls_group_t group, bool*) { offered_dtls_groups.push_back(group); });
+    _test_case.assert(false == offered_dtls_groups.empty(), __FUNCTION__, "decode the DTLS supported_groups extension");
+    if (offered_dtls_groups.empty()) {
+        return;
+    }
+    bool dtls_offers_undersized = false;
+    bool dtls_offers_224 = false;
+    for (const auto group : offered_dtls_groups) {
+        for (const auto undersized : undersized_groups) {
+            dtls_offers_undersized = dtls_offers_undersized || (group == undersized);
+        }
+        dtls_offers_224 = dtls_offers_224 || (tls_group_t::secp224r1 == group);
+    }
+    _test_case.assert(false == dtls_offers_undersized, __FUNCTION__, "omit every ECDH group below 224 bits from the default DTLS offer");
+    _test_case.assert(dtls_offers_224, __FUNCTION__, "retain the exactly 224-bit group in the default DTLS offer");
+
+    ret = tlsadvisor->set_tls_groups("secp192r1");
+    _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "reject explicit local enablement of a sub-224-bit ECDH group");
+    ret = tlsadvisor->set_tls_groups("secp224r1");
+    _test_case.test(ret, __FUNCTION__, "allow explicit local enablement of the exactly 224-bit secp224r1 group");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    ret = tlsadvisor->set_tls_group_policy(tls_group_policy_t::restricted);
+    _test_case.test(ret, __FUNCTION__, "activate the exact-boundary group allow-list");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session peer;
+    peer.set_type(session_type_t::tls);
+    auto& peer_context = peer.get_tls_protection().get_protection_context();
+    peer_context.add_cipher_suite(0x1301).add_supported_version(tls1_3);
+    for (const auto group : undersized_groups) {
+        peer_context.add_supported_group(group).add_keyshare_group(group);
+    }
+    peer_context.add_supported_group(tls_group_t::secp224r1).add_keyshare_group(tls_group_t::secp224r1);
+
+    tls_session server;
+    server.set_type(session_type_t::tls);
+    auto& server_context = server.get_tls_protection().get_protection_context();
+    ret = server_context.select_from(peer_context, &server, tls1_3, tls1_3);
+    _test_case.test(ret, __FUNCTION__, "select TLS 1.3 capabilities from a peer offering weak and boundary groups");
+    if (errorcode_t::success == ret) {
+        std::list<tls_group_t> selected_groups;
+        std::list<tls_group_t> selected_keyshares;
+        server_context.for_each_supported_groups([&](tls_group_t group, bool*) { selected_groups.push_back(group); });
+        server_context.for_each_keyshare_groups([&](tls_group_t group, bool*) { selected_keyshares.push_back(group); });
+        const std::list<tls_group_t> expected_groups = {tls_group_t::secp224r1};
+        _test_case.assert(expected_groups == selected_groups, __FUNCTION__, "exclude all sub-224-bit groups from server supported-group selection");
+        _test_case.assert(expected_groups == selected_keyshares, __FUNCTION__, "exclude all sub-224-bit groups from server key-share selection");
+    }
+
+    tls_session dtls_peer;
+    dtls_peer.set_type(session_type_t::dtls);
+    auto& dtls_peer_context = dtls_peer.get_tls_protection().get_protection_context();
+    dtls_peer_context.add_cipher_suite(0x1301).add_supported_version(dtls1_3);
+    for (const auto group : undersized_groups) {
+        dtls_peer_context.add_supported_group(group).add_keyshare_group(group);
+    }
+    dtls_peer_context.add_supported_group(tls_group_t::secp224r1).add_keyshare_group(tls_group_t::secp224r1);
+
+    tls_session dtls_selection_server;
+    dtls_selection_server.set_type(session_type_t::dtls);
+    auto& dtls_server_context = dtls_selection_server.get_tls_protection().get_protection_context();
+    ret = dtls_server_context.select_from(dtls_peer_context, &dtls_selection_server, tls1_3, tls1_3);
+    _test_case.test(ret, __FUNCTION__, "select DTLS 1.3 capabilities from a peer offering weak and boundary groups");
+    if (errorcode_t::success == ret) {
+        std::list<tls_group_t> selected_dtls_groups;
+        std::list<tls_group_t> selected_dtls_keyshares;
+        dtls_server_context.for_each_supported_groups([&](tls_group_t group, bool*) { selected_dtls_groups.push_back(group); });
+        dtls_server_context.for_each_keyshare_groups([&](tls_group_t group, bool*) { selected_dtls_keyshares.push_back(group); });
+        const std::list<tls_group_t> expected_dtls_groups = {tls_group_t::secp224r1};
+        _test_case.assert(expected_dtls_groups == selected_dtls_groups, __FUNCTION__, "exclude all sub-224-bit groups from DTLS server supported-group selection");
+        _test_case.assert(expected_dtls_groups == selected_dtls_keyshares, __FUNCTION__, "exclude all sub-224-bit groups from DTLS server key-share selection");
+    }
+
+    return_t reset_ret = group_policy_guard.reset();
+    _test_case.test(reset_ret, __FUNCTION__, "restore the unrestricted default group policy");
+}
 
 static void test_tls13_legacy_brainpool_group_version_boundary() {
     // Scenario under test: legacy Brainpool identifiers are limited to TLS 1.2 and earlier.
@@ -135,11 +317,11 @@ static void test_tls13_legacy_brainpool_group_version_boundary() {
     _test_case.assert(selected_keyshares == expected_groups, __FUNCTION__, "exclude legacy Brainpool identifiers from TLS 1.3 key-share selection");
 }
 
-static void test_tls12_server_selection_excludes_tls13_brainpool_groups() {
-    // Scenario under test: a TLS 1.2 peer advertises both a TLS 1.3-only Brainpool identifier and a TLS 1.2 group.
+static void test_tls12_server_selection_excludes_ineligible_groups() {
+    // Scenario under test: a TLS 1.2 peer advertises sub-224-bit ECDH groups, a TLS 1.3-only Brainpool identifier, and an eligible TLS 1.2 group.
     // Action: construct a peer capability context and run TLS 1.2 server group selection.
-    // Expected: server selection excludes the TLS 1.3-only identifier and retains the TLS 1.2 group.
-    _test_case.begin("TLS 1.2 server selection excludes TLS 1.3-only Brainpool groups");
+    // Expected: server selection excludes every ineligible group and retains the eligible TLS 1.2 group.
+    _test_case.begin("TLS 1.2 server selection excludes sub-224-bit and TLS 1.3-only groups");
 
     auto tlsadvisor = tls_advisor::get_instance();
     test_tls_group_policy_guard group_policy_guard;
@@ -173,7 +355,10 @@ static void test_tls12_server_selection_excludes_tls13_brainpool_groups() {
     peer.set_type(session_type_t::tls);
     auto& peer_context = peer.get_tls_protection().get_protection_context();
     peer_context.add_cipher_suite(0xc02f).add_supported_version(tls1_2).add_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
-    peer_context.add_supported_group(tls_group_t::brainpoolP256r1tls13).add_supported_group(tls_group_t::secp256r1);
+    peer_context.add_supported_group(tls_group_t::secp192r1)
+        .add_supported_group(tls_group_t::sect163k1)
+        .add_supported_group(tls_group_t::brainpoolP256r1tls13)
+        .add_supported_group(tls_group_t::secp256r1);
 
     tls_session server;
     server.set_type(session_type_t::tls);
@@ -826,9 +1011,11 @@ static void test_tls12_clienthello_ffdhe_group_boundary() {
 void testcase_gpt_negotiation_groups_pqc();
 
 void testcase_gpt_negotiation_groups() {
-    // Start with TLS 1.2/TLS 1.3 group-version eligibility and local-policy boundaries.
+    // Start with the RFC 9325 ECDH strength floor, then protocol-version eligibility and local-policy boundaries.
+    test_tls_ecdh_group_minimum_strength();
+    test_tls_openssl_group_list_rejects_undersized_ecdh();
     test_tls12_clienthello_rejects_tls13_only_brainpool_group();
-    test_tls12_server_selection_excludes_tls13_brainpool_groups();
+    test_tls12_server_selection_excludes_ineligible_groups();
     test_tls13_legacy_brainpool_group_version_boundary();
     test_tls12_clienthello_excludes_tls13_only_groups();
     test_tls12_clienthello_ffdhe_group_boundary();

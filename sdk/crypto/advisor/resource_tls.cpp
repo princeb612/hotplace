@@ -111,35 +111,35 @@ const hint_group_t hint_groups[] = {
     {
         tls_group_t::sect163k1,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "sect163k1",
         {kty_ec, NID_sect163k1, 43},
     },  // K-163, ansit163k1
     {
         tls_group_t::sect163r1,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "sect163r1",
         {kty_ec, NID_sect163r1, 43},
     },  // ansit163r1
     {
         tls_group_t::sect163r2,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "sect163r2",
         {kty_ec, NID_sect163r2, 43},
     },  // B-163, ansit163r2
     {
         tls_group_t::sect193r1,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "sect193r1",
         {kty_ec, NID_sect193r1, 51},
     },  // ansit193r1
     {
         tls_group_t::sect193r2,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "sect193r2",
         {kty_ec, NID_sect193r2, 51},
     },  // sect193r2
@@ -209,35 +209,35 @@ const hint_group_t hint_groups[] = {
     {
         tls_group_t::secp160k1,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "secp160k1",
         {kty_ec, NID_secp160k1, 41},
     },  // ansip160k1
     {
         tls_group_t::secp160r1,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "secp160r1",
         {kty_ec, NID_secp160r1, 41},
     },  // ansip160r1
     {
         tls_group_t::secp160r2,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "secp160r2",
         {kty_ec, NID_secp160r2, 41},
     },  // ansip160r2
     {
         tls_group_t::secp192k1,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "secp192k1",
         {kty_ec, NID_secp192k1, 49},
     },  // ansip192k1
     {
         tls_group_t::secp192r1,
         keyexchange_t::ecdhe,
-        tls_flag_support,
+        0,
         "secp192r1",
         {kty_ec, NID_X9_62_prime192v1, 49},
     },  // P-192, prime192v1

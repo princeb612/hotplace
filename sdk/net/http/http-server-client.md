@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1132                  │
+│ Source base : Revision 1164                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -51,7 +51,7 @@ The builder owns configuration and construction responsibility; `http_server` co
 
 ### Client model
 
-`http_client` currently supports a simple HTTP/1.x request/response path. It should not be treated as a shared client implementation for HTTP/1.x, HTTP/2, and HTTP/3 merely because the shared request/response classes are reusable.
+`http_client` currently supports a simple HTTP/1.x request/response path. Its HTTPS transport defaults to OpenSSL; callers can select the Trial TLS client with `http_client(http_client_tls_backend_t::trial)`. This changes the TLS client socket while retaining the same HTTP/1.x request/response path. It should not be treated as a shared client implementation for HTTP/1.x, HTTP/2, and HTTP/3 merely because the shared request/response classes are reusable.
 
 ## 3. Behavior Model
 

@@ -31,14 +31,14 @@ This directory contains the Linux-specific `test-linux` executable. Its current 
 
 ## 3. Evidence
 
-### 3.1 Source-level coverage
+### Source-level coverage
 
 - **O** — the return code from `debug_trace()` is checked.
 - **O** — generated trace text is emitted for inspection.
 - **△** — the test does not compare the trace against expected frames or assert its exact contents.
 - **—** — no Linux runtime report is asserted by this documentation update.
 
-### 3.2 Runtime verification
+### Runtime verification
 
 A passing `test-linux` run demonstrates successful completion of the trace call in that build environment. It does not establish comprehensive coverage of epoll, netlink, multiplexer behavior, or all OS integration APIs. Associate runtime claims with the report for the matching source revision and Linux/compiler configuration; no test was rerun for this documentation change.
 

@@ -83,3 +83,14 @@ This is source-level documentation only. The applet was not executed during this
 
 - [`sdk/crypto/authenticode`](../../../sdk/crypto/authenticode/) — implementation being exercised.
 - [Authenticode verifier notes](../../../sdk/crypto/authenticode/authenticode_verifier.md) — verification stages and trust/CRL caveats.
+
+
+## 5. References
+
+- [Authenticode applet source](sample.cpp).
+- [Authenticode SDK implementation](../../../sdk/crypto/README.md).
+
+## 6. Developer Notes
+
+- This applet is a standalone file-signature verification utility; it is not part of the Network Server applet progression.
+- Record the executable, certificate chain, trust configuration, and verification result when retaining an interoperability or release observation.

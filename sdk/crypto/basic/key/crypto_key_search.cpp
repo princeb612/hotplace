@@ -957,7 +957,7 @@ return_t crypto_key::reference(crypto_key* skeys, crypto_kty_t kty, const char* 
                     // keep original kid (sname)
                 }
 
-                ret = add(obj, true);
+                ret = add(obj);
 
                 break;
             }

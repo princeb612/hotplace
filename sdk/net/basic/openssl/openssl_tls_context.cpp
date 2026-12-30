@@ -8,17 +8,64 @@
  * Date         Name                Description
  */
 
+#include <algorithm>
+#include <cctype>
 #include <hotplace/sdk/base/nostd/binary.hpp>
 #include <hotplace/sdk/base/pattern/aho_corasick.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
+#include <hotplace/sdk/crypto/advisor/crypto_advisor.hpp>
 #include <hotplace/sdk/crypto/basic/openssl_sdk.hpp>
 #include <hotplace/sdk/net/basic/openssl/openssl_tls.hpp>
 #include <hotplace/sdk/net/basic/openssl/openssl_tls_context.hpp>
 #include <hotplace/sdk/net/basic/openssl/sdk.hpp>
+#include <string>
 
 namespace hotplace {
 namespace net {
+
+static bool openssl_tls_group_list_contains_disabled_group(const char* list) {
+    if (nullptr == list) {
+        return false;
+    }
+
+    auto advisor = crypto_advisor::get_instance();
+    std::string token;
+    for (const char* cursor = list;; ++cursor) {
+        if ((':' == *cursor) || ('\0' == *cursor)) {
+            const auto first = token.find_first_not_of(" \t\r\n");
+            if (std::string::npos != first) {
+                std::string name = token.substr(first);
+                const auto last = name.find_last_not_of(" \t\r\n");
+                name.erase(last + 1);
+                if ((!name.empty()) && ('?' == name[0])) {
+                    name.erase(0, 1);
+                }
+                if (false == name.empty()) {
+                    const hint_group_t* hint = advisor->hintof_tls_group(name);
+                    if (nullptr == hint) {
+                        uint32 nid = 0;
+                        std::string curve_name = name;
+                        std::transform(curve_name.begin(), curve_name.end(), curve_name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                        if (errorcode_t::success == advisor->nidof_ec_curve(curve_name.c_str(), nid)) {
+                            hint = advisor->hintof_tls_group_nid(nid);
+                        }
+                    }
+                    if ((nullptr != hint) && (keyexchange_t::ecdhe == hint->exch) && (0 == (tls_flag_support & hint->flags))) {
+                        return true;
+                    }
+                }
+            }
+            token.clear();
+            if ('\0' == *cursor) {
+                break;
+            }
+        } else {
+            token.push_back(*cursor);
+        }
+    }
+    return false;
+}
 
 openssl_tls_context::openssl_tls_context(uint32 flag) : _ctx(nullptr) { tlscontext_open_simple(&_ctx, flag); }
 
@@ -78,6 +125,10 @@ return_t openssl_tls_context::set_group_list_checked(const char* list) {
             __leave2;
         }
         if ('\0' != list[0]) {
+            if (openssl_tls_group_list_contains_disabled_group(list)) {
+                ret = errorcode_t::invalid_parameter;
+                __leave2;
+            }
             if (1 != SSL_CTX_set1_groups_list(_ctx, list)) {
                 ret = errorcode_t::invalid_parameter;
                 __leave2;

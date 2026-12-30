@@ -58,6 +58,35 @@ return_t consumer_routine(uint32 type, uint32 data_count, void* data_array[], CA
     return ret;
 }
 
+static return_t load_tls_root_certificate(const char* file, const char* kid) {
+    crypto_keychain keychain;
+    return keychain.load_file(&tls_advisor::get_instance()->get_certs(), key_certfile, file, keydesc(kid, crypto_use_t::use_sig));
+}
+
+static return_t load_tls_root_certificates() {
+    struct root_certificate_t {
+        const char* file;
+        const char* kid;
+    };
+    const root_certificate_t root_certificates[] = {
+        {"root-rsa.crt", "TLS-ROOT-RSA"},     {"root-rsapss.crt", "TLS-ROOT-RSAPSS"}, {"root-ecdsa.crt", "TLS-ROOT-ECDSA"},
+        {"root-p-384.crt", "TLS-ROOT-P384"},  {"root-okp.crt", "TLS-ROOT-OKP"},
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+        {"root-mldsa.crt", "TLS-ROOT-MLDSA"}, {"root-slhdsa.crt", "TLS-ROOT-SLHDSA"},
+#endif
+    };
+
+    return_t ret = errorcode_t::success;
+    for (size_t i = 0; i < RTL_NUMBER_OF(root_certificates); ++i) {
+        ret = load_tls_root_certificate(root_certificates[i].file, root_certificates[i].kid);
+        if (errorcode_t::success != ret) {
+            break;
+        }
+        _logger->writeln("TLS root certificate loaded: %s", root_certificates[i].file);
+    }
+    return ret;
+}
+
 return_t simple_http2_server(void*) {
     const OPTION& option = _cmdline->value();
 
@@ -87,6 +116,11 @@ return_t simple_http2_server(void*) {
         }
         if (nullptr == adapter) {
             ret = errorcode_t::internal_error;
+            __leave2;
+        }
+
+        ret = load_tls_root_certificates();
+        if (errorcode_t::success != ret) {
             __leave2;
         }
 

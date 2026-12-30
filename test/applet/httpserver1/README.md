@@ -116,3 +116,16 @@ TLS key-log material contains session secrets and should be treated as sensitive
 - [TLS server](../tlsserver/README.md) — secure transport integration before HTTP.
 - [HTTP/2 server](../httpserver2/README.md) — the related applet using the same higher-level HTTP server abstraction with HTTP/2.
 - [Network server](../../../sdk/net/server/README.md), [HTTP](../../../sdk/net/http/README.md), and [TLS/DTLS/QUIC](../../../sdk/net/tls/README.md) — underlying implementation layers.
+
+
+## 5. References
+
+- [HTTP server SDK](../../../sdk/net/http/README.md).
+- [Network Server SDK](../../../sdk/net/server/README.md).
+- [HTTP testcase group](../../testcase/net/http/README.md).
+- [Applet integration overview](../README.md).
+
+## 6. Developer Notes
+
+- Record the selected socket adapter, HTTP version, peer implementation, certificate profile, OS/backend, and source revision with each interoperability result.
+- Keep historical curl/browser traces distinct from a newly executed release-restart result.

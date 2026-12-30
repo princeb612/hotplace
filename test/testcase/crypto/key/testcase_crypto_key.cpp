@@ -98,6 +98,40 @@ void test_crypto_key() {
     };
     key.for_each(dump_crypto_key, nullptr);
 
+    bool self_assignment_checked = false;
+    auto test_self_assignment = [&](const crypto_key_object* item, void*) -> void {
+        if (false == self_assignment_checked) {
+            crypto_key_object copy(*item);
+            const EVP_PKEY* original = copy.get_pkey();
+            copy = copy;
+            _test_case.assert(original == copy.get_pkey(), __FUNCTION__, "copy self-assignment retains the key reference");
+
+            crypto_key copied_entries;
+            return_t add_true = copied_entries.add(copy, true);
+            return_t add_false = copied_entries.add(copy, false);
+            _test_case.assert(errorcode_t::success == add_true && errorcode_t::success == add_false && 2 == copied_entries.size() && original == copy.get_pkey(),
+                              __FUNCTION__, "const-reference add retains its source for both up_ref values");
+
+            crypto_key_object preserved(*item);
+            const EVP_PKEY* preserved_pkey = preserved.get_pkey();
+            crypto_key rvalue_copy;
+            return_t preserve_result = rvalue_copy.add(std::move(preserved), true);
+            _test_case.assert(errorcode_t::success == preserve_result && preserved_pkey == preserved.get_pkey() && 1 == rvalue_copy.size(), __FUNCTION__,
+                              "rvalue add with up_ref preserves the source object");
+
+            crypto_key_object transferred(*item);
+            const EVP_PKEY* transferred_pkey = transferred.get_pkey();
+            crypto_key rvalue_move;
+            return_t move_result = rvalue_move.add(std::move(transferred), false);
+            _test_case.assert(
+                errorcode_t::success == move_result && nullptr == transferred.get_pkey() && transferred_pkey == rvalue_move.find(item->get_desc().get_kid_cstr()),
+                __FUNCTION__, "rvalue add without up_ref transfers the source object");
+
+            self_assignment_checked = true;
+        }
+    };
+    key.for_each(test_self_assignment, nullptr);
+
     crypto_advisor* advisor = crypto_advisor::get_instance();
     for (auto item : curves) {
         auto pkey = key.find(item.name);

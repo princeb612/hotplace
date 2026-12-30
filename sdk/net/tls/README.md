@@ -169,6 +169,13 @@ This flow describes data dependencies, not a single shared wire format. TLS and 
 6. **Adapt to transport boundaries.** DTLS publication fragments oversized handshake bodies and segments records for datagram output; the receive arranger validates datagram records and buffers them by peer and epoch/sequence until the next expected record is available. QUIC publication maps TLS handshakes to CRYPTO frames and application/HTTP/3/QPACK content to STREAM frames, then packs frames into packets within a payload target.
 7. **Return output to the caller.** Publisher callbacks or output containers receive serialized protocol units. Socket transmission, retransmission/loss recovery, and full peer interoperability are separate responsibilities and should not be inferred merely from a successful serialization path.
 
+### RFC 9325 §4.5 ECDH group floor — focused Revision 1164 update
+
+Curves below 224 bits must not be used for ECDH. The Trial TLS/DTLS path disables the registered 160-, 163-, 192-, and 193-bit ECDHE groups at the TLS group resource table, which feeds default `supported_groups` offers, explicit local group configuration, and server group selection. TLS 1.3/DTLS 1.3 key-share generation and peer-selected ServerHello/HelloRetryRequest groups are checked against the same boundary. The separate OpenSSL socket adapter does not use the Trial group policy, so its checked `openssl_tls_context::set_group_list_checked()` path independently rejects registered sub-224-bit ECDHE names and curve aliases before calling `SSL_CTX_set1_groups_list()`. This is a policy floor, not a promise that every permitted curve is implemented by every OpenSSL build: the adapter does not reject a 224-bit curve, but OpenSSL may still reject it when that backend does not provide the group. Finite-field FFDHE and unrelated PQC groups are not subject to this ECDH floor.
+
+- Focused source checkpoint: `78a36fd1e6b2ed4721f21354830416f55d2cece5` (Revision 1164).
+- The document's broader source baseline remains Revision 1156; this is a focused update, not a full re-audit of every section.
+
 ### Handshake ordering and direction are state checks, not decoding side effects
 
 A typed handshake object can be syntactically valid and still be invalid at the current point in a connection. The implementation therefore separates message decoding from protocol-state validation. The handshake path checks the selected version, transport family, sender direction, and current handshake stage before allowing a message to advance transcript or session state. Corresponding guards also apply to locally generated messages; a caller cannot bypass the state machine merely by constructing a message object.

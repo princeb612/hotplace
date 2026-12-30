@@ -17,7 +17,8 @@ void test_alert() {
 
     tls_session session;
 
-    // test scenario - flow violation
+    // PCAP context: the self-signed certificate warning was bypassed to inspect the captured connection.
+    // This fixture isolates the subsequent TLS 1.2 flow violation from that certificate decision.
     // test/tls/tls12/tls12etm_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256.pcapng
 
     // client hello
@@ -50,8 +51,8 @@ void test_alert() {
         binary_t bin_record = base16_decode_rfc(record);
         dump_record("server_hello", &session, from_server, bin_record);
     }
-    // no certificate handshake
-    // server key exchange
+    // The captured flow has no Certificate handshake between ServerHello and ServerKeyExchange.
+    // Expect a fatal unexpected_message alert for this out-of-order handshake message.
     {
         const char* record =
             "16 03 03 01 2c 0c 00 01 28 03 00 1d 20 8e 93 3b"

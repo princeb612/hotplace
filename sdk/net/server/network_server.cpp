@@ -18,8 +18,11 @@
  * Date         Name                Description
  */
 
+#include <cerrno>
+#include <hotplace/sdk/base/basic/valist.hpp>
 #include <hotplace/sdk/base/system/critical_section.hpp>
 #include <hotplace/sdk/base/system/signalwait_threads.hpp>
+#include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/basic/openssl/openssl_tls.hpp>
 #include <hotplace/sdk/net/basic/server_socket.hpp>
 #include <hotplace/sdk/net/server/network_protocol.hpp>
@@ -36,6 +39,22 @@ namespace hotplace {
 namespace net {
 
 #define NETWORK_MULTIPLEXER_CONTEXT_SIGNATURE 0x20151127
+
+namespace {
+void trace_session_close_caller(const char* caller, handle_t event_socket, return_t result) {
+#if defined DEBUG
+    if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+        trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+            dbs << "[ns] session_closed caller=" << caller << " fd=" << (socket_t)event_socket << " result=" << (int)result << "\n";
+        });
+    }
+#else
+    (void)caller;
+    (void)event_socket;
+    (void)result;
+#endif
+}
+}  // namespace
 
 struct accept_context_t {
     network_multiplexer_context_t* mplexer_context;
@@ -614,6 +633,7 @@ return_t network_server::submit_session_send(void* opaque_context, network_sessi
 
     if (close_session) {
         network_server server;
+        trace_session_close_caller("iocp-send-submit-failed", session_object->get_event_socket(), ret);
         server.session_closed(context, session_object->get_event_socket());
     }
     if (release_pin) {
@@ -689,6 +709,7 @@ return_t network_server::complete_session_send(void* opaque_context, network_ses
     if (retire_session) {
         session_object->notify_wire_send_failed((errorcode_t::success == ret) ? static_cast<return_t>(errorcode_t::disconnect) : ret);
         network_server server;
+        trace_session_close_caller("iocp-send-completion-failed", session_object->get_event_socket(), ret);
         server.session_closed(context, session_object->get_event_socket());
     }
 
@@ -711,6 +732,7 @@ return_t network_server::complete_session_send(void* opaque_context, network_ses
             if (false == session_retiring) {
                 session_object->notify_wire_send_failed(next_ret);
                 network_server server;
+                trace_session_close_caller("iocp-send-next-prepare-failed", session_object->get_event_socket(), next_ret);
                 server.session_closed(context, session_object->get_event_socket());
             }
             if (errorcode_t::success == ret) {
@@ -854,12 +876,11 @@ return_t network_server::open(network_multiplexer_context_t** handle, unsigned i
         uint16 concurrent = conf ? conf->get(netserver_config_t::serverconf_concurrent_event) : 1024;
         uint16 concurrent_tls_accept = conf ? conf->get(netserver_config_t::serverconf_concurrent_tls_accept) : 1;
 
-        uint16 concurrent_produce = conf ? conf->get(netserver_config_t::serverconf_concurrent_network) : 1;
-#if defined __linux__
-        if (svr_socket->support_tls() && (SOCK_DGRAM == svr_socket->socket_type())) {
-            // [epoll] DTLS handshake only supports the single-thread model.
-            concurrent_produce = 1;
-        }
+        uint16 concurrent_produce = 1;
+#if defined _WIN32 || defined _WIN64
+        concurrent_produce = conf ? conf->get(netserver_config_t::serverconf_concurrent_network) : 1;
+#elif defined __linux__
+        // [epoll] Producer workers share the event buffer; keep a single Producer.
 #endif
         uint16 concurrent_consume = conf ? conf->get(netserver_config_t::serverconf_concurrent_consume) : 2;
 
@@ -2172,20 +2193,44 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
                 /* consumer_routine (decrease), close_if_not_referenced (delete) */
                 netbuffer_t* receive_buffer = session_object->get_buffer();
                 int received = (int)::recv(sockcli, receive_buffer->buffer, receive_buffer->buflen, 0);
+                int socket_error = (-1 == received) ? errno : 0;
+                const char* read_stage = "produce";
                 if (-1 == received) {
-                    ret = get_lasterror(received);
+                    if ((EAGAIN == socket_error) || (EWOULDBLOCK == socket_error)) {
+                        read_stage = "recv-would-block";
+                        ret = errorcode_t::success;
+                    } else {
+                        read_stage = "recv-error";
+                        ret = get_lasterror(received);
+                    }
                 } else if (0 == received) {
+                    read_stage = "recv-closed";
                     ret = errorcode_t::closed;
                 } else {
                     ret = session_object->produce(&context->event_queue, (byte_t*)receive_buffer->buffer, (size_t)received);
                 }
+#if defined DEBUG
+                if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                    trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                        dbs << "[ns] epoll read result fd=" << sockcli << " stage=" << read_stage << " recv=" << received << " errno=" << socket_error
+                            << " result=" << (int)ret << "\n";
+                    });
+                }
+#endif
 
                 session_object->release(); /* find, refcount-- */
                 close_session = (errorcode_t::success != ret);
             }
         }
         if (close_session) {
+#if defined DEBUG
+            if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume,
+                                  [&](basic_stream& dbs) -> void { dbs << "[ns] retire trigger=epoll-read fd=" << sockcli << " result=" << (int)ret << "\n"; });
+            }
+#endif
             /* Retire outside admission_lock; session_closed acquires the boundary itself. */
+            trace_session_close_caller("epoll-read-error", (handle_t)sockcli, ret);
             svr.session_closed(context, sockcli);
         }
     } else if (multiplexer_event_type_t::mux_write == event_type) {
@@ -2203,6 +2248,13 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
             ret = session_object->flush_send();
             session_object->release();
             if ((errorcode_t::success != ret) && (errorcode_t::invalid_context != ret)) {
+#if defined DEBUG
+                if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                    trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume,
+                                      [&](basic_stream& dbs) -> void { dbs << "[ns] retire trigger=epoll-write fd=" << sockcli << " result=" << (int)ret << "\n"; });
+                }
+#endif
+                trace_session_close_caller("epoll-write-error", (handle_t)sockcli, ret);
                 svr.session_closed(context, sockcli);
             }
         }
@@ -2232,6 +2284,7 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
         }
     } else if (multiplexer_event_type_t::mux_disconnect == event_type) {
         int sockcli = (int)(long)data_array[1];
+        trace_session_close_caller("epoll-disconnect-event", (handle_t)sockcli, ret);
         svr.session_closed(context, sockcli);
     }
 
@@ -2313,6 +2366,7 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
                     }
                 } else {
                     /* A stream Receive disconnect retires its Session even during shutdown. */
+                    trace_session_close_caller("iocp-receive-completion-closed", session_object->get_event_socket(), ret);
                     svr.session_closed(context, session_object->get_event_socket());
                 }
             } else {
@@ -2368,6 +2422,7 @@ return_t network_server::producer_routine(uint32 type, uint32 data_count, void* 
                     }
                 }
                 if (close_stream_session) {
+                    trace_session_close_caller("iocp-receive-rearm-failed", session_object->get_event_socket(), ret);
                     svr.session_closed(context, session_object->get_event_socket());
                 }
             }
@@ -2501,6 +2556,7 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
 
                     if (errorcode_t::success != ret) {
                         network_server server;
+                        trace_session_close_caller("consumer-requeue-failed", session_object->get_event_socket(), ret);
                         server.session_closed(handle, session_object->get_event_socket());
                     }
                     session_object->release();
@@ -2515,12 +2571,20 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
             bool consume_failed = (errorcode_t::success != ret) && (errorcode_t::empty != ret) && (errorcode_t::more_data != ret) &&
                                   (errorcode_t::not_supported != ret) && (errorcode_t::invalid_context != ret);
             if (consume_failed) {
+#if defined DEBUG
+                if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                    trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                        dbs << "[ns] retire trigger=consume fd=" << (socket_t)session_object->get_event_socket() << " result=" << (int)ret << "\n";
+                    });
+                }
+#endif
                 /*
                  * Wire/adapter failures occur on the deferred consumer path.
                  * Retire the Session here; producer-side Receive has already
                  * completed and cannot report this adapter result.
                  */
                 network_server server;
+                trace_session_close_caller("consumer-error", session_object->get_event_socket(), ret);
                 server.session_closed(handle, session_object->get_event_socket());
                 while (buffer_object) {
                     netstream_data* temp = buffer_object;
@@ -2572,6 +2636,7 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
                         }
                         if (abort_send) {
                             network_server server;
+                            trace_session_close_caller("header-callback-abort", session_object->get_event_socket(), header_ret);
                             server.session_closed(handle, session_object->get_event_socket());
                         }
                     }
@@ -2608,6 +2673,7 @@ return_t network_server::consumer_routine(network_multiplexer_context_t* handle)
                         }
                         if (abort_send) {
                             network_server server;
+                            trace_session_close_caller("message-callback-abort", session_object->get_event_socket(), ret);
                             server.session_closed(handle, session_object->get_event_socket());
 
                             /* Do not dispatch later messages from the same read after abort. */
@@ -2785,6 +2851,7 @@ return_t network_server::session_accepted(network_multiplexer_context_t* handle,
 
         if (close_session) {
             /* Release admission_lock before retiring the Session through the shared path. */
+            trace_session_close_caller("iocp-initial-receive-submit-failed", event_socket, ret);
             session_closed(handle, event_socket);
         }
     }
@@ -2812,6 +2879,12 @@ return_t network_server::session_closed(network_multiplexer_context_t* handle, h
         }
 
         network_session* session_object = nullptr;
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume,
+                              [&](basic_stream& dbs) -> void { dbs << "[ns] session_closed enter fd=" << (socket_t)event_socket << "\n"; });
+        }
+#endif
         {
             /*
              * Serialize retirement against Session admission and mux_connect
@@ -2824,6 +2897,17 @@ return_t network_server::session_closed(network_multiplexer_context_t* handle, h
                 ret = handle->session_manager.ready_to_close(event_socket, &session_object);
             }
         }
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                dbs << "[ns] session_closed lookup fd=" << (socket_t)event_socket << " result=" << (int)ret << " session=";
+                valist va;
+                va << session_object;
+                dbs.vaprintf("{1:x}", va);
+                dbs << "\n";
+            });
+        }
+#endif
         if ((errorcode_t::success == ret) && (nullptr != session_object)) {
             {
                 /*

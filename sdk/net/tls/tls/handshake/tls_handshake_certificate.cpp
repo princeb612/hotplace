@@ -31,6 +31,21 @@ constexpr char constexpr_certificate_len[] = "certificate len";
 constexpr char constexpr_certificate[] = "certificate";
 constexpr char constexpr_group_tls13[] = "tls1.3";
 constexpr char constexpr_certificate_extensions_len[] = "certificate extensions len";
+
+static bool tls_server_certificate_key_size_is_acceptable(const X509* certificate) {
+    if (nullptr == certificate) {
+        return false;
+    }
+    crypto::EVP_PKEY_ptr public_key(X509_get_pubkey(const_cast<X509*>(certificate)));
+    if (nullptr == public_key.get()) {
+        return false;
+    }
+    const crypto_kty_t key_type = crypto::ktyof_evp_pkey(public_key.get());
+    if ((kty_rsa != key_type) && (kty_rsapss != key_type)) {
+        return true;
+    }
+    return EVP_PKEY_get_bits(public_key.get()) >= 2048;
+}
 constexpr char constexpr_certificate_extensions[] = "certificate extensions";
 constexpr char constexpr_record_type[] = "record type";
 
@@ -428,6 +443,16 @@ return_t tls_handshake_certificate::do_read_body(tls_direction_t dir, const byte
 return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t& bin) {
     return_t ret = errorcode_t::success;
     __try2 {
+#ifdef DEBUG
+        auto trace_certificate_write = [](const char* event, return_t result, size_t chain_size, bool has_identity, bool has_certificate) -> void {
+            if (istraceable(trace_category_t::trace_category_net)) {
+                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_handshake, [&](basic_stream& dbs) -> void {
+                    dbs.println("TLS Certificate write: %s ret=%i chain=%i identity=%i certificate=%i", event, static_cast<int>(result), static_cast<int>(chain_size),
+                                has_identity ? 1 : 0, has_certificate ? 1 : 0);
+                });
+            }
+        };
+#endif
         tls_advisor* tlsadvisor = tls_advisor::get_instance();
         auto session = get_session();
 
@@ -475,8 +500,14 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
         if (false == _empty_certificate) {
             if ((from_server == dir) && is_tls13) {
                 auto identity = session->get_tls13_server_signature_identity();
+#ifdef DEBUG
+                trace_certificate_write("cached identity", ret, 0, static_cast<bool>(identity), identity && static_cast<bool>(identity->certificate));
+#endif
                 if (false == static_cast<bool>(identity)) {
                     ret = tlsadvisor->select_tls13_server_signature_identity(session, identity);
+#ifdef DEBUG
+                    trace_certificate_write("identity selection", ret, 0, static_cast<bool>(identity), identity && static_cast<bool>(identity->certificate));
+#endif
                     if (errorcode_t::success != ret) {
                         session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
                         session->reset_session_status();
@@ -486,7 +517,13 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
                     session->set_tls13_server_signature_identity(identity);
                     identity = session->get_tls13_server_signature_identity();
                 }
+#ifdef DEBUG
+                trace_certificate_write("identity cached", ret, 0, static_cast<bool>(identity), identity && static_cast<bool>(identity->certificate));
+#endif
                 if ((false == static_cast<bool>(identity)) || (false == static_cast<bool>(identity->certificate))) {
+#ifdef DEBUG
+                    trace_certificate_write("identity or certificate missing", ret, 0, static_cast<bool>(identity), identity && static_cast<bool>(identity->certificate));
+#endif
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
                     session->reset_session_status();
                     ret = errorcode_t::handshake_failure;
@@ -501,6 +538,9 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
                         }
                     }
                 }
+#ifdef DEBUG
+                trace_certificate_write("certificate chain built", ret, certificate_chain.size(), true, true);
+#endif
             } else if ((from_server == dir) && (false == is_tls13)) {
                 tls_signature_identity_t identity;
                 ret = tlsadvisor->select_tls12_server_signature_identity(session, identity);
@@ -598,6 +638,20 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
             __leave2;
         }
 
+        if ((from_server == dir) && (false == certificate_chain.empty())) {
+            const bool acceptable_key_size = tls_server_certificate_key_size_is_acceptable(certificate_chain.front());
+#ifdef DEBUG
+            trace_certificate_write(acceptable_key_size ? "server certificate key size accepted" : "server certificate key size rejected", ret, certificate_chain.size(),
+                                    true, true);
+#endif
+            if (false == acceptable_key_size) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2;
+            }
+        }
+
         crypto_keychain keychain;
         binary_t certificate;
         binary_t certificate_entries;
@@ -605,6 +659,9 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
         for (size_t i = 0; i < certificate_chain.size(); ++i) {
             binary_t encoded;
             ret = keychain.write_der(certificate_chain[i], encoded);
+#ifdef DEBUG
+            trace_certificate_write("certificate DER serialization", ret, certificate_chain.size(), true, true);
+#endif
             if (errorcode_t::success != ret) {
                 break;
             }
@@ -616,6 +673,9 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
             binary_t extensions;
             if (is_tls13 && (0 == i)) {
                 ret = get_extensions().write(dir, extensions);
+#ifdef DEBUG
+                trace_certificate_write("certificate extensions serialization", ret, certificate_chain.size(), true, true);
+#endif
                 if (errorcode_t::success != ret) {
                     break;
                 }
@@ -656,7 +716,7 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
             __leave2;
         }
 
-#if defined DEBUG
+#ifdef DEBUG
         if (istraceable(trace_category_t::trace_category_net)) {
             trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_handshake, [&](basic_stream& dbs) -> void {
                 dbs.autoindent(1);
@@ -677,6 +737,9 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
                << new payload_member(uint24_t(certificates_len), constexpr_certificates_len);
             pl.set_group(constexpr_group_tls13, is_tls13);
             ret = pl.write(bin);
+#ifdef DEBUG
+            trace_certificate_write("certificate body serialization", ret, certificate_chain.size(), false, _certificate_present);
+#endif
             if (errorcode_t::success != ret) {
                 __leave2;
             }

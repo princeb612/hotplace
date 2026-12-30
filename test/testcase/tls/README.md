@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1156
-Source base : Revision 1156
+Edition 2 · Revision 1164
+Source base : Revision 1164
 Documented with GPT-6
 — testcase inputs, procedures & verification
 ```
@@ -659,7 +659,20 @@ Where supplied, `sslkeylog` data contains session secrets used to decrypt the co
 
 ## 3. Evidence
 
-### 3.1 Source-level verification paths
+### Cross-platform regression snapshot
+
+The user supplied full `test-tls` results at exact source HEAD `d9b83e030154c2d307c441b29b587d2dbe2df117`:
+
+| Environment | PASS | EXPT | SKIP |
+|---|---:|---:|---:|
+| Windows / MINGW64 | 38,132 | 2 | 1 |
+| Linux | 38,109 | 2 | 1 |
+
+The supplied summaries report no test failures. The two EXPT entries and one SKIP remain part of the testcase classification; they are not converted into ordinary PASS cases. The top-five timing sample includes the bounded OpenSSL-server / Trial-client TLS connect timeout, the expected timeout when a TLS 1.2 peer does not answer HelloRequest, and platform-specific TLS-accept/server-shutdown coverage. This is a TLS unit/regression result, not a post-restart applet interoperability result and not evidence that the separate Network testcase target passed at this HEAD.
+
+
+
+### Source-level coverage
 
 The diagrams below distinguish explicit expected-value comparisons from return-status checks and diagnostic output. They summarize the paths present in the source; they do not claim exhaustive coverage.
 
@@ -779,7 +792,7 @@ testvector_pcap_*.yml
 
 **Assertion strength:** protocol/direction validation and fatal-alert handling are explicit checks. The handler skips empty decoded records and does not compare the entire PCAP with a separately generated capture. Do not interpret a vector's presence as proof that every contained handshake property is independently asserted.
 
-### 3.2 Verification boundaries
+### Verification boundaries
 
 - The [TLS Testcase Study Map](test.md) organizes study by protocol feature and cross-references the current RFC 9846 baseline, while retaining the former checklist as historical context. Its RFC references guide study; they do not establish implementation coverage or a passing testcase.
 - The [Developer Notes - TLS cipher-suite inventory](cipher-suites.md) is an inventory, not proof that every listed suite has a dedicated known-answer test.
@@ -809,7 +822,7 @@ testvector_pcap_*.yml
 - [RFC 8448 — Example Handshake Traces for TLS 1.3](https://www.rfc-editor.org/rfc/rfc8448)
 
 
-## 6. Related study notes
+### Related study notes
 
 These pages provide supporting protocol inventories, capture examples, and message-flow explanations.
 

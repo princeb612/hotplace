@@ -8,6 +8,8 @@
  * Date         Name                Description
  */
 
+#include <hotplace/sdk/base/basic/dump_memory.hpp>
+#include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/net/basic/server_socket.hpp>
 #include <hotplace/sdk/net/server/network_stream.hpp>
 #include <hotplace/sdk/net/server/network_wire_stream.hpp>
@@ -95,15 +97,41 @@ return_t server_socket::transfer_wire_read(socket_context_t* handle, netstream_d
         netstream_data* current = wire_data;
         wire_data = wire_data->next();
         if (support_tls()) {
+#if defined DEBUG
+            if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                    dbs << "[tls] wire input " << (socket_t)handle->fd << " size=" << current->size() << "\n";
+                    dump_memory(current->content(), current->size(), &dbs, 16, 2, 0, dump_notrunc);
+                });
+            }
+#endif
             ret = read_wire(handle, (char*)current->content(), current->size());
             if (errorcode_t::success == ret) {
                 while (true) {
                     size_t cbread = 0;
                     return_t read_ret = read_cleartext(handle, cleartext_buffer, cleartext_capacity, &cbread);
+#if defined DEBUG
+                    if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                        trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                            dbs << "[tls] cleartext read " << (socket_t)handle->fd << " result=" << (int)read_ret << " size=" << cbread << "\n";
+                            if (cbread > 0) {
+                                dump_memory((const byte_t*)cleartext_buffer, cbread, &dbs, 16, 2, 0, dump_notrunc);
+                            }
+                        });
+                    }
+#endif
                     if ((errorcode_t::success == read_ret || errorcode_t::more_data == read_ret) && cbread > 0) {
                         ret = target->get_read_queue().produce((byte_t*)cleartext_buffer, cbread);
                         if (errorcode_t::success != ret) break;
                         *data_ready = true;
+#if defined DEBUG
+                        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                                dbs << "[ns] network input queued " << (socket_t)handle->fd << " size=" << cbread << "\n";
+                                dump_memory((const byte_t*)cleartext_buffer, cbread, &dbs, 16, 2, 0, dump_notrunc);
+                            });
+                        }
+#endif
                     } else if ((errorcode_t::empty == read_ret) || (errorcode_t::pending == read_ret) || (errorcode_t::timeout == read_ret)) {
                         /*
                          * The current Wire batch may contain only handshake/control
@@ -125,7 +153,17 @@ return_t server_socket::transfer_wire_read(socket_context_t* handle, netstream_d
             }
         } else {
             ret = target->get_read_queue().produce(current->content(), current->size(), current->get_sockaddr());
-            if (errorcode_t::success == ret) *data_ready = true;
+            if (errorcode_t::success == ret) {
+                *data_ready = true;
+#if defined DEBUG
+                if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                    trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                        dbs << "[ns] network input queued " << (handle ? (socket_t)handle->fd : (socket_t)INVALID_SOCKET) << " size=" << current->size() << "\n";
+                        dump_memory(current->content(), current->size(), &dbs, 16, 2, 0, dump_notrunc);
+                    });
+                }
+#endif
+            }
         }
         current->release();
         if (errorcode_t::success != ret) {

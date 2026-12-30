@@ -593,7 +593,14 @@ static return_t test_network_server_udp_repeated_start() {
     network_server_udp_start_test_socket* server_socket = new network_server_udp_start_test_socket(&state);
     network_multiplexer_context_t* handle = nullptr;
     server_conf conf;
-    conf.set(netserver_config_t::serverconf_concurrent_network, 2).set(netserver_config_t::serverconf_concurrent_consume, 1);
+    uint32 producer_start_count = 1;
+#if defined _WIN32 || defined _WIN64
+    conf.set(netserver_config_t::serverconf_concurrent_network, 2);
+    producer_start_count = 3;  // Exercise the IOCP two-Producer capacity boundary.
+#else
+    conf.set(netserver_config_t::serverconf_concurrent_network, 1);  // epoll uses one Producer.
+#endif
+    conf.set(netserver_config_t::serverconf_concurrent_consume, 1);
 
     return_t ret = server.open(&handle, AF_INET, 0, server_socket, &conf, network_server_udp_start_test_callback, &state);
     bool valid = (errorcode_t::success == ret) && (nullptr != handle) && (0 != state.port.load());
@@ -649,7 +656,7 @@ static return_t test_network_server_udp_repeated_start() {
         _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "listener bind failure leaves no active Producer");
     }
     if (valid) {
-        ret = server.event_loop_run(handle, 3);
+        ret = server.event_loop_run(handle, producer_start_count);
 #if defined _WIN32 || defined _WIN64
         valid = (errorcode_t::unexpected == ret) && (1 == state.receive_submit_attempts.load());
         _test_case.test(valid ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__,
@@ -661,7 +668,7 @@ static return_t test_network_server_udp_repeated_start() {
         valid = valid && (3 == state.session_acquire_attempts.load()) && (2 == state.listener_bind_attempts.load());
     }
     if (valid) {
-        ret = server.event_loop_run(handle, 3);
+        ret = server.event_loop_run(handle, producer_start_count);
         valid = (errorcode_t::success == ret);
 #if defined _WIN32 || defined _WIN64
         valid = valid && (2 == state.receive_submit_attempts.load());
@@ -685,9 +692,9 @@ static return_t test_network_server_udp_repeated_start() {
                             "IOCP rejects stopping the final completion dispatcher while the UDP Receive is pending");
         }
 #else
-        ret = server.event_loop_break(handle, 2);
+        ret = server.event_loop_break(handle, 1);
         valid = (errorcode_t::success == ret);
-        _test_case.test(ret, __FUNCTION__, "epoll Event Loop break joins both additive Producers");
+        _test_case.test(ret, __FUNCTION__, "epoll Event Loop break joins its single Producer");
 #endif
     }
     if (valid) {

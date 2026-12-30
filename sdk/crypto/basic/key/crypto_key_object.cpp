@@ -77,18 +77,20 @@ void crypto_key_object::release() {
 }
 
 crypto_key_object& crypto_key_object::operator=(const crypto_key_object& other) {
-    release();
+    if (this != &other) {
+        release();
 
-    if (other._pkey) {
-        _pkey = other._pkey;
-        EVP_PKEY_up_ref(_pkey);
-    }
-    if (other._x509) {
-        _x509 = other._x509;
-        X509_up_ref(_x509);
-    }
+        if (other._pkey) {
+            _pkey = other._pkey;
+            EVP_PKEY_up_ref(_pkey);
+        }
+        if (other._x509) {
+            _x509 = other._x509;
+            X509_up_ref(_x509);
+        }
 
-    _desc = other._desc;
+        _desc = other._desc;
+    }
 
     return *this;
 }

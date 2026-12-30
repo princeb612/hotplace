@@ -10,7 +10,7 @@ file (COPY ${TRUSTCERT_FILES} DESTINATION ${PROJECT_BINARY_DIR}/test/applet/auth
 file (GLOB TLSROOTCERT_FILES root-*.crt)
 file (COPY ${TLSROOTCERT_FILES} DESTINATION ${PROJECT_BINARY_DIR}/test/testcase/tls/)
 
-file (GLOB SERVERCERT_FILES server-*.crt server-*.key)
+file (GLOB SERVERCERT_FILES root-*.crt server-*.crt server-*.key)
 file (COPY ${SERVERCERT_FILES} DESTINATION ${PROJECT_BINARY_DIR}/test/testcase/quic/)
 file (COPY ${SERVERCERT_FILES} DESTINATION ${PROJECT_BINARY_DIR}/test/testcase/tls/)
 file (COPY ${SERVERCERT_FILES} DESTINATION ${PROJECT_BINARY_DIR}/test/applet/dtlsserver/)

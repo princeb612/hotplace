@@ -15,6 +15,109 @@ class testable_client_key_share : public tls_extension_client_key_share {
     using tls_extension_client_key_share::tls_extension_client_key_share;
 };
 
+class testable_server_key_share : public tls_extension_server_key_share {
+   public:
+    using tls_extension_server_key_share::do_read_body;
+    using tls_extension_server_key_share::do_write_body;
+    using tls_extension_server_key_share::tls_extension_server_key_share;
+};
+
+static void test_tls13_client_key_share_enforces_ecdh_minimum_strength() {
+    // Scenario under test: direct key-share construction must not bypass the RFC 9325 ECDH group floor.
+    // Action: attempt a 192-bit group, then generate a share for the exactly 224-bit boundary group.
+    // Expected: reject the weak group and serialize only the eligible boundary group.
+    _test_case.begin("TLS 1.3 key_share rejects ECDH groups below 224 bits");
+
+    tls_session client;
+    client.set_type(session_type_t::tls);
+    tls_handshake_client_hello hello(&client);
+    testable_client_key_share extension(&hello);
+
+    return_t ret = extension.add(tls_group_t::secp192r1);
+    _test_case.assert(errorcode_t::not_supported == ret, __FUNCTION__, "reject direct key-share generation for a sub-224-bit ECDH group");
+
+    auto& protection_context = client.get_tls_protection().get_protection_context();
+    protection_context.add_keyshare_group(tls_group_t::secp192r1);
+    binary_t rejected_body{0xAA};
+    ret = extension.do_write_body(from_client, rejected_body);
+    _test_case.assert(errorcode_t::not_supported == ret, __FUNCTION__, "reject a weak group injected directly into key-share state");
+    _test_case.assert((1 == rejected_body.size()) && (0xAA == rejected_body[0]), __FUNCTION__, "preserve output when a weak key-share group is rejected");
+    protection_context.clear_keyshare_groups();
+
+    ret = extension.add(tls_group_t::secp224r1);
+    _test_case.test(ret, __FUNCTION__, "generate key material for the exactly 224-bit secp224r1 group");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    binary_t body;
+    ret = extension.do_write_body(from_client, body);
+    _test_case.test(ret, __FUNCTION__, "serialize the eligible 224-bit ClientHello key share");
+    if (errorcode_t::success == ret) {
+        _test_case.assert((body.size() > 6) && (test_read_u16(body, 0) == body.size() - sizeof(uint16)), __FUNCTION__, "encode one complete key_share vector");
+        _test_case.assert(tls_group_t::secp224r1 == static_cast<tls_group_t>(test_read_u16(body, sizeof(uint16))), __FUNCTION__,
+                          "serialize secp224r1 and no sub-224-bit group");
+    }
+}
+
+static void test_tls13_server_key_share_rejects_forced_weak_group() {
+    // Scenario under test: a server-side forced-group override must not bypass the RFC 9325 minimum.
+    // Action: force a 192-bit ECDH group while composing the ServerHello key_share extension.
+    // Expected: fail the handshake with fatal handshake_failure before serializing a weak group.
+    _test_case.begin("TLS 1.3 ServerHello rejects a forced ECDH group below 224 bits");
+
+    tls_session server;
+    server.set_type(session_type_t::tls);
+    server.get_keyvalue().set(session_conf_enforce_key_share_group, static_cast<uint16>(tls_group_t::secp192r1));
+    tls_handshake_server_hello hello(&server);
+    testable_server_key_share extension(&hello);
+
+    binary_t body{0xAA};
+    return_t ret = extension.do_write_body(from_server, body);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject a forced sub-224-bit ServerHello group");
+    _test_case.assert((1 == body.size()) && (0xAA == body[0]), __FUNCTION__, "leave the output buffer untouched after rejecting the weak group");
+    _test_case.assert(1 == test_count_fatal_alert(server, from_server, tls_alertdesc_t::handshake_failure), __FUNCTION__,
+                      "queue exactly one fatal handshake_failure alert");
+
+    const size_t weak_share_size = 49;
+    binary_stream server_hello_builder;
+    server_hello_builder.set_endian(true)
+        .append(static_cast<uint16>(tls_extension_type_t::key_share))
+        .append(static_cast<uint16>(4 + weak_share_size))
+        .append(static_cast<uint16>(tls_group_t::secp192r1))
+        .append(static_cast<uint16>(weak_share_size))
+        .append_n(weak_share_size, 0x00);
+    binary_t server_hello_wire = server_hello_builder.get();
+
+    tls_session client;
+    client.set_type(session_type_t::tls);
+    client.get_tls_protection().get_protection_context().add_supported_group(tls_group_t::secp192r1).add_keyshare_group(tls_group_t::secp192r1);
+    tls_handshake_server_hello client_hello(&client);
+    testable_server_key_share peer_server_share(&client_hello);
+    size_t server_hello_pos = 0;
+    ret = peer_server_share.read(from_server, server_hello_wire.data(), server_hello_wire.size(), server_hello_pos);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject a peer ServerHello carrying a sub-224-bit ECDH share");
+    _test_case.assert(1 == test_count_fatal_alert(client, from_server, tls_alertdesc_t::illegal_parameter), __FUNCTION__,
+                      "queue fatal illegal_parameter for a weak peer ServerHello group");
+
+    binary_stream hrr_builder;
+    hrr_builder.set_endian(true)
+        .append(static_cast<uint16>(tls_extension_type_t::key_share))
+        .append(static_cast<uint16>(sizeof(uint16)))
+        .append(static_cast<uint16>(tls_group_t::secp192r1));
+    binary_t hrr_wire = hrr_builder.get();
+    tls_session hrr_client;
+    hrr_client.set_type(session_type_t::tls);
+    hrr_client.get_tls_protection().get_protection_context().add_supported_group(tls_group_t::secp192r1);
+    tls_handshake_server_hello hrr_hello(&hrr_client);
+    testable_server_key_share peer_hrr_share(&hrr_hello);
+    size_t hrr_pos = 0;
+    ret = peer_hrr_share.read(from_server, hrr_wire.data(), hrr_wire.size(), hrr_pos);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject a HelloRetryRequest selecting a sub-224-bit ECDH group");
+    _test_case.assert(1 == test_count_fatal_alert(hrr_client, from_server, tls_alertdesc_t::illegal_parameter), __FUNCTION__,
+                      "queue fatal illegal_parameter for a weak HRR selected group");
+}
+
 static void test_tls13_client_key_share_writer_propagates_missing_key() {
     // Scenario under test: the ClientHello key_share context references a group without generated private material.
     // Action: serialize the key_share extension directly with an empty session key store.
@@ -327,7 +430,9 @@ static void test_tls13_passive_hybrid_serverhello_validates_classical_component(
 #endif
 
 void testcase_gpt_negotiation_key_share() {
-    // Begin with local key-generation/import failures, then validate peer key material.
+    // Enforce the ECDH strength floor before validating key-generation/import and peer-key paths.
+    test_tls13_client_key_share_enforces_ecdh_minimum_strength();
+    test_tls13_server_key_share_rejects_forced_weak_group();
     test_tls13_client_key_share_writer_propagates_missing_key();
     test_tls13_ec_peer_key_import_rejects_invalid_point();
     test_tls13_ffdhe_clienthello_rejects_out_of_range_peer_value();

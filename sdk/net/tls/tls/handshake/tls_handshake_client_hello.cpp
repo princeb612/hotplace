@@ -775,11 +775,28 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
     __try2 {
         auto session = get_session();
         auto& protection = session->get_tls_protection();
+        // RFC 8996 §§4–5: TLS 1.0/1.1 Hello versions are forbidden. When
+        // supported_versions is present, TLS ClientHello.legacy_version MUST
+        // additionally be 0x0303. Apply the same TLS Hello semantics to QUIC;
+        // DTLS has a separate version encoding. Keep the record-layer version
+        // independent because RFC 8996 permits any { 0x03, XX } value there.
+        const bool tls_transport =
+            (session_type_t::tls == session->get_type()) || (session_type_t::quic == session->get_type()) || (session_type_t::quic2 == session->get_type());
+        auto ext_supported_versions = get_extensions().get(tls_extension_type_t::supported_versions);
+        const bool deprecated_legacy_version = (nullptr != ext_supported_versions) ? (tls1_2 != _version) : ((tls1_0 == _version) || (tls1_1 == _version));
+        if ((from_client == dir) && (tls_io_operation_t::read == opdir) && tls_transport && deprecated_legacy_version) {
+            session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::protocol_version);
+            session->reset_session_status();
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
+
         if (_reject_renegotiation && (tls_io_operation_t::read == opdir)) {
             _reject_renegotiation = false;
             session->push_alert(dir, tls_alertlevel_t::warning, tls_alertdesc_t::no_renegotiation);
             __leave2;
         }
+
         original_flow = protection.get_flow();
         auto& secrets = protection.get_secrets();
         auto tlsadvisor = tls_advisor::get_instance();

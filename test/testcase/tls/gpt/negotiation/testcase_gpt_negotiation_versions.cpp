@@ -325,6 +325,129 @@ static void test_supported_versions_unknown_and_legacy_fallback() {
     _test_case.assert(tls1_2 == selected, __FUNCTION__, "fall back to TLS 1.2 when supported_versions is absent");
 }
 
+static void test_tls_client_hello_legacy_version_with_supported_versions() {
+    // Scenario: a TLS ClientHello advertises supported_versions but uses a deprecated legacy_version.
+    // Action: offer TLS 1.2 only or TLS 1.2/1.3 with legacy_version 0x0301 or 0x0302.
+    // Expected: reject each peer message with exactly one fatal protocol_version alert.
+    _test_case.begin("ClientHello supported_versions requires TLS 1.2 legacy_version");
+
+    const uint16 deprecated_legacy_versions[] = {0x0301, 0x0302};
+    const tls_version_t offered_max_versions[] = {tls1_2, tls1_3};
+    for (const auto legacy_version : deprecated_legacy_versions) {
+        for (const auto max_version : offered_max_versions) {
+            tls_session client_session;
+            tls_session server_session;
+            server_session.set_type(session_type_t::tls);
+            binary_t client_hello;
+
+            return_t ret = test_client_supportedversion_clienthello(&client_session, tls1_2, tls1_3, client_hello);
+            _test_case.test(ret, __FUNCTION__, "construct a ClientHello with supported_versions");
+            if (errorcode_t::success != ret) {
+                continue;
+            }
+
+            const binary_t offered_versions = (tls1_2 == max_version) ? binary_t{0x03, 0x03} : binary_t{0x03, 0x04, 0x03, 0x03};
+            const bool versions_rewritten = test_rewrite_client_hello_supported_versions(client_hello, static_cast<uint8>(offered_versions.size()), offered_versions);
+            _test_case.assert(versions_rewritten, __FUNCTION__, "set supported_versions offer");
+            if (false == versions_rewritten) {
+                continue;
+            }
+
+            const bool rewritten = test_replace_wire_bytes(client_hello, 9, binary_t{static_cast<byte_t>(legacy_version >> 8), static_cast<byte_t>(legacy_version)});
+            _test_case.assert(rewritten, __FUNCTION__, "rewrite ClientHello.legacy_version");
+            if (false == rewritten) {
+                continue;
+            }
+
+            tls_records records;
+            ret = records.read(&server_session, from_client, client_hello);
+            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject deprecated ClientHello.legacy_version");
+
+            std::set<tls_alertdesc_t> fatal_alerts;
+            const size_t fatal_count = test_collect_fatal_alerts(server_session, from_client, fatal_alerts);
+            _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert");
+            _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                              "use protocol_version for deprecated ClientHello.legacy_version");
+            _test_case.assert(0 == server_session.get_session_status(), __FUNCTION__, "terminate the rejected ClientHello handshake");
+        }
+    }
+}
+
+static void test_tls_client_hello_legacy_version_without_supported_versions() {
+    // Scenario: a legacy TLS ClientHello omits supported_versions and carries a deprecated protocol version.
+    // Action: send legacy_version 0x0301 or 0x0302 without the extension.
+    // Expected: reject each peer message with exactly one fatal protocol_version alert.
+    _test_case.begin("ClientHello without supported_versions rejects deprecated legacy_version");
+
+    const uint16 deprecated_legacy_versions[] = {0x0301, 0x0302};
+    for (const auto legacy_version : deprecated_legacy_versions) {
+        tls_session client_session;
+        tls_session server_session;
+        server_session.set_type(session_type_t::tls);
+        binary_t client_hello;
+
+        return_t ret = test_client_supportedversion_clienthello(&client_session, tls1_2, tls1_3, client_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a ClientHello before removing supported_versions");
+        if (errorcode_t::success != ret) {
+            continue;
+        }
+
+        const bool removed = test_remove_client_hello_supported_versions(client_hello);
+        _test_case.assert(removed, __FUNCTION__, "remove supported_versions extension");
+        if (false == removed) {
+            continue;
+        }
+
+        const bool rewritten = test_replace_wire_bytes(client_hello, 9, binary_t{static_cast<byte_t>(legacy_version >> 8), static_cast<byte_t>(legacy_version)});
+        _test_case.assert(rewritten, __FUNCTION__, "rewrite ClientHello.legacy_version");
+        if (false == rewritten) {
+            continue;
+        }
+
+        tls_records records;
+        ret = records.read(&server_session, from_client, client_hello);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject deprecated legacy_version without supported_versions");
+
+        std::set<tls_alertdesc_t> fatal_alerts;
+        const size_t fatal_count = test_collect_fatal_alerts(server_session, from_client, fatal_alerts);
+        _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert");
+        _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                          "use protocol_version for deprecated legacy_version without supported_versions");
+        _test_case.assert(0 == server_session.get_session_status(), __FUNCTION__, "terminate the rejected ClientHello handshake");
+    }
+}
+
+static void test_tls_client_hello_record_version_compatibility() {
+    // Scenario: a valid TLS ClientHello is carried in a record with any { 0x03, XX } legacy version.
+    // Action: vary only the TLS record-layer version while keeping ClientHello.legacy_version at 0x0303.
+    // Expected: accept the record framing independently of the deprecated-protocol check.
+    _test_case.begin("TLS ClientHello accepts any 0x03xx record-layer version");
+
+    const uint16 record_versions[] = {0x0300, 0x0301, 0x0302, 0x03ff};
+    for (const auto record_version : record_versions) {
+        tls_session client_session;
+        tls_session server_session;
+        server_session.set_type(session_type_t::tls);
+        binary_t client_hello;
+
+        return_t ret = test_client_supportedversion_clienthello(&client_session, tls1_2, tls1_3, client_hello);
+        _test_case.test(ret, __FUNCTION__, "construct a valid TLS ClientHello");
+        if (errorcode_t::success != ret) {
+            continue;
+        }
+
+        const bool rewritten = test_replace_wire_bytes(client_hello, 1, binary_t{static_cast<byte_t>(record_version >> 8), static_cast<byte_t>(record_version)});
+        _test_case.assert(rewritten, __FUNCTION__, "rewrite TLS record-layer legacy_version");
+        if (false == rewritten) {
+            continue;
+        }
+
+        tls_records records;
+        ret = records.read(&server_session, from_client, client_hello);
+        _test_case.test(ret, __FUNCTION__, "accept a 0x03xx record-layer version with a TLS 1.2 ClientHello legacy_version");
+    }
+}
+
 static void test_tls_deprecated_versions_are_not_selected() {
     // Expected: TLS 1.0 and TLS 1.1 remain unavailable while TLS 1.2 and TLS 1.3 remain selectable.
     // Scenario: peers offer TLS 1.0/1.1, either through supported_versions or
@@ -334,28 +457,37 @@ static void test_tls_deprecated_versions_are_not_selected() {
     _test_case.begin("TLS 1.0 and TLS 1.1 are excluded from negotiation");
 
     {
-        tls_session client;
-        tls_session server;
-        binary_t server_hello;
-        return_t ret = test_build_tls12_serverhello(client, server, tls1_2, tls1_3, server_hello);
-        _test_case.test(ret, __FUNCTION__, "construct a legacy ServerHello for client-side version validation");
-        if (errorcode_t::success == ret) {
-            // Model a legacy ClientHello whose only offered protocol version was TLS 1.1.
+        const uint16 deprecated_versions[] = {0x0301, 0x0302};
+        const tls_version_t offered_versions[] = {tls1_0, tls1_1};
+        for (size_t i = 0; i < sizeof(deprecated_versions) / sizeof(deprecated_versions[0]); ++i) {
+            tls_session client;
+            tls_session server;
+            binary_t server_hello;
+            return_t ret = test_build_tls12_serverhello(client, server, tls1_2, tls1_3, server_hello);
+            _test_case.test(ret, __FUNCTION__, "construct a legacy ServerHello for client-side version validation");
+            if (errorcode_t::success != ret) {
+                continue;
+            }
+
+            // Model a legacy ClientHello whose only offered protocol version was deprecated.
             auto& client_context = client.get_tls_protection().get_protection_context();
             client_context.clear_supported_versions();
-            client_context.add_supported_version(tls1_1);
-            const bool rewritten = test_replace_wire_bytes(server_hello, 9, binary_t{0x03, 0x02});
-            _test_case.assert(rewritten, __FUNCTION__, "rewrite the legacy ServerHello version field with binary_stream");
-            if (rewritten) {
-                tls_records records;
-                ret = records.read(&client, from_server, server_hello);
-                _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject TLS 1.1 in a legacy ServerHello");
-                std::set<tls_alertdesc_t> fatal_alerts;
-                size_t fatal_count = test_collect_fatal_alerts(client, from_server, fatal_alerts);
-                _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert for a deprecated ServerHello version");
-                _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
-                                  "use protocol_version for a deprecated ServerHello selection");
+            client_context.add_supported_version(offered_versions[i]);
+            const bool rewritten =
+                test_replace_wire_bytes(server_hello, 9, binary_t{static_cast<byte_t>(deprecated_versions[i] >> 8), static_cast<byte_t>(deprecated_versions[i])});
+            _test_case.assert(rewritten, __FUNCTION__, "rewrite the legacy ServerHello version field");
+            if (false == rewritten) {
+                continue;
             }
+
+            tls_records records;
+            ret = records.read(&client, from_server, server_hello);
+            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject a deprecated legacy ServerHello version");
+            std::set<tls_alertdesc_t> fatal_alerts;
+            const size_t fatal_count = test_collect_fatal_alerts(client, from_server, fatal_alerts);
+            _test_case.assert(1 == fatal_count, __FUNCTION__, "queue exactly one fatal alert for a deprecated ServerHello version");
+            _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                              "use protocol_version for a deprecated ServerHello selection");
         }
     }
 
@@ -410,10 +542,20 @@ static void test_tls_deprecated_versions_are_not_selected() {
     }
 
     {
-        auto suite_hint = tls_advisor::get_instance()->hintof_cipher_suite(0x0035);
-        _test_case.assert((nullptr != suite_hint) && (tls1_0 == suite_hint->spec), __FUNCTION__, "identify TLS_RSA_WITH_AES_256_CBC_SHA as a TLS 1.0 suite");
-        if (nullptr != suite_hint) {
-            _test_case.assert(0 == (suite_hint->flags & tls_flag_support), __FUNCTION__, "keep the legacy TLS 1.0 cipher suite outside the supported selector set");
+        auto disabled_suite = tls_advisor::get_instance()->hintof_cipher_suite(0x0035);
+        _test_case.assert((nullptr != disabled_suite) && (tls1_0 == disabled_suite->spec), __FUNCTION__, "identify TLS_RSA_WITH_AES_256_CBC_SHA as a TLS 1.0 suite");
+        if (nullptr != disabled_suite) {
+            _test_case.assert(0 == (disabled_suite->flags & tls_flag_support), __FUNCTION__, "keep the disabled TLS 1.0 suite outside the supported selector set");
+        }
+
+        const uint16 tls10_era_supported_suites[] = {0xc013, 0xc014};
+        for (const auto suite : tls10_era_supported_suites) {
+            auto suite_hint = tls_advisor::get_instance()->hintof_cipher_suite(suite);
+            _test_case.assert((nullptr != suite_hint) && (tls1_0 == suite_hint->spec), __FUNCTION__, "identify a TLS 1.0-era ECDHE_RSA AES-CBC suite");
+            if (nullptr != suite_hint) {
+                _test_case.assert(0 != (suite_hint->flags & tls_flag_support), __FUNCTION__,
+                                  "retain the suite's independent support flag; version eligibility is enforced by the selector");
+            }
         }
     }
 
@@ -475,13 +617,12 @@ static void test_tls_deprecated_versions_are_not_selected() {
                 if (rewritten) {
                     tls_records records;
                     ret = records.read(&server, from_client, client_hello);
-                    _test_case.test(ret, __FUNCTION__, "parse the TLS 1.1 legacy-version offer");
-                    if (errorcode_t::success == ret) {
-                        uint16 cipher_suite = 0;
-                        tls_version_t selected_version = tls_version_t{};
-                        ret = server.get_tls_protection().negotiate(&server, tls1_0, tls1_3, cipher_suite, selected_version);
-                        _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "legacy TLS 1.1 offer cannot select TLS 1.0/1.1");
-                    }
+                    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject TLS 1.1 legacy ClientHello during parsing");
+                    std::set<tls_alertdesc_t> fatal_alerts;
+                    const size_t fatal_alert_count = test_collect_fatal_alerts(server, from_client, fatal_alerts);
+                    _test_case.assert(1 == fatal_alert_count, __FUNCTION__, "queue exactly one fatal alert for a deprecated legacy ClientHello");
+                    _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
+                                      "send protocol_version for a deprecated legacy ClientHello");
                 }
             }
         }
@@ -773,29 +914,22 @@ static void test_legacy_version_fallback_respects_peer_offer() {
 
         tls_records incoming;
         ret = incoming.read(&server, from_client, client_hello);
-        _test_case.test(ret, __FUNCTION__, "parse ClientHello with legacy version only");
-        if (errorcode_t::success != ret) {
-            return;
-        }
-
         if (expect_success) {
+            _test_case.test(ret, __FUNCTION__, "parse ClientHello with a higher legacy version and no supported_versions");
+            if (errorcode_t::success != ret) {
+                return;
+            }
             tls_version_t selected_version = tls_version_t{};
             ret = test_client_supportedversion_serverhello(&server, tls1_2, tls1_3, selected_version);
             _test_case.test(ret, __FUNCTION__, "negotiate from capped legacy version offer");
             _test_case.assert(tls1_2 == selected_version, __FUNCTION__, "cap legacy_version 0x0304 at TLS 1.2 when supported_versions is absent");
         } else {
-            tls_handshake* server_hello = nullptr;
-            ret = tls_composer::construct_server_hello(&server_hello, &server, nullptr, tls1_2, tls1_3);
-            if (server_hello) {
-                server_hello->release();
-            }
-            _test_case.assert(errorcode_t::low_version == ret, __FUNCTION__, "do not select TLS 1.2 above a TLS 1.1 legacy offer");
-
+            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject TLS 1.1 legacy ClientHello during parsing");
             std::set<tls_alertdesc_t> fatal_alerts;
-            size_t fatal_alert_count = test_collect_fatal_alerts(server, from_server, fatal_alerts);
-            _test_case.assert(1 == fatal_alert_count, __FUNCTION__, "queue exactly one fatal alert for a lower legacy offer");
+            const size_t fatal_alert_count = test_collect_fatal_alerts(server, from_client, fatal_alerts);
+            _test_case.assert(1 == fatal_alert_count, __FUNCTION__, "queue exactly one fatal alert for a deprecated legacy ClientHello");
             _test_case.assert(fatal_alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::protocol_version}, __FUNCTION__,
-                              "send protocol_version when the legacy offer is below the supported range");
+                              "send protocol_version for a deprecated legacy ClientHello");
         }
     };
 
@@ -958,6 +1092,9 @@ void testcase_gpt_negotiation_versions_before_selection() {
     // Validate wire-vector shape first, then supported-version policy and fallback boundaries.
     test_supported_versions_negative_paths();
     test_supported_versions_unknown_and_legacy_fallback();
+    test_tls_client_hello_legacy_version_with_supported_versions();
+    test_tls_client_hello_legacy_version_without_supported_versions();
+    test_tls_client_hello_record_version_compatibility();
     test_tls_deprecated_versions_are_not_selected();
     test_dtls_deprecated_versions_are_not_selected();
     test_common_version_without_cipher_suite_remains_handshake_failure();

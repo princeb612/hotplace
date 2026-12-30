@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1158                    │
-│ Source base : Revision 1158                  │
+│ Edition 3 · Revision 1164                    │
+│ Source base : Revision 1164                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -219,7 +219,19 @@ close Multiplexer and release context
 
 A Session may remain alive while callback, queue, or I/O references are outstanding. Shutdown transfers manager references into a Context-owned retirement batch and begins retirement before waiting for TLS-accept workers; disconnect callbacks and socket-context retirement occur only after the accept boundary is quiescent. The batch remains the independent owner across close retries. Windows IOCP completion draining and Linux epoll operation-pin draining follow their respective backend lifetimes. Windows IOCP has a specific late-Producer drain rule. Worker creation is asynchronous, so a Producer may be created before shutdown but enter its Multiplexer Event Loop only after `request_shutdown()`. Shutdown closes admission for new operation leases and bindings, but an IOCP Event Loop may still enter while an already-submitted operation lease remains outstanding. This lets that late Producer consume queued completions. Once the final operation lease is released, drain-only Event Loop admission closes. The Server keeps Producers alive while submitted completions remain; if pending completions exist with no active Producer, the close path returns an error and retains the Server/Multiplexer context rather than treating the drain as complete.
 
-## 8. Related topics
+## 8. Reopen and restart boundary
+
+A network_multiplexer_context_t belongs to one successful open() call. close() is the terminal operation for that Context: on success it closes the Multiplexer, releases the retained server-socket reference, invalidates the signature, and destroys the Context. The caller must not use the handle after successful close. The next server lifecycle must obtain a fresh Context through a new open() call.
+
+Close can be retryable. If a listener close, Worker drain, TLS-Accept cleanup, outstanding I/O drain, or final Multiplexer close fails, close() returns before destroying the Context. The caller must preserve the same handle and retry close; discarding the handle loses the only caller-side route to finish teardown. Do not start a replacement listener while the previous Context is still live unless the application explicitly supports and safely isolates both contexts.
+
+The socket adapter has a separate per-scheme ownership map. `startup()` registers one socket for the masked scheme and rejects a duplicate; `shutdown()` releases and erases the adapter-owned reference. A live Network Server Context retains its own server-socket reference, so adapter shutdown is not a substitute for Context close.
+
+At Source Basis Revision 1164, the HTTP wrapper has an additional ownership boundary. `http_server::startup_server()` stores a Context handle only after `network_server::open()` succeeds, while `open()` can return an error together with a non-null handle when its rollback close cannot complete. `http_server::shutdown_server()` calls `close()` for each stored handle but does not inspect the individual return values before clearing the handle vector; `http_server::shutdown()` then proceeds with adapter shutdown. Consequently, the wrapper does not preserve a Context handle for retry when either failed-open rollback or failed close leaves the Context alive. Callers of the Network Server API must retain every non-null handle returned by `open()`, including on failure, and retain a handle whenever `close()` returns before successful teardown. The same handle is the retry target; a successful close destroys it.
+
+These statements describe the implementation at the stated source revision. They do not compare reboot states or assert an applet regression cause.
+
+## 9. Related topics
 
 - [Network server execution model](network-server-model.md) — accept, worker and shutdown flow.
 - [Network Session](network_session.md) — Session queues, peer identity and lifetime.

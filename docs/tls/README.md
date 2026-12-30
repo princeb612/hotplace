@@ -1,7 +1,7 @@
 # TLS
 
-> Edition 2 · Revision 1156  
-> Source base : Revision 1162
+> Edition 2 · Revision 1164  
+> Source base : Revision 1164
 > Documented with GPT-6 — concepts, learning & examples
 
 ## Context
@@ -421,6 +421,8 @@ This is important because TLS 1.3 moves much of the negotiation surface into ext
 
 `protection_context` stores the offered/available cryptographic parameters and performs selection.
 
+For TLS 1.2 server cipher-suite selection, the eligible peer-offered suites are filtered by local support and version; certificate-authenticated suites must also match the available server identity and the peer's signature_algorithms offer. Compatible ECDHE AES-256-GCM suites are preferred; otherwise, an offered and compatible `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` is selected ahead of weaker suites. The equal-strength ECDHE-ECDSA AES-128-GCM suite keeps its relative peer-offer order. The server never selects an unoffered suite or forces RSA when the offered signature algorithms and available identity do not support it. TLS 1.3 selection retains peer-offer order, including the separate external-PSK hash constraint.
+
 ```text
 ClientHello
    ├── cipher suites
@@ -438,7 +440,7 @@ ClientHello
 
 The result feeds `tls_protection`, which then uses the selected version, cipher suite, hash, and key-exchange material to establish cryptographic state.
 
-TLS 1.3 server certificate selection is a separate decision from cipher-suite and key-share selection. The server follows the peer's `signature_algorithms` order, finds a compatible registered signing key and its matching leaf certificate, and pins the resulting identity to the Session. The Certificate and CertificateVerify messages reuse that same certificate, key, and SignatureScheme:
+TLS 1.3 server certificate selection is a separate decision from cipher-suite and key-share selection. The server follows the peer's `signature_algorithms` order, finds a compatible registered signing key and its matching leaf certificate, and pins the resulting identity to the Session. For both TLS 1.2 and TLS 1.3 server authentication, RSA and RSASSA-PSS leaf keys must have a modulus of at least 2048 bits: undersized candidates are skipped during identity selection, and the Certificate writer checks the leaf public key again immediately before DER serialization. This RSA-specific floor does not apply to ECDSA, EdDSA, or other non-RSA key types. The Certificate and CertificateVerify messages reuse that same certificate, key, and SignatureScheme:
 
 ```text
 ClientHello.signature_algorithms (peer order)
@@ -462,7 +464,7 @@ The certificate-chain signature policy is a separate filter. `signature_algorith
 
 ### Version eligibility: from offer to selected ServerHello
 
-The version identifier table is a catalogue, while its support flag controls ordinary eligibility. TLS 1.0/1.1 and DTLS 1.0/1.1 remain recognizable identifiers but are not eligible for normal advertisement or selection. The negotiation path also applies a minimum TLS specification level of 1.2, so an explicit range beginning at 1.0 or 1.1 cannot lower the effective floor.
+The version identifier table is a catalogue, while its support flag controls ordinary eligibility. TLS 1.0/1.1 and DTLS 1.0/1.1 remain recognizable identifiers but are not eligible for normal advertisement or selection. The negotiation path also applies a minimum TLS specification level of 1.2, so an explicit range beginning at 1.0 or 1.1 cannot lower the effective floor. When a TLS ClientHello includes `supported_versions`, its `legacy_version` must independently be `0x0303`, regardless of the modern versions offered in the extension. When the extension is absent, `legacy_version` values `0x0301` and `0x0302` are still rejected with fatal `protocol_version`; extension absence does not permit TLS 1.0/1.1. These handshake-field checks do not constrain the TLS record header: RFC 8996 permits any `0x03xx` legacy record version for a ClientHello. QUIC carries the same TLS ClientHello semantics without a TLS record header, while DTLS uses its separate version encoding.
 
 ```text
 ClientHello version offer
@@ -816,6 +818,12 @@ is the selected group's share already present?
 ```
 
 The PQC/hybrid choice belongs to the key-exchange group and key-share layer, not to the TLS cipher-suite name. After the group produces the shared secret, TLS 1.3 uses the negotiated hash and transcript context in its normal key schedule. Local provider/capability filtering and the HRR retry group are part of the implementation decision, not merely a peer-offer preference.
+
+### ECDH group strength floor
+
+RFC 9325 §4.5 requires TLS and DTLS implementations not to negotiate ECDH groups below 224 bits. The group registry marks the legacy 163-, 160-, 192-, and 193-bit curves as unavailable, so the same capability boundary applies to default TLS/DTLS `supported_groups` offers, explicit local group configuration, server mutual-group selection, and TLS 1.3/DTLS 1.3 `key_share` generation. Curves at exactly 224 bits, including `secp224k1` and `secp224r1`, remain eligible. The separate OpenSSL socket adapter does not use the Trial group policy; its checked `openssl_tls_context::set_group_list_checked()` path independently rejects registered sub-224-bit ECDHE names and curve aliases before applying an explicit `SSL_CTX` group list. This is a policy floor rather than a backend capability guarantee: OpenSSL may reject a 224-bit curve if that build does not implement it, while the adapter itself does not classify it as too weak. This ECDH rule does not disable finite-field FFDHE groups or unrelated PQC groups.
+
+The server also validates the group selected by a peer in ServerHello or HelloRetryRequest against the local supported-group registry. A peer cannot bypass the minimum by sending a low-strength key share or selecting a low-strength retry group.
 
 ### TLS 1.2 renegotiation
 

@@ -89,3 +89,16 @@ The recorded curl trace contains an HTTP/2 request for `/` and a `:status: 200` 
 - [HTTP/1.1 server](../httpserver1/README.md) — related applet using `http_server` with HTTP/1.1.
 - [TLS server](../tlsserver/README.md) — secure transport integration before HTTP.
 - [Network server](../../../sdk/net/server/README.md), [HTTP](../../../sdk/net/http/README.md), and [TLS/DTLS/QUIC](../../../sdk/net/tls/README.md) — underlying implementation layers.
+
+
+## 5. References
+
+- [HTTP server SDK](../../../sdk/net/http/README.md).
+- [Network Server SDK](../../../sdk/net/server/README.md).
+- [HTTP/2 testcase group](../../testcase/net/http/README.md).
+- [Applet integration overview](../README.md).
+
+## 6. Developer Notes
+
+- Record the selected socket adapter, HTTP/2 peer implementation, TLS/certificate configuration, OS/backend, and source revision with each interoperability result.
+- Keep historical curl/browser traces distinct from a newly executed release-restart result.

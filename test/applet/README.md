@@ -2,10 +2,10 @@
 
 ```text
 hotplace source-tree documentation
-Edition 1 · Revision 1106
-Source base : Revision 1132
+Edition 1 · Revision 1164
+Source base : Revision 1164
 Documented with GPT-6
-Documentation scope: runnable integration examples
+— source structure, implementation & tests
 ```
 
 # Test applets
@@ -33,7 +33,7 @@ The source comments identify the main stream-server progression as `tcpserver1 �
 
 The stream progression moves from direct multiplexer handling to the shared server/session abstraction, then adds TLS and HTTP. The datagram progression moves from direct UDP handling to `network_server`, then adds DTLS.
 
-For a source-level comparison of how integration responsibilities move across `tcpserver1`, `tcpserver2`, `tlsserver`, `httpserver1`, and `httpserver2`, see [Server integration evolution](integration-evolution.md). It also briefly compares the UDP/DTLS side branch.
+For a source-level comparison of how integration responsibilities move across `tcpserver1`, `tcpserver2`, `tlsserver`, `httpserver1`, and `httpserver2`, see [Server integration evolution](../../review/integration-evolution.md). It also briefly compares the UDP/DTLS side branch.
 
 ### Shared transport and protocol layers
 
@@ -67,3 +67,18 @@ The retained artifacts describe specific client, adapter, certificate, protocol,
 - [`sdk/net/http`](../../sdk/net/http/README.md) — HTTP server, HTTP/1.1, HTTP/2, routing, and message handling.
 - [`test/testcase`](../testcase/README.md) — automated component and protocol testcase programs.
 - [`etc/cert`](../../etc/cert/README.md) — certificate and key fixtures used by applicable applets.
+
+
+## 5. References
+
+- [Server integration evolution](../../review/integration-evolution.md) — cross-applet architecture and integration-boundary comparison.
+- RFC 9112 — HTTP/1.1 message syntax and routing.
+- RFC 9113 — HTTP/2.
+- RFC 8446 — TLS 1.3.
+- RFC 9147 — DTLS 1.3.
+
+## 6. Developer Notes
+
+- Treat the applet progression as an integration-boundary map, not as proof that every downstream applet inherits the behavior of an upstream one.
+- Record adapter selection, OS/backend, peer implementation, certificate profile, and exact source revision with every interoperability result.
+- Keep historical capture evidence separate from newly executed interoperability results.

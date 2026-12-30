@@ -33,6 +33,12 @@ constexpr char constexpr_group[] = "group";
 constexpr char constexpr_pubkey_len[] = "public key len";
 constexpr char constexpr_pubkey[] = "public key";
 
+static bool tls_group_is_supported_for_key_exchange(tls_group_t group) {
+    auto advisor = crypto_advisor::get_instance();
+    auto hint = advisor->hintof_tls_group(group);
+    return (nullptr != hint) && (0 != (tls_flag_support & hint->flags));
+}
+
 // Passive capture cannot perform the private-key-dependent hybrid decapsulation,
 // but it can still validate the classical public component carried in the share.
 static return_t validate_passive_hybrid_share(const hint_group_t* hint, const binary_t& share) {
@@ -77,6 +83,11 @@ return_t tls_extension_key_share::add(tls_group_t group, tls_direction_t dir) {
         } else {
             privkid = KID_TLS_SERVERHELLO_KEYSHARE_PRIVATE;
             pubkid = KID_TLS_SERVERHELLO_KEYSHARE_PUBLIC;
+        }
+
+        if (false == tls_group_is_supported_for_key_exchange(group)) {
+            ret = errorcode_t::not_supported;
+            __leave2;
         }
 
         auto& protection = session->get_tls_protection();
@@ -382,6 +393,11 @@ return_t tls_extension_client_key_share::do_write_body(tls_direction_t dir, bina
             if (errorcode_t::success != ret) {
                 return;
             }
+            if (false == tls_group_is_supported_for_key_exchange(group)) {
+                ret = errorcode_t::not_supported;
+                return;
+            }
+
             binary_t pubkey;
 
             crypto_keyexchange keyexchange;
@@ -486,7 +502,8 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
             });
 
             if (false == group_only) {
-                if (false == is_offered_sg || false == is_offered_ks || (nullptr == hint)) {
+                if (false == is_offered_sg || false == is_offered_ks || (nullptr == hint) ||
+                    false == tls_group_is_supported_for_key_exchange(static_cast<tls_group_t>(group))) {
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
                     session->reset_session_status();
                     ret = errorcode_t::handshake_failure;
@@ -585,7 +602,7 @@ return_t tls_extension_server_key_share::do_read_body(tls_direction_t dir, const
                     });
                 }
 #endif
-                if (false == is_offered_sg || is_offered_ks || (nullptr == hint)) {
+                if (false == is_offered_sg || is_offered_ks || (nullptr == hint) || false == tls_group_is_supported_for_key_exchange(static_cast<tls_group_t>(group))) {
                     session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
                     session->reset_session_status();
                     ret = errorcode_t::handshake_failure;
@@ -634,6 +651,12 @@ return_t tls_extension_server_key_share::do_write_body(tls_direction_t dir, bina
         t_enum_type<tls_group_t> etgroup_enforced(group_enforced);
         auto supported_group = protection_context.get0_supported_group();
         auto group = (etgroup_enforced != tls_group_t::unknown) ? etgroup_enforced : supported_group;
+        if ((tls_group_t::unknown != group) && (false == tls_group_is_supported_for_key_exchange(group))) {
+            session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::handshake_failure);
+            session->reset_session_status();
+            ret = errorcode_t::handshake_failure;
+            __leave2_trace(ret);
+        }
         auto hint_group = advisor->hintof_tls_group(group);
         bool correct_group = true;
         bool iskindof_mlkem = false;

@@ -76,3 +76,9 @@ Send application data after the handshake to observe the echo behavior. These ar
 ## 5. References
 
 - RFC 6347 — Datagram Transport Layer Security (DTLS) 1.2.
+
+
+## 6. Developer Notes
+
+- Record the DTLS peer implementation, adapter selection, certificate/profile, datagram settings, OS/backend, and source revision with each interoperability result.
+- Distinguish a recorded packet-capture experiment from a newly executed restart/interoperability result.

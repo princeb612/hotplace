@@ -104,6 +104,9 @@ tls_session* tls_session::duplicate(tls_session_copy_t type) const {
 }
 
 tls_session::~tls_session() {
+    // A peer can close while a negotiated extension is still queued for a
+    // server flight. Release those session-owned references on every exit.
+    clear_scheduled_extensions();
     clear_tls13_client_signature_identity();
     clear_tls13_server_signature_identity();
     secure_clear_tls13_ticket_psks(_pending_tls13_resumption_tickets);

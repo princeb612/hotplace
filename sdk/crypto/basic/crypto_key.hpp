@@ -212,6 +212,10 @@ class HOTPLACE_CRYPTO_API crypto_key {
      * @brief Append a key entry.
      * @details Entries sharing a KID are retained, including different NIDs and explicit duplicates.
      *          Call remove_nid() before adding when same-KID/same-NID replacement is required.
+     *          The const-reference overload always copies the object and acquires independent OpenSSL references;
+     *          its up_ref argument is retained for compatibility and does not change that behavior.
+     *          The rvalue overload copies and preserves the source when up_ref is true, and moves the object
+     *          into the key store when up_ref is false.
      * @param[in] key - (crypto_key_object)
      * @param[in] up_ref - (bool optional) false by default
      * @return error code (see error.hpp)
@@ -219,7 +223,9 @@ class HOTPLACE_CRYPTO_API crypto_key {
     return_t add(const crypto_key_object& key, bool up_ref = false);
     return_t add(crypto_key_object&& key, bool up_ref = false);
     /**
-     * @brief add
+     * @brief Add an OpenSSL key pointer.
+     * @details The key store acquires its own reference; the caller retains the reference passed in.
+     *          The up_ref argument is retained for compatibility and does not change this behavior.
      * @param[in] key - (EVP_PKEY*)
      * @param[in] kid - (const char* optional)
      * @param[in] up_ref - (bool optional) false by default
@@ -227,7 +233,9 @@ class HOTPLACE_CRYPTO_API crypto_key {
      */
     return_t add(EVP_PKEY* key, const char* kid = nullptr, bool up_ref = false);
     /**
-     * @brief add
+     * @brief Add an OpenSSL key pointer with an explicit usage.
+     * @details The key store acquires its own reference; the caller retains the reference passed in.
+     *          The up_ref argument is retained for compatibility and does not change this behavior.
      * @param[in] key - (EVP_PKEY*)
      * @param[in] kid - (const char* optional)
      * @param[in] use - (crypto_use_t optional) crypto_use_t::use_any

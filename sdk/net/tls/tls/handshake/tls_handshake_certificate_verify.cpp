@@ -235,6 +235,26 @@ return_t tls_handshake_certificate_verify::verify_certverify(const EVP_PKEY* pke
             selected_context = &response_context;
         }
 
+        if (protection.is_kindof_tls1_2() && (from_client == dir)) {
+            // RFC 9155 Section 5: a server MUST abort when a client CertificateVerify
+            // uses MD5 or SHA-1. The scheme must also have been offered in the
+            // CertificateRequest and match the public key from the client certificate.
+            if (tls_advisor::get_instance()->is_deprecated_tls12_signature_scheme(scheme)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                ret = errorcode_t::bad_format;
+                __leave2;
+            }
+
+            auto advisor = crypto_advisor::get_instance();
+            hint_advisor_t key_hint;
+            advisor->hintof_pkey(pkey, key_hint);
+            if (false == selected_context->is_certificate_request_signature_algorithm_allowed(scheme, key_hint.kty, key_hint.nid, false)) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                ret = errorcode_t::bad_format;
+                __leave2;
+            }
+        }
+
         if (protection.is_kindof_tls1_3()) {
             bool has_offer = (from_client == dir) ? selected_context->has_certificate_request_signature_algorithms() : selected_context->has_signature_algorithms();
             if (false == has_offer) {

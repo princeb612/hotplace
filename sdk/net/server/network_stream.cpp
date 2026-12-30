@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <hotplace/sdk/base/basic/dump_memory.hpp>
 #include <hotplace/sdk/base/nostd/memory.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
@@ -423,11 +424,26 @@ return_t network_stream::dispatch_protocol_read(network_protocol_group* protocol
             continue;
         }
 
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                dbs << "[ns] protocol input size=" << bufstream.size() << "\n";
+                dump_memory(bufstream.data(), bufstream.size(), &dbs, 16, 2, 0, dump_notrunc);
+            });
+        }
+#endif
         if (nullptr == protocol) {
             test = protocol_group->is_kind_of(bufstream.data(), bufstream.size(), &protocol);  // reference counter ++
         } else {
             test = errorcode_t::success;
         }
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                dbs << "[ns] protocol classify result=" << (int)test << " protocol=" << (protocol ? protocol->protocol_id() : "(none)") << "\n";
+            });
+        }
+#endif
 
         if (errorcode_t::more_data == test) {
             ret = test;
@@ -443,6 +459,14 @@ return_t network_stream::dispatch_protocol_read(network_protocol_group* protocol
             parse_result = network_protocol_parse_result_t();
             network_protocol_extstate* extstate = extstate_provider ? extstate_provider->get_protocol_extstate(protocol_interpreter) : nullptr;
             test = protocol_interpreter->read_stream(&bufstream, extstate, &parse_result);
+#if defined DEBUG
+            if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                    dbs << "[ns] protocol parse result=" << (int)test << " state=" << (int)parse_result.state << " consumed=" << parse_result.consumed_size
+                        << " size=" << bufstream.size() << "\n";
+                });
+            }
+#endif
             message_size = parse_result.consumed_size;
             state = parse_result.state;
             priority = parse_result.priority;

@@ -544,6 +544,16 @@ static bool tls_certificate_matches_private_key(const EVP_PKEY* private_key, con
     return private_public_key == certificate_public_key;
 }
 
+static bool tls_server_authentication_key_size_is_acceptable(const EVP_PKEY* key, crypto_kty_t key_type) {
+    if (nullptr == key) {
+        return false;
+    }
+    if ((kty_rsa != key_type) && (kty_rsapss != key_type)) {
+        return true;
+    }
+    return EVP_PKEY_get_bits(key) >= 2048;
+}
+
 static const X509* find_tls_certificate(tls_session* session, const char* kid, const EVP_PKEY* private_key, crypto_use_t use) {
     if ((nullptr == session) || (nullptr == kid) || (nullptr == private_key)) {
         return nullptr;
@@ -604,7 +614,8 @@ static void collect_tls13_private_keys(crypto_key& keys, tls_session* session, t
 
         hint_advisor_t hint;
         advisor->hintof_pkey(pkey, hint);
-        if (false == context.is_signature_algorithm_compatible(scheme, hint.kty, hint.nid, true)) {
+        if ((false == tls_server_authentication_key_size_is_acceptable(pkey, hint.kty)) ||
+            (false == context.is_signature_algorithm_compatible(scheme, hint.kty, hint.nid, true))) {
             return;
         }
         if (1 != EVP_PKEY_up_ref(const_cast<EVP_PKEY*>(pkey))) {
@@ -1081,7 +1092,7 @@ return_t tls_advisor::select_tls12_server_signature_identity(tls_session* sessio
 
                     hint_advisor_t candidate_hint;
                     advisor->hintof_pkey(key, candidate_hint);
-                    if (candidate_hint.kty != scheme_hint->kty) {
+                    if ((candidate_hint.kty != scheme_hint->kty) || (false == tls_server_authentication_key_size_is_acceptable(key, candidate_hint.kty))) {
                         return;
                     }
 

@@ -278,7 +278,7 @@ A previously supplied aggregate ASN.1 report snapshot (not tracked as `test/test
 - [RFC 5280 — Internet X.509 Public Key Infrastructure Certificate and CRL Profile](https://www.rfc-editor.org/rfc/rfc5280)
 - [RFC 5912 — New ASN.1 Modules for the PKIX](https://www.rfc-editor.org/rfc/rfc5912)
 
-## 6. Developer Notes
+### Developer Notes
 
 The following material is retained as developer working notes rather than normative testcase procedure: a `pyasn1` scratch example, certificate DER and third-party decoder output, and reference-decoder links. The YAML field contracts used by the active vector consumers are documented under `2. How`.
 

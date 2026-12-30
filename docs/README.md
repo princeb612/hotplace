@@ -1,8 +1,8 @@
 # hotplace study
 
-**Edition 2 · Revision 1157**
+**Edition 2 · Revision 1164**
 
-> Source base : Revision 1157
+> Source base : Revision 1164
 
 Hotplace is studied by following the problems and concepts that connect its
 areas—not by reading every source directory in order. This map provides the

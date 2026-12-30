@@ -33,6 +33,10 @@ void testcase_gpt_early_data_buffer();
 void testcase_gpt_renegotiation();
 void testcase_gpt_secure_prosumer();
 void testcase_gpt_network_session_adapter();
+void testcase_gpt_server_socket_adapter_lifecycle();
+void testcase_gpt_tls_backend_cross_interop();
+void testcase_gpt_http_server_client_cross_interop();
+void testcase_gpt_http_server_builder_applet_interop();
 void testcase_gpt_loopback_tcp();
 void testcase_gpt_openssl_external_psk();
 void testcase_gpt_openssl_type33();
@@ -92,6 +96,14 @@ void testcase_gpt(test_case& tc) {
     measure("gpt.secure_prosumer", "dispatch", testcase_gpt_secure_prosumer);
     // TLS Adapter boundary: Session queue ownership, Adapter reentrancy, input errors, and close-after-flush.
     measure("gpt.network_session_adapter", "dispatch", testcase_gpt_network_session_adapter);
+    // Server TLS Adapter resource ownership without HTTP listeners or runtime clients.
+    measure("gpt.server_socket_adapter_lifecycle", "dispatch", testcase_gpt_server_socket_adapter_lifecycle);
+    // Cross OpenSSL/Trial TLS 1.3 client-server interoperability in both directions.
+    measure("gpt.tls_backend_cross_interop", "dispatch", testcase_gpt_tls_backend_cross_interop);
+    // Cross OpenSSL/Trial HTTP/1.1 server-client requests in both directions.
+    measure("gpt.http_server_client_cross_interop", "dispatch", testcase_gpt_http_server_client_cross_interop);
+    // Reproduce the httpserver1 http_server_builder, listener, callback, and adapter configuration in unittest.
+    measure("gpt.http_server_builder_applet_interop", "dispatch", testcase_gpt_http_server_builder_applet_interop);
     measure("gpt.loopback_tcp", "dispatch", testcase_gpt_loopback_tcp);
     // Independent OpenSSL TLS 1.3 external-PSK interoperability (ordinary PSK and certificate fallback).
     measure("gpt.openssl_external_psk", "dispatch", testcase_gpt_openssl_external_psk);

@@ -111,7 +111,9 @@ server_socket* server_socket_builder::build() {
                 switch (powered_by) {
                     case socket_scheme_openssl: {
                         openssl_tls_context ctx(tlscontext_flag_tls | ossl_flags, _server_cert.c_str(), _server_key.c_str());
-                        svrsocket = new openssl_tls_server_socket(new openssl_tls(&ctx));
+                        auto tls = new openssl_tls(&ctx);
+                        svrsocket = new openssl_tls_server_socket(tls);
+                        tls->release();  // Transfer the builder's initial reference to the server socket.
                         ctx.set_cipher_list(_cipher_suites.c_str());
                         if (false == _groups.empty()) {
                             return_t ret = ctx.set_group_list_checked(_groups.c_str());
@@ -133,7 +135,9 @@ server_socket* server_socket_builder::build() {
                 switch (powered_by) {
                     case socket_scheme_openssl: {
                         openssl_tls_context ctx(tlscontext_flag_dtls | ossl_flags, _server_cert.c_str(), _server_key.c_str());
-                        svrsocket = new openssl_dtls_server_socket(new openssl_tls(&ctx));
+                        auto tls = new openssl_tls(&ctx);
+                        svrsocket = new openssl_dtls_server_socket(tls);
+                        tls->release();  // Transfer the builder's initial reference to the server socket.
                         ctx.set_cipher_list(_cipher_suites.c_str());
                         if (false == _groups.empty()) {
                             return_t ret = ctx.set_group_list_checked(_groups.c_str());

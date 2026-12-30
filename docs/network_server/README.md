@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────┐
 │ hotplace study                       │
-│ Edition 2 · Revision 1158            │
-│ Source base : Revision 1158          │
+│ Edition 2 · Revision 1164            │
+│ Source base : Revision 1164          │
 │ Documented with GPT-6                │
 │ — study, reconstruction & review     │
 └──────────────────────────────────────┘

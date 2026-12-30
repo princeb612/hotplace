@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1158                    │
-│ Source base : Revision 1158                  │
+│ Edition 2 · Revision 1164                    │
+│ Source base : Revision 1164                  │
 │ Documented with GPT-6                        │
 │ — testcase inputs, procedures & verification │
 └──────────────────────────────────────────────┘
@@ -75,7 +75,7 @@ The remaining tests use inputs constructed directly in C++ rather than these two
 
 ## 3. Evidence
 
-### 3.1 Source-level coverage
+### Source-level coverage
 
 The diagrams below trace the principal source verification paths. They intentionally distinguish exact data comparisons from status-only checks and from diagnostic output.
 
@@ -198,6 +198,20 @@ capacity / RFC 9204 test input
 ```
 
 **Assertion strength:** QPACK sources include concrete encoded-byte and state assertions in the capacity/RFC paths; stream cases should be described according to their individual checks. These tests do not establish full QUIC transport or HTTP/3 interoperability.
+
+### Lifecycle verification boundary
+
+The Network testcase target is the unit-test layer for the shared server/session lifecycle. Its lifecycle groups verify internal lifecycle behavior; they do not replace applet-level interoperability checks:
+
+- `testcase_network_server_lifecycle()` exercises listener startup, TCP loopback admission, callback ordering, Session retirement, Consumer settlement, and platform-specific completion drain.
+- `testcase_network_multiplexer_lifecycle()` exercises pending-break delivery, operation-lease retirement, and UDP listener restart.
+- `testcase_network_server_worker_lifecycle()` exercises Producer/Consumer startup and shutdown, stop-signal failures, partial startup, and start-versus-close races.
+- `testcase_network_server_close_retry()` exercises retryable listener/Multiplexer close failures, exactly-once disconnect delivery, preserved retirement ownership, and resource teardown.
+- TLS-Accept shutdown and failed accepted-socket close retry are covered by the TLS-owned Network Server transport tests, not by the Network target alone.
+
+A regression report must identify the exact source HEAD and platform, and must include the complete `test-net` result when the Network Server implementation is in scope. A passing `test-tls` run is supplementary evidence; it is not a substitute for `test-net` or for restarting a runnable applet against an independent peer.
+
+At source HEAD `d9b83e030154c2d307c441b29b587d2dbe2df117`, the user supplied full `test-tls` results on Windows / MINGW64 and Linux. No `test-net` result or post-restart applet interoperability result was supplied at this HEAD, so neither is claimed here.
 
 ## 4. Relationships
 

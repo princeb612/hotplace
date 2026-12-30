@@ -396,6 +396,9 @@ void test_helloretryrequest(const char* cligroup, const char* retrygroup, tls_gr
             _test_case.assert((session_status_server_hello & session_status), __FUNCTION__, "%s session status 0x%08x", step.c_str(), session_status);
         } else {
             _test_case.ntest(ret, __FUNCTION__, "%s %s", dirstr.c_str(), step.c_str());
+            session_status = session_server.get_session_status();
+            _test_case.assert(0 != (session_status & session_status_hello_retry_request), __FUNCTION__,
+                              "server remains in HelloRetryRequest state when rejecting a second retry");
         }
 
         size_t fatal_alert_count = 0;

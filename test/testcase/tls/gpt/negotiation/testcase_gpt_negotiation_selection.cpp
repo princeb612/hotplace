@@ -754,6 +754,49 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
     run_case(0xc02b, true, tls_sigscheme_t::rsa_pss_rsae_sha256, false, "TLS 1.2 rejects ECDHE_ECDSA when only RSA-PSS/RSAE/SHA-256 was offered");
     run_case(0xc02b, false, tls_sigscheme_t::unknown, false, "TLS 1.2 rejects authenticated ECDHE_ECDSA when signature_algorithms is omitted");
 
+    const auto run_preference_case = [&](const std::list<uint16>& suites, const std::list<tls_sigscheme_t>& schemes, uint16 expected_suite, const char* label) -> void {
+        // Scenario under test: RFC 9325 TLS 1.2 server cipher-suite preference.
+        // Action: negotiate the supplied peer order against the isolated RSA/ECDSA identity store.
+        // Expected: stronger AES-256 suites win; ECDHE_RSA_AES128_GCM wins over weaker suites,
+        //           while equal-strength ECDHE_ECDSA_AES128_GCM and incompatible RSA offers retain their proper boundaries.
+        _test_case.begin(label);
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        auto& context = session.get_tls_protection().get_protection_context();
+        for (const auto& suite : suites) {
+            context.add_cipher_suite(suite);
+        }
+        context.add_supported_version(tls1_2);
+        for (const auto& scheme : schemes) {
+            context.add_signature_algorithm(scheme);
+        }
+
+        uint16 selected_suite = 0;
+        tls_version_t selected_version = tls_version_t{};
+        return_t ret = session.get_tls_protection().negotiate(&session, tls1_2, tls1_2, selected_suite, selected_version);
+        _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "negotiate a compatible offered TLS 1.2 cipher suite");
+        _test_case.assert((expected_suite == selected_suite) && (tls1_2 == selected_version), __FUNCTION__,
+                          "select the suite required by the server preference without inventing an offer");
+    };
+
+    run_preference_case({0xc027, 0xc02f}, {tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc02f, "TLS 1.2 server prefers ECDHE_RSA_AES128_GCM over an earlier weaker CBC suite");
+    run_preference_case({0xc02f, 0xc030}, {tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc030, "TLS 1.2 server prefers offered ECDHE_RSA_AES256_GCM over ECDHE_RSA_AES128_GCM");
+    run_preference_case({0xc02b, 0xc02f, 0xc027}, {tls_sigscheme_t::ecdsa_secp256r1_sha256, tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc02b,
+                        "TLS 1.2 server preserves peer order between equal-strength ECDHE AES128 GCM suites");
+    run_preference_case({0xc027, 0xc02f, 0xc02b}, {tls_sigscheme_t::ecdsa_secp256r1_sha256}, 0xc02b,
+                        "TLS 1.2 server does not force RSA when its signature scheme is incompatible");
+    {
+        cert_store_scope_t ecdsa_only_scope(certs);
+        return_t ecdsa_only_add = certs.add(ec_pkey.get(), KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
+        _test_case.test(ecdsa_only_add, __FUNCTION__, "install only an ECDSA server signing identity");
+        if (errorcode_t::success == ecdsa_only_add) {
+            run_preference_case({0xc027, 0xc02f, 0xc02b}, {tls_sigscheme_t::ecdsa_secp256r1_sha256}, 0xc02b,
+                                "TLS 1.2 server does not force RSA when only an ECDSA identity is available");
+        }
+    }
+    run_preference_case({0xc027}, {tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc027, "TLS 1.2 server does not select ECDHE_RSA_AES128_GCM when the client did not offer it");
+    run_preference_case({0xc02b, 0xc02c}, {tls_sigscheme_t::ecdsa_secp256r1_sha256}, 0xc02c, "TLS 1.2 server prefers offered ECDHE_ECDSA_AES256_GCM over AES128 GCM");
+
     {
         _test_case.begin("TLS 1.2 ServerHello composer omits unoffered renegotiation_info");
         tls_session server;

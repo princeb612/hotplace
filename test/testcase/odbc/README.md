@@ -2,8 +2,8 @@
 
 ```text
 hotplace source-tree documentation
-Edition 2 · Revision 1107
-Source base : Revision 1132
+Edition 2 · Revision 1164
+Source base : Revision 1164
 Documented with GPT-6
 — ODBC testcase scope, execution & evidence
 ```
@@ -22,7 +22,11 @@ This directory contains the configurable `test-odbc` integration sample for `sdk
 - With a non-empty connection string, the sample calls `odbc_connector::connect()`, executes `select * from <table>`, fetches records, and logs each field name and string value. It registers `dbdiag_handler` to log native error details.
 - If `--c` is absent or empty, the sample exits its test body before connecting. The database, driver, credentials, and table are external prerequisites.
 
-### Source flow
+## 3. Evidence
+
+### Source-level coverage
+
+#### Execution flow
 
 1. Register `dbdiag_handler` to log native ODBC error code, SQLSTATE, and diagnostic message.
 2. Call `odbc_connector::connect()`; continue only when the return value indicates success.
@@ -50,7 +54,7 @@ connect() -- success --> query("select * from <table>")
                              more()
 ```
 
-### Source-level limits
+#### Coverage limits
 
 - Connection and query return values gate subsequent operations.
 - Records and fields are traversed when rows are returned; a diagnostic callback is registered.
@@ -59,8 +63,6 @@ connect() -- success --> query("select * from <table>")
 - A successful process exit with an empty connection string does not demonstrate a database connection.
 
 The database, driver, credentials, and table remain external prerequisites.
-
-## 3. Evidence
 
 The user-provided Revision 1106 Windows 11 / MinGW64 CTest report recorded `test-odbc Passed 0.05 sec` in a 13-target run. This is evidence that the target completed successfully in that run; it is **not** proof of a live database query or validated result values. The source can skip the connection when `--c` is absent and has no deterministic row-value assertions.
 
@@ -72,3 +74,9 @@ The reported Ubuntu 20 / Sanitizer run included 12 passing targets but did not i
 - [`CMakeLists.txt`](CMakeLists.txt) — testcase target setup
 - [`sdk/odbc/README.md`](../../../sdk/odbc/README.md) — implementation overview
 - [`../test-report-status.md`](../test-report-status.md) — central report snapshot and its interpretation
+
+## 5. References
+
+- [ODBC implementation overview](../../../sdk/odbc/README.md).
+- [ODBC sample source](sample.cpp).
+- [Central testcase report snapshot](../test-report-status.md).

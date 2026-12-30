@@ -278,6 +278,7 @@ static return_t test_network_server_close_retries_after_consumer_signal_failure(
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
 
+#if defined _WIN32 || defined _WIN64
 static return_t test_network_server_event_loop_partial_worker_start_is_retryable() {
     network_server_shutdown_test_state state;
     network_server server;
@@ -321,6 +322,8 @@ static return_t test_network_server_event_loop_partial_worker_start_is_retryable
                     "a failed second Producer start preserves the first Worker; a later Event Loop start fills the remaining capacity and both Workers can be joined");
     return valid ? errorcode_t::success : errorcode_t::invalid_parameter;
 }
+
+#endif  // IOCP supports the multi-Producer partial-start scenario.
 
 static return_t test_network_server_consumer_partial_worker_start_is_retryable() {
     network_server_shutdown_test_state state;
@@ -688,7 +691,9 @@ void testcase_network_server_worker_lifecycle() {
     test_signalwait_threads_start_failure_is_retryable();
     test_network_server_close_retries_after_producer_signal_failure();
     test_network_server_close_retries_after_consumer_signal_failure();
+#if defined _WIN32 || defined _WIN64
     test_network_server_event_loop_partial_worker_start_is_retryable();
+#endif
     test_network_server_consumer_partial_worker_start_is_retryable();
     test_network_server_close_races_producer_start();
     test_network_server_close_races_consumer_start();

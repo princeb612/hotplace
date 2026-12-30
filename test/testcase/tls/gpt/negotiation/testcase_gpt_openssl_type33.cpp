@@ -335,7 +335,7 @@ static void test_tls13_rfc9973_openssl_client_interop() {
     // Keep the original wire-level probe above for future comparison, but do
     // not count this unsupported peer as a Trial interoperability failure.
     _test_case.begin("RFC 9973 type-33 OpenSSL peer probe (currently unsupported by stock OpenSSL 4.0.3)");
-    _test_case.test(errorcode_t::not_supported, __FUNCTION__, "OpenSSL 4.0.3 does not accept the certificate-authenticated external-PSK flight; see TLS-VG-159");
+    _test_case.test(errorcode_t::not_supported, __FUNCTION__, "stock OpenSSL 4.0.3 does not accept the certificate-authenticated external-PSK flight");
     // Keep the original executable probe reachable in source for a future
     // OpenSSL release or replacement peer that supports the RFC 9973 flight.
     if (false) {

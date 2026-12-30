@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_certificate_verify.cpp
  * @author GPT
- * @desc   TLS 1.3 CertificateVerify signature policy and verification tests; TLS 1.2 signature_algorithms compatibility coverage.
+ * @desc   TLS server Certificate identity selection, CertificateVerify signature policy, and TLS 1.2 compatibility tests.
  */
 
 #include "testcase_gpt_common.hpp"
@@ -376,6 +376,111 @@ class testable_tls_handshake_certificate_reader : public tls_handshake_certifica
     }
 };
 
+void test_tls12_certificate_verify_signature_policy() {
+    // Scenario under test: a TLS 1.2 server receives a client CertificateVerify.
+    // Action: exercise deprecated MD5/SHA-1, an unoffered scheme, a key mismatch, and an offered RSA/SHA-256 signature.
+    // Expected: reject policy violations with fatal illegal_parameter before cryptographic verification and accept the valid offered signature.
+    _test_case.begin("TLS 1.2 CertificateVerify enforces RFC 9155 and CertificateRequest offer");
+
+    EVP_PKEY_CTX_ptr keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+    EVP_PKEY_ptr pkey;
+    EVP_PKEY* generated_key = nullptr;
+    bool key_generated = (nullptr != keygen) && (1 == EVP_PKEY_keygen_init(keygen.get())) && (1 == EVP_PKEY_CTX_set_rsa_keygen_bits(keygen.get(), 2048)) &&
+                         (1 == EVP_PKEY_keygen(keygen.get(), &generated_key));
+    pkey.reset(generated_key);
+    _test_case.assert(key_generated, __FUNCTION__, "generate RSA test key");
+    if (false == key_generated) {
+        return;
+    }
+
+    const auto verify_rejected_scheme = [&](tls_sigscheme_t scheme, const char* label) -> void {
+        tls_session verifier;
+        verifier.set_type(session_type_t::tls);
+        verifier.get_tls_protection().set_tls_version(tls1_2);
+        verifier.get_tls_protection().get_protection_context().add_certificate_request_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+        testable_tls_handshake_certificate_verify handshake(&verifier);
+        return_t ret = handshake.verify_for_test(pkey.get(), from_client, scheme, binary_t{0x01});
+        _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "%s: reject before signature verification", label);
+        std::set<tls_alertdesc_t> alerts;
+        size_t count = test_collect_fatal_alerts(verifier, from_client, alerts);
+        _test_case.assert((1 == count) && (alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}), __FUNCTION__,
+                          "%s: queue exactly fatal illegal_parameter", label);
+    };
+
+    verify_rejected_scheme(tls_sigscheme_t::rsa_pkcs1_sha1, "reject RSA/SHA-1");
+    verify_rejected_scheme(tls_sigscheme_t::ecdsa_sha1, "reject ECDSA/SHA-1");
+    verify_rejected_scheme(static_cast<tls_sigscheme_t>(0x0101), "reject RSA/MD5");
+    verify_rejected_scheme(tls_sigscheme_t::rsa_pkcs1_sha384, "reject a scheme not offered in CertificateRequest");
+    verify_rejected_scheme(tls_sigscheme_t::ecdsa_secp256r1_sha256, "reject a scheme incompatible with the RSA certificate key");
+
+    // RFC 9155 applies to DTLS 1.2 as well as TLS 1.2.
+    {
+        tls_session verifier;
+        verifier.set_type(session_type_t::dtls);
+        verifier.get_tls_protection().set_tls_version(dtls1_2);
+        verifier.get_tls_protection().get_protection_context().add_certificate_request_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+        testable_tls_handshake_certificate_verify handshake(&verifier);
+        return_t ret = handshake.verify_for_test(pkey.get(), from_client, tls_sigscheme_t::rsa_pkcs1_sha1, binary_t{0x01});
+        _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject SHA-1 CertificateVerify in DTLS 1.2");
+        std::set<tls_alertdesc_t> alerts;
+        size_t count = test_collect_fatal_alerts(verifier, from_client, alerts);
+        _test_case.assert((1 == count) && (alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}), __FUNCTION__,
+                          "queue fatal illegal_parameter for DTLS 1.2 SHA-1 CertificateVerify");
+    }
+
+    // A TLS 1.2 CertificateRequest without signature_algorithms does not
+    // authorize an arbitrary SHA-2 scheme; the legacy default is SHA-1.
+    {
+        tls_session verifier;
+        verifier.set_type(session_type_t::tls);
+        verifier.get_tls_protection().set_tls_version(tls1_2);
+        testable_tls_handshake_certificate_verify handshake(&verifier);
+        return_t ret = handshake.verify_for_test(pkey.get(), from_client, tls_sigscheme_t::rsa_pkcs1_sha256, binary_t{0x01});
+        _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject CertificateVerify when CertificateRequest offered no signature scheme");
+        std::set<tls_alertdesc_t> alerts;
+        size_t count = test_collect_fatal_alerts(verifier, from_client, alerts);
+        _test_case.assert((1 == count) && (alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}), __FUNCTION__,
+                          "report missing CertificateRequest offer with illegal_parameter");
+    }
+
+    // A client must not generate a deprecated signature even if a peer
+    // incorrectly includes SHA-1 in its TLS 1.2 CertificateRequest.
+    {
+        tls_session deprecated_signer;
+        deprecated_signer.set_type(session_type_t::tls);
+        deprecated_signer.get_tls_protection().set_tls_version(tls1_2);
+        deprecated_signer.get_tls_protection().get_protection_context().add_certificate_request_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha1);
+        testable_tls_handshake_certificate_verify handshake(&deprecated_signer);
+        tls_sigscheme_t deprecated_scheme = tls_sigscheme_t::unknown;
+        binary_t deprecated_signature;
+        return_t deprecated_ret = handshake.sign_for_test(pkey.get(), from_client, deprecated_scheme, deprecated_signature);
+        _test_case.assert(errorcode_t::not_supported == deprecated_ret, __FUNCTION__, "do not generate an outbound SHA-1 CertificateVerify");
+        _test_case.assert(tls_sigscheme_t::unknown == deprecated_scheme && deprecated_signature.empty(), __FUNCTION__, "emit no deprecated scheme or signature");
+    }
+
+    // Verify a real signature to ensure the new policy gate preserves a valid,
+    // offered TLS 1.2 scheme and does not interfere with cryptographic checking.
+    tls_session signer;
+    signer.set_type(session_type_t::tls);
+    signer.get_tls_protection().set_tls_version(tls1_2);
+    signer.get_tls_protection().get_protection_context().add_certificate_request_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+    testable_tls_handshake_certificate_verify signing_handshake(&signer);
+    tls_sigscheme_t scheme = tls_sigscheme_t::unknown;
+    binary_t signature;
+    return_t ret = signing_handshake.sign_for_test(pkey.get(), from_client, scheme, signature);
+    _test_case.test(ret, __FUNCTION__, "create an offered RSA/SHA-256 client CertificateVerify signature");
+    _test_case.assert(tls_sigscheme_t::rsa_pkcs1_sha256 == scheme, __FUNCTION__, "select the offered RSA/SHA-256 scheme");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    ret = signing_handshake.verify_for_test(pkey.get(), from_client, scheme, signature);
+    _test_case.test(ret, __FUNCTION__, "accept a valid offered RSA/SHA-256 CertificateVerify signature");
+    std::set<tls_alertdesc_t> valid_alerts;
+    size_t valid_alert_count = test_collect_fatal_alerts(signer, from_client, valid_alerts);
+    _test_case.assert((0 == valid_alert_count) && valid_alerts.empty(), __FUNCTION__, "do not queue a fatal alert for a valid offered signature");
+}
+
 static bool test_parse_tls13_server_certificate(const binary_t& body, X509_ptr& certificate) {
     if (body.size() < 7) {
         return false;
@@ -706,6 +811,197 @@ static return_t test_add_tls13_chain_certificate(crypto_key& keys, crypto_keycha
         ret = loader.load_der(&keys, encoded.data(), encoded.size(), keydesc(std::string(kid), crypto_use_t::use_sig));
     }
     return ret;
+}
+
+void test_tls_server_certificate_requires_2048_bit_rsa_modulus() {
+    // Scenario: server credentials include RSA keys below and at the RFC 9325 minimum.
+    // Action: select TLS 1.2 / TLS 1.3 identities and serialize a deliberately pre-pinned TLS 1.3 identity.
+    // Expected: never emit a server leaf with an RSA modulus below 2048 bits; accept the exact 2048-bit boundary and preserve non-RSA identities.
+    _test_case.begin("TLS server Certificate requires an RSA modulus of at least 2048 bits");
+
+    const auto generate_rsa_key = [](int bits) -> EVP_PKEY_ptr {
+        EVP_PKEY_CTX_ptr keygen(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+        EVP_PKEY* generated = nullptr;
+        if ((nullptr == keygen.get()) || (1 != EVP_PKEY_keygen_init(keygen.get())) || (1 != EVP_PKEY_CTX_set_rsa_keygen_bits(keygen.get(), bits)) ||
+            (1 != EVP_PKEY_keygen(keygen.get(), &generated))) {
+            return EVP_PKEY_ptr();
+        }
+        return EVP_PKEY_ptr(generated);
+    };
+
+    EVP_PKEY_ptr weak_key = generate_rsa_key(1024);
+    EVP_PKEY_ptr minimum_key = generate_rsa_key(2048);
+    _test_case.assert(weak_key && (1024 == EVP_PKEY_get_bits(weak_key.get())), __FUNCTION__, "generate a 1024-bit RSA key");
+    _test_case.assert(minimum_key && (2048 == EVP_PKEY_get_bits(minimum_key.get())), __FUNCTION__, "generate the exact 2048-bit RSA boundary key");
+    if ((nullptr == weak_key.get()) || (nullptr == minimum_key.get())) {
+        return;
+    }
+
+    X509_ptr weak_certificate = test_create_tls13_chain_certificate(weak_key.get(), nullptr, nullptr, "TLS RSA 1024 server", 901, false, false);
+    X509_ptr minimum_certificate = test_create_tls13_chain_certificate(minimum_key.get(), nullptr, nullptr, "TLS RSA 2048 server", 902, false, false);
+    _test_case.assert(weak_certificate && minimum_certificate, __FUNCTION__, "create self-signed server leaf certificates");
+    if ((nullptr == weak_certificate.get()) || (nullptr == minimum_certificate.get())) {
+        return;
+    }
+
+    crypto_keychain loader;
+    const auto add_identity = [&](tls_session& session, EVP_PKEY* key, X509* certificate) -> return_t {
+        auto& keys = session.get_tls_protection().get_key();
+        keys.add(key, KID_TLS_SERVER_CERTIFICATE_PRIVATE, crypto_use_t::use_sig, true);
+        return test_add_tls13_chain_certificate(keys, loader, certificate, KID_TLS_SERVER_CERTIFICATE_PUBLIC);
+    };
+
+    // TLS 1.2: a 1024-bit local RSA key must not win selection. A valid global
+    // credential may be selected instead; if none exists, selection must fail.
+    tls_session tls12_weak;
+    tls12_weak.set_type(session_type_t::tls);
+    tls12_weak.get_tls_protection().set_tls_version(tls1_2);
+    tls12_weak.get_tls_protection().set_cipher_suite(0xc02f);  // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    tls12_weak.get_tls_protection().get_protection_context().add_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+    return_t ret = add_identity(tls12_weak, weak_key.get(), weak_certificate.get());
+    _test_case.test(ret, __FUNCTION__, "register the undersized TLS 1.2 RSA identity");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_signature_identity_t tls12_identity;
+    ret = tls_advisor::get_instance()->select_tls12_server_signature_identity(&tls12_weak, tls12_identity);
+    const bool tls12_weak_skipped =
+        (errorcode_t::handshake_failure == ret) || ((errorcode_t::success == ret) && (nullptr != tls12_identity.private_key) &&
+                                                    (EVP_PKEY_get_bits(tls12_identity.private_key) >= 2048) && (nullptr != tls12_identity.certificate));
+    _test_case.assert(tls12_weak_skipped, __FUNCTION__, "skip the 1024-bit RSA credential in TLS 1.2");
+
+    testable_tls_handshake_certificate_writer tls12_weak_writer(&tls12_weak);
+    binary_t tls12_weak_body;
+    const return_t tls12_weak_write_ret = tls12_weak_writer.write_for_test(from_server, tls12_weak_body);
+    const bool tls12_weak_not_emitted =
+        (errorcode_t::handshake_failure == tls12_weak_write_ret && tls12_weak_body.empty()) || (errorcode_t::success == tls12_weak_write_ret && tls12_weak_skipped);
+    _test_case.assert(tls12_weak_not_emitted, __FUNCTION__, "do not serialize an undersized TLS 1.2 RSA server certificate");
+    const size_t tls12_weak_alert_count = test_count_fatal_alert(tls12_weak, from_server, tls_alertdesc_t::handshake_failure);
+    _test_case.assert((errorcode_t::handshake_failure == tls12_weak_write_ret && 1 == tls12_weak_alert_count) ||
+                          (errorcode_t::success == tls12_weak_write_ret && 0 == tls12_weak_alert_count),
+                      __FUNCTION__, "map TLS 1.2 credential rejection to exactly one fatal handshake_failure");
+
+    // The exact minimum remains selectable for TLS 1.2.
+    tls_session tls12_minimum;
+    tls12_minimum.set_type(session_type_t::tls);
+    tls12_minimum.get_tls_protection().set_tls_version(tls1_2);
+    tls12_minimum.get_tls_protection().set_cipher_suite(0xc02f);
+    tls12_minimum.get_tls_protection().get_protection_context().add_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+    ret = add_identity(tls12_minimum, minimum_key.get(), minimum_certificate.get());
+    _test_case.test(ret, __FUNCTION__, "register the 2048-bit TLS 1.2 RSA identity");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    tls_signature_identity_t tls12_minimum_identity;
+    ret = tls_advisor::get_instance()->select_tls12_server_signature_identity(&tls12_minimum, tls12_minimum_identity);
+    _test_case.assert((errorcode_t::success == ret) && (nullptr != tls12_minimum_identity.certificate) && (2048 == EVP_PKEY_get_bits(tls12_minimum_identity.private_key)),
+                      __FUNCTION__, "accept the exact 2048-bit RSA minimum in TLS 1.2");
+    testable_tls_handshake_certificate_writer tls12_minimum_writer(&tls12_minimum);
+    binary_t tls12_minimum_body;
+    ret = tls12_minimum_writer.write_for_test(from_server, tls12_minimum_body);
+    _test_case.test(ret, __FUNCTION__, "serialize the exact 2048-bit TLS 1.2 server Certificate");
+    _test_case.assert((errorcode_t::success == ret) && (false == tls12_minimum_body.empty()), __FUNCTION__, "emit the exact 2048-bit RSA certificate in TLS 1.2");
+
+    // TLS 1.3 applies the same RSA-only floor to server identity selection.
+    tls_session tls13_weak;
+    tls13_weak.set_type(session_type_t::tls);
+    tls13_weak.get_tls_protection().set_tls_version(tls1_3);
+    tls13_weak.get_tls_protection().set_cipher_suite(0x1301);
+    auto& tls13_weak_context = tls13_weak.get_tls_protection().get_protection_context();
+    tls13_weak_context.add_signature_algorithm(tls_sigscheme_t::rsa_pss_rsae_sha256);
+    tls13_weak_context.add_certificate_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+    tls13_weak_context.set_certificate_signature_algorithms_offered(true);
+    ret = add_identity(tls13_weak, weak_key.get(), weak_certificate.get());
+    _test_case.test(ret, __FUNCTION__, "register the undersized TLS 1.3 RSA identity");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    std::shared_ptr<const tls13_server_signature_identity_t> tls13_weak_identity;
+    ret = tls_advisor::get_instance()->select_tls13_server_signature_identity(&tls13_weak, tls13_weak_identity);
+    bool tls13_weak_skipped = (errorcode_t::handshake_failure == ret);
+    if ((errorcode_t::success == ret) && tls13_weak_identity && tls13_weak_identity->certificate) {
+        crypto::EVP_PKEY_ptr selected_public_key(X509_get_pubkey(const_cast<X509*>(tls13_weak_identity->certificate.get())));
+        tls13_weak_skipped = (nullptr != selected_public_key.get()) && (EVP_PKEY_get_bits(selected_public_key.get()) >= 2048);
+    }
+    _test_case.assert(tls13_weak_skipped, __FUNCTION__, "skip the 1024-bit RSA credential in TLS 1.3");
+
+    testable_tls_handshake_certificate_writer tls13_weak_writer(&tls13_weak);
+    binary_t tls13_weak_body;
+    const return_t tls13_weak_write_ret = tls13_weak_writer.write_for_test(from_server, tls13_weak_body);
+    bool tls13_weak_not_emitted = (errorcode_t::handshake_failure == tls13_weak_write_ret && tls13_weak_body.empty());
+    if (errorcode_t::success == tls13_weak_write_ret) {
+        X509_ptr emitted_weak;
+        const bool parsed_weak = test_parse_tls13_server_certificate(tls13_weak_body, emitted_weak);
+        crypto::EVP_PKEY_ptr emitted_weak_key(parsed_weak ? X509_get_pubkey(emitted_weak.get()) : nullptr);
+        tls13_weak_not_emitted = parsed_weak && emitted_weak_key && (EVP_PKEY_get_bits(emitted_weak_key.get()) >= 2048);
+    }
+    _test_case.assert(tls13_weak_not_emitted, __FUNCTION__, "never serialize an undersized TLS 1.3 RSA server certificate");
+    const size_t tls13_weak_alert_count = test_count_fatal_alert(tls13_weak, from_server, tls_alertdesc_t::handshake_failure);
+    _test_case.assert((errorcode_t::handshake_failure == tls13_weak_write_ret && 1 == tls13_weak_alert_count) ||
+                          (errorcode_t::success == tls13_weak_write_ret && 0 == tls13_weak_alert_count),
+                      __FUNCTION__, "map TLS 1.3 credential rejection to exactly one fatal handshake_failure");
+
+    // The exact minimum remains selectable for TLS 1.3.
+    tls_session tls13_minimum;
+    tls13_minimum.set_type(session_type_t::tls);
+    tls13_minimum.get_tls_protection().set_tls_version(tls1_3);
+    tls13_minimum.get_tls_protection().set_cipher_suite(0x1301);
+    auto& tls13_minimum_context = tls13_minimum.get_tls_protection().get_protection_context();
+    tls13_minimum_context.add_signature_algorithm(tls_sigscheme_t::rsa_pss_rsae_sha256);
+    tls13_minimum_context.add_certificate_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+    tls13_minimum_context.set_certificate_signature_algorithms_offered(true);
+    ret = add_identity(tls13_minimum, minimum_key.get(), minimum_certificate.get());
+    _test_case.test(ret, __FUNCTION__, "register the 2048-bit TLS 1.3 RSA identity");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    testable_tls_handshake_certificate_writer minimum_writer(&tls13_minimum);
+    binary_t minimum_body;
+    ret = minimum_writer.write_for_test(from_server, minimum_body);
+    _test_case.test(ret, __FUNCTION__, "serialize the exact 2048-bit TLS 1.3 server Certificate");
+    X509_ptr emitted_minimum;
+    const bool minimum_parsed = test_parse_tls13_server_certificate(minimum_body, emitted_minimum);
+    _test_case.assert(minimum_parsed, __FUNCTION__, "parse the emitted 2048-bit TLS 1.3 leaf");
+    if (minimum_parsed) {
+        crypto::EVP_PKEY_ptr emitted_key(X509_get_pubkey(emitted_minimum.get()));
+        _test_case.assert(emitted_key && (2048 == EVP_PKEY_get_bits(emitted_key.get())), __FUNCTION__, "emit a leaf with exactly a 2048-bit RSA modulus");
+    }
+
+    // A pre-pinned TLS 1.3 identity must not bypass the serialization boundary.
+    tls_session cached_weak;
+    cached_weak.set_type(session_type_t::tls);
+    cached_weak.get_tls_protection().set_tls_version(tls1_3);
+    cached_weak.get_tls_protection().set_cipher_suite(0x1301);
+    auto invalid_identity = std::make_shared<tls13_server_signature_identity_t>();
+    invalid_identity->scheme = tls_sigscheme_t::rsa_pss_rsae_sha256;
+    invalid_identity->key_type = kty_rsa;
+    const bool cached_key_ref = (1 == EVP_PKEY_up_ref(weak_key.get()));
+    const bool cached_certificate_ref = (1 == X509_up_ref(weak_certificate.get()));
+    if (cached_key_ref && cached_certificate_ref) {
+        invalid_identity->private_key = std::shared_ptr<const EVP_PKEY>(weak_key.get(), [](const EVP_PKEY* value) { EVP_PKEY_free(const_cast<EVP_PKEY*>(value)); });
+        invalid_identity->certificate = std::shared_ptr<const X509>(weak_certificate.get(), [](const X509* value) { X509_free(const_cast<X509*>(value)); });
+        invalid_identity->certificate_chain.emplace_back(invalid_identity->certificate);
+        cached_weak.set_tls13_server_signature_identity(invalid_identity);
+
+        testable_tls_handshake_certificate_writer cached_writer(&cached_weak);
+        binary_t cached_body;
+        ret = cached_writer.write_for_test(from_server, cached_body);
+        _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject an undersized RSA certificate in a pre-pinned identity");
+        _test_case.assert(cached_body.empty(), __FUNCTION__, "emit no Certificate bytes for an undersized cached identity");
+        _test_case.assert(1 == test_count_fatal_alert(cached_weak, from_server, tls_alertdesc_t::handshake_failure), __FUNCTION__,
+                          "queue one fatal handshake_failure for the undersized cached identity");
+    } else {
+        if (cached_key_ref) {
+            EVP_PKEY_free(weak_key.get());
+        }
+        if (cached_certificate_ref) {
+            X509_free(weak_certificate.get());
+        }
+        _test_case.assert(false, __FUNCTION__, "retain the test key and certificate for cached-identity validation");
+    }
 }
 
 static bool test_count_tls13_server_certificate_entries(const binary_t& body, size_t& count) {

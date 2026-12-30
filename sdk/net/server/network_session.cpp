@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <hotplace/sdk/base/basic/dump_memory.hpp>
+#include <hotplace/sdk/base/basic/valist.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/io/system/multiplexer.hpp>
 #include <hotplace/sdk/net/basic/openssl/types.hpp>
@@ -199,11 +200,16 @@ handle_t network_session::get_event_socket() {
 
 void network_session::retire_socket_context(bool close_native_socket) {
     socket_context_t* retired_context = nullptr;
+    socket_t retired_fd = INVALID_SOCKET;
+    size_t io_pending = 0;
+    bool deferred = false;
     {
         critical_section_guard guard(_lock);
         _socket_context_retirement_requested = true;
+        io_pending = _io_pending_count;
         socket_context_t* socket_handle = _session.netsock.event_handle;
         if (socket_handle) {
+            retired_fd = socket_handle->fd;
             socket_handle->owner_session.store(nullptr);
             if (close_native_socket) {
 #if defined _WIN32 || defined _WIN64
@@ -230,9 +236,26 @@ void network_session::retire_socket_context(bool close_native_socket) {
             if (0 == _io_pending_count) {
                 retired_context = socket_handle;
                 _session.netsock.event_handle = nullptr;
+            } else {
+                deferred = true;
             }
         }
     }
+#if defined DEBUG
+    if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+        trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+            dbs << "[ns] retire socket session=";
+            valist va;
+            va << this;
+            dbs.vaprintf("{1:x}", va);
+            dbs << " fd=" << (socket_t)retired_fd << " close_native=" << close_native_socket << " io_pending=" << io_pending << " context=";
+            va.clear();
+            va << retired_context;
+            dbs.vaprintf("{1:x}", va);
+            dbs << " deferred=" << deferred << "\n";
+        });
+    }
+#endif
     if (retired_context) {
         get_server_socket()->close(retired_context);
     }
@@ -1219,6 +1242,18 @@ bool network_session::begin_retirement(bool close_native_socket) {
 
     {
         critical_section_guard guard(_lock);
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_consume, [&](basic_stream& dbs) -> void {
+                dbs << "[ns] retire begin session=";
+                valist va;
+                va << this;
+                dbs.vaprintf("{1:x}", va);
+                dbs << " fd=" << (socket_t)_session.netsock.get_event_socket() << " close_native=" << close_native_socket << " retiring=" << _retiring
+                    << " admission_closed=" << _operation_admission_closed << " io_pending=" << _io_pending_count << "\n";
+            });
+        }
+#endif
         if (_retiring) {
             return false;
         }
@@ -1373,6 +1408,14 @@ return_t network_session::produce_stream(t_mlfq<network_session>* q, byte_t* buf
             __leave2;
         }
 
+#if defined DEBUG
+        if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_produce, [&](basic_stream& dbs) -> void {
+                dbs << "[ns] read " << (socket_t)_session.netsock.get_event_socket() << " size=" << size_buf_read << "\n";
+                dump_memory(buf_read, size_buf_read, &dbs, 16, 2, 0, dump_notrunc);
+            });
+        }
+#endif
         ret = receive_wire_stream(buf_read, size_buf_read);
         if (errorcode_t::success != ret) {
             __leave2;
@@ -1388,8 +1431,10 @@ return_t network_session::produce_stream(t_mlfq<network_session>* q, byte_t* buf
 
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug) && (errorcode_t::success == ret)) {
-            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_produce,
-                              [&](basic_stream& dbs) -> void { dbs << "[ns] wire input queued " << (socket_t)_session.netsock.get_event_socket() << "\n"; });
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_net_produce, [&](basic_stream& dbs) -> void {
+                dbs << "[ns] wire input queued " << (socket_t)_session.netsock.get_event_socket() << "\n";
+                dump_memory(buf_read, size_buf_read, &dbs, 16, 2, 0, dump_notrunc);
+            });
         }
 #endif
     }

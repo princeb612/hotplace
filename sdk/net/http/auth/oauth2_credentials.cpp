@@ -9,8 +9,6 @@
  * Date         Name                Description
  */
 
-#include <openssl/crypto.h>
-
 #include <hotplace/sdk/base/encoding/base64.hpp>
 #include <hotplace/sdk/base/system/datetime.hpp>
 #include <hotplace/sdk/crypto/basic/openssl_hash.hpp>

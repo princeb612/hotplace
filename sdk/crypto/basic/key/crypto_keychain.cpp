@@ -201,11 +201,11 @@ return_t crypto_keychain::load_cert(crypto_key* cryptokey, const char* buffer, s
             }
         });
 
-        // The staged store owns all parsed objects; up_ref transfers shared ownership
-        // only after the complete PEM sequence has been accepted and old entries removed.
+        // Copying staged objects gives the destination its own references while the staged store
+        // retains its references until cleanup.
         staged.for_each([&](const crypto_key_object* key, void*) -> void {
             if (errorcode_t::success == ret) {
-                ret = cryptokey->add(*key, true);
+                ret = cryptokey->add(*key);
             }
         });
         ERR_clear_error();

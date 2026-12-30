@@ -6,7 +6,7 @@ The documents here are not replacements for the source-tree `README.md` files an
 
 ## Source Baseline
 
-- Source revision: 1162 (incremental review; each document records its own verified coverage)
+- Source revision: 1164 (incremental review; each document records its own verified coverage)
 - Review scope: source-tree architecture and development relationships
 - Companion study area: `/docs`
 - Source-tree documentation: directory/module `README.md` and topic Markdown files
@@ -113,6 +113,31 @@ The current documents cover several different cross-cutting relationships.
 ```
 
 ## 3. Review Documents
+
+- [`integration-evolution.md`](integration-evolution.md) — cross-applet integration responsibilities across stream and datagram server examples.
+
+
+### `integration-evolution.md`
+
+**Primary relationship**
+
+```text
+tcpserver1 → tcpserver2 → tlsserver → httpserver1 → httpserver2
+      UDP / DTLS examples form a parallel datagram path
+```
+
+**Source-tree connections**
+
+- `test/applet/tcpserver1/` and `test/applet/tcpserver2/`
+- `test/applet/tlsserver/`
+- `test/applet/httpserver1/` and `test/applet/httpserver2/`
+- `test/applet/udpserver1/`, `udpserver2/`, and `dtlsserver/`
+
+**Architectural point**
+
+Compares where socket, connection, secure-transport, and application-protocol integration responsibilities are owned across the applet examples. It is a cross-cutting source review, not an applet usage guide.
+
+---
 
 ### `module-linkage-and-shared-build.md`
 

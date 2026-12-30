@@ -127,7 +127,7 @@ The vector's `secrets` are SSLKEYLOG-style traffic-secret lines; they are not a 
 
 ## 3. Evidence
 
-### 3.1 Source-level verification paths
+### Source-level coverage
 
 #### RFC 9000 integer and packet-number algorithms
 
@@ -188,7 +188,7 @@ testvector_pcap_http3.yml
 
 **Assertion strength:** the handler explicitly checks vector protocol, direction and item protocol, records per-item return status, and rejects fatal alerts except `certificate_unknown`. It does not replay raw `.pcapng` bytes, compare a complete reconstructed capture, or actively process the TLS 1.3 items.
 
-### 3.2 Runtime report and verification path
+### Runtime report and verification path
 
 The supplied [Test Report Snapshot](../test-report-status.md) records the `quic` group as **241 pass, 0 expt, 0 fail, 0 skip and 2 triv**. The associated run context supplied with the report is Revision 1104 on MinGW64/GCC using CTest. The report files do not independently identify the tested source commit, exact compiler version or full build configuration.
 
@@ -213,7 +213,7 @@ This is the last known report snapshot, not a fresh run for the current document
 - [RFC 9369 — QUIC Version 2](https://www.rfc-editor.org/rfc/rfc9369)
 - [QUIC Illustrated](https://quic.xargs.org/)
 
-## 6. Developer Notes
+### Developer Notes
 
 - [Developer Notes - HTTP/3 capture and diagnostic material](pcap/http3/README.md) — artifact inventory and interpretation boundaries for the capture, key log and notes.
 - [Developer Notes - HTTP/3 capture and curl client trace](pcap/http3/http3.md) — preserved curl output associated with the recorded `http3.pcapng` experiment.

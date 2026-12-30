@@ -202,6 +202,49 @@ static return_t test_network_server_loopback_callback(uint32 type, uint32 data_c
     return errorcode_t::success;
 }
 
+static return_t test_network_server_loopback_select_port(uint16* port) {
+    if (nullptr == port) {
+        return errorcode_t::invalid_parameter;
+    }
+    *port = 0;
+
+    socket_t reservation = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (INVALID_SOCKET == reservation) {
+        return get_lasterror(-1);
+    }
+
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    return_t ret = errorcode_t::success;
+    if (0 != ::bind(reservation, (sockaddr*)&address, sizeof(address))) {
+        ret = get_lasterror(-1);
+    } else {
+        sockaddr_in bound_address = {};
+#if defined _WIN32 || defined _WIN64
+        int address_length = sizeof(bound_address);
+#else
+        socklen_t address_length = sizeof(bound_address);
+#endif
+        if (0 != getsockname(reservation, (sockaddr*)&bound_address, &address_length)) {
+            ret = get_lasterror(-1);
+        } else {
+            *port = ntohs(bound_address.sin_port);
+            if (0 == *port) {
+                ret = errorcode_t::invalid_parameter;
+            }
+        }
+    }
+
+#if defined _WIN32 || defined _WIN64
+    closesocket(reservation);
+#else
+    ::close(reservation);
+#endif
+    return ret;
+}
+
 template <typename Client>
 static bool test_network_server_loopback_read_exact(Client& client, const std::string& expected) {
     std::string actual;
@@ -232,7 +275,7 @@ static bool test_network_server_loopback_read_exact(Client& client, const std::s
 
 template <typename Client>
 static bool test_network_server_loopback_run_case(const char* name, server_socket* socket, Client& client, bool register_protocol,
-                                                  test_network_server_loopback_state* state) {
+                                                  test_network_server_loopback_state* state, uint16 listen_port = 0) {
     _test_case.begin(name);
     network_server server;
     network_multiplexer_context_t* handle = nullptr;
@@ -241,10 +284,13 @@ static bool test_network_server_loopback_run_case(const char* name, server_socke
     bool client_connected = false;
     return_t ret = errorcode_t::invalid_parameter;
     if (valid) {
-        ret = server.open(&handle, AF_INET, 0, socket, nullptr, test_network_server_loopback_callback, state);
+        if (listen_port) {
+            state->port.store(listen_port);
+        }
+        ret = server.open(&handle, AF_INET, listen_port, socket, nullptr, test_network_server_loopback_callback, state);
     }
     valid = valid && (errorcode_t::success == ret) && (nullptr != handle) && (0 != state->port.load());
-    _test_case.test((valid) ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "network_server loopback open / ephemeral port");
+    _test_case.test((valid) ? errorcode_t::success : errorcode_t::invalid_parameter, __FUNCTION__, "network_server loopback open / assigned port");
 
     if (valid && register_protocol) {
         protocol = new test_network_server_loopback_protocol();

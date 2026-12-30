@@ -14,6 +14,7 @@
 #include <hotplace/sdk/net/basic/naive/naive_udp_client_socket.hpp>
 #include <hotplace/sdk/net/basic/openssl/openssl_dtls_client_socket.hpp>
 #include <hotplace/sdk/net/basic/openssl/openssl_tls_client_socket.hpp>
+#include <hotplace/sdk/net/basic/trial/trial_tls_client_socket.hpp>
 #include <hotplace/sdk/net/http/http1/http_protocol.hpp>
 #include <hotplace/sdk/net/http/http_client.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
@@ -22,19 +23,27 @@
 namespace hotplace {
 namespace net {
 
-http_client::http_client()
+http_client::http_client() : http_client(http_client_tls_backend_t::openssl) {}
+
+http_client::http_client(http_client_tls_backend_t tls_backend)
     : _client_socket(nullptr),
       _tls_client_socket(nullptr),
       _tlsctx(nullptr),
       _wto(1000),
+      _last_error(errorcode_t::success),
+      _last_stage(http_client_stage_t::none),
       _active_client(nullptr),
       _raw_pending_offset(0),
       _raw_handoff(false),
       _raw_transport_more(false) {
-    tlscontext_open_simple(&_tlsctx, tlscontext_flag_tls);
-    openssl_tls* tls = new openssl_tls(_tlsctx);
-    _tls_client_socket = new openssl_tls_client_socket(tls);
-    tls->release();
+    if (http_client_tls_backend_t::trial == tls_backend) {
+        _tls_client_socket = new trial_tls_client_socket(tls1_3);
+    } else {
+        tlscontext_open_simple(&_tlsctx, tlscontext_flag_tls);
+        openssl_tls* tls = new openssl_tls(_tlsctx);
+        _tls_client_socket = new openssl_tls_client_socket(tls);
+        tls->release();
+    }
     _client_socket = new naive_tcp_client_socket;
 }
 
@@ -47,27 +56,43 @@ http_client::~http_client() {
     if (_client_socket) {
         delete _client_socket;
     }
-    SSL_CTX_free(_tlsctx);
+    if (_tlsctx) {
+        SSL_CTX_free(_tlsctx);
+    }
 }
 
 client_socket* http_client::try_connect() {
     return_t ret = errorcode_t::success;
     client_socket* client = nullptr;
+    bool close_client_on_failure = false;
     __try2 {
         if ("https" == _url_info.scheme) {
             client = _tls_client_socket;
         } else if ("http" == _url_info.scheme) {
             client = _client_socket;
         } else {
+            ret = errorcode_t::not_open;
+            _last_error = ret;
+            _last_stage = http_client_stage_t::connect;
             __leave2;
         }
 
+        // The TLS handshake runs inside connect(); apply the configured wait
+        // timeout before connecting so it also governs the initial handshake.
+        client->set_wto(_wto);
         ret = client->connect(_url_info.host.c_str(), _url_info.port, 5);
-        if (errorcode_t::success == ret) {
-            client->set_wto(_wto);
+        if (errorcode_t::success != ret) {
+            _last_error = ret;
+            _last_stage = http_client_stage_t::connect;
+            close_client_on_failure = true;
         }
     }
-    __finally2 {}
+    __finally2 {
+        if (close_client_on_failure && nullptr != client) {
+            client->close();
+            client = nullptr;
+        }
+    }
 
     return client;
 }
@@ -148,6 +173,8 @@ http_client& http_client::request(const std::string& url, http_response** respon
 http_client& http_client::request(http_request& request, http_response** response) { return do_request_and_response(_url_info, request, response); }
 
 http_client& http_client::do_request_and_response(const url_info_t& url_info, http_request& request, http_response** response) {
+    _last_error = errorcode_t::success;
+    _last_stage = http_client_stage_t::none;
     return_t ret = errorcode_t::success;
     client_socket* client = nullptr;
     http_response* resp = nullptr;
@@ -156,6 +183,7 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
     __try2 {
         if (nullptr == response) {
             ret = errorcode_t::invalid_parameter;
+            _last_error = ret;
             __leave2;
         }
 
@@ -170,7 +198,7 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
         }
         client = try_connect();
         if (nullptr == client) {
-            ret = errorcode_t::not_open;
+            ret = _last_error;
             __leave2;
         }
 
@@ -178,8 +206,10 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
         basic_stream request_stream;
         request.get_request(request_stream);
 
+        _last_stage = http_client_stage_t::send;
         ret = send_all(client, request_stream.c_str(), request_stream.size());
         if (errorcode_t::success != ret) {
+            _last_error = ret;
             close_client_on_failure = true;
             __leave2;
         }
@@ -190,6 +220,7 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
             size_t sizeread = 0;
             buf.resize(bufsize);
 
+            _last_stage = http_client_stage_t::receive;
             return_t read_result = client->read(buf.data(), bufsize, &sizeread);
             bool response_complete = false;
             bool response_parse_failed = false;
@@ -221,6 +252,8 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
                     network_protocol_parse_result_t parse_result;
                     ret = http_protocol::read_response_stream(&response_stream, request.get_method(), transport_eof, &parse_result);
                     if (errorcode_t::success != ret) {
+                        _last_stage = http_client_stage_t::parse;
+                        _last_error = ret;
                         response_parse_failed = true;
                         break;
                     }
@@ -229,6 +262,8 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
                         if (protocol_state_t::forged == parse_result.state || protocol_state_t::crash == parse_result.state ||
                             protocol_state_t::large == parse_result.state || protocol_state_t::invalid == parse_result.state) {
                             ret = errorcode_t::bad_data;
+                            _last_stage = http_client_stage_t::parse;
+                            _last_error = ret;
                             response_parse_failed = true;
                         }
                         break;
@@ -236,6 +271,8 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
 
                     if ((0 == parse_result.consumed_size) || (parse_result.consumed_size > pending_response.size())) {
                         ret = errorcode_t::bad_data;
+                        _last_stage = http_client_stage_t::parse;
+                        _last_error = ret;
                         response_parse_failed = true;
                         break;
                     }
@@ -248,6 +285,8 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
                     if (errorcode_t::success != parsed) {
                         candidate->release();
                         ret = parsed;
+                        _last_stage = http_client_stage_t::parse;
+                        _last_error = ret;
                         response_complete = true;
                         response_parse_failed = true;
                         break;
@@ -277,6 +316,8 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
                      */
                     if (response_bytes_seen) {
                         ret = errorcode_t::bad_data;
+                        _last_stage = http_client_stage_t::parse;
+                        _last_error = ret;
                         response_parse_failed = true;
                     }
                     break;
@@ -310,8 +351,12 @@ http_client& http_client::do_request_and_response(const url_info_t& url_info, ht
             if (nullptr != resp) {
                 *response = resp;
                 ret = errorcode_t::success;
+                _last_error = errorcode_t::success;
+                _last_stage = http_client_stage_t::complete;
             } else if (false == response_parse_failed) {
                 ret = read_result;
+                _last_error = ret;
+                _last_stage = http_client_stage_t::receive;
             }
         }
     }
@@ -366,8 +411,12 @@ return_t http_client::write_raw(const char* data, size_t size_data) {
 }
 
 http_client& http_client::close() {
-    _tls_client_socket->close();
-    _client_socket->close();
+    if (_tls_client_socket) {
+        _tls_client_socket->close();
+    }
+    if (_client_socket) {
+        _client_socket->close();
+    }
     _active_client = nullptr;
     _raw_pending.clear();
     _raw_pending_offset = 0;
@@ -398,6 +447,10 @@ http_client& http_client::set_wto(uint32 milliseconds) {
     }
     return *this;
 }
+
+return_t http_client::get_last_error() const { return _last_error; }
+
+http_client_stage_t http_client::get_last_stage() const { return _last_stage; }
 
 }  // namespace net
 }  // namespace hotplace

@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1162                    │
-│ Source base : Revision 1162                  │
+│ Edition 2 · Revision 1164                    │
+│ Source base : Revision 1164                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -157,7 +157,7 @@ transcript update / message post-processing / next state
 
 The implementation has focused guards for messages that arrive before ServerHello, client-only messages received from the server, TLS 1.2 full versus abbreviated server-flight ordering, DTLS 1.2 HelloVerifyRequest and CertificateRequest boundaries, TLS 1.3 EncryptedExtensions and CertificateVerify prerequisites, and premature/duplicate Finished. The local write path also rejects invalid message direction/order where a message can be constructed locally; this prevents invalid output from bypassing the same protocol-state rules.
 
-Version selection is a separate gate. TLS and DTLS 1.0/1.1 identifiers remain recognizable metadata but are not eligible for ordinary negotiation. The selector enforces a TLS-specification 1.2 floor, and the client rejects a deprecated selected ServerHello version with fatal protocol_version, including the legacy-version fallback when supported_versions is absent.
+Version selection is a separate gate. TLS and DTLS 1.0/1.1 identifiers remain recognizable metadata but are not eligible for ordinary negotiation. The selector enforces a TLS-specification 1.2 floor, and the client rejects a deprecated selected ServerHello version with fatal protocol_version, including the legacy-version fallback when supported_versions is absent. For an incoming TLS ClientHello that includes `supported_versions`, the server requires `legacy_version` to be exactly `0x0303`, even when the extension offers TLS 1.2 or TLS 1.3. When the extension is absent, the server still rejects legacy values `0x0301` and `0x0302` with fatal `protocol_version`; absence of the extension does not restore TLS 1.0/1.1 compatibility. This handshake-field check is independent of the record-layer version: a TLS ClientHello record may carry any `0x03xx` legacy record version. The same TLS Hello rule applies when TLS 1.3 handshake bytes are carried by QUIC; DTLS retains its distinct version encoding.
 
 ### TLS 1.3 server signing identity and Certificate chain
 

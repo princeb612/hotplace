@@ -10,6 +10,7 @@ file (GLOB SOURCE_FILES
     gpt/certificate/*.cpp
     gpt/common/*.cpp
     gpt/handshake/*.cpp
+    gpt/interoperability/*.cpp
     gpt/key_schedule/*.cpp
     gpt/negotiation/*.cpp
     gpt/post_handshake/*.cpp
@@ -22,6 +23,7 @@ file (GLOB HEADER_FILES
     gpt/certificate/*.hpp
     gpt/common/*.hpp
     gpt/handshake/*.hpp
+    gpt/interoperability/*.hpp
     gpt/key_schedule/*.hpp
     gpt/negotiation/*.hpp
     gpt/post_handshake/*.hpp
@@ -38,6 +40,7 @@ include_directories (
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/certificate
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/common
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/handshake
+    ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/interoperability
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/key_schedule
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/negotiation
     ${PROJECT_SOURCE_DIR}/test/testcase/tls/gpt/post_handshake

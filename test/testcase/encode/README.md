@@ -29,7 +29,7 @@ The suite mixes several kinds of evidence. Fixed known-answer vectors compare an
 | `gpt/testcase_gpt_huffman.cpp` | `test_huffman_import_contract()`, `test_huffman_decoder_stream_contract()`, `test_encoder_stream_contract()`, `test_huffman_destination_contract()` | Malformed-table rejection and table preservation, HTTP/2 Huffman padding/finalization, encoder lifecycle/output limits, and preempt/push append behavior across all four destination adapters |
 | `sample.cpp`, `sample.hpp` | `main()`, `whatsthis()` | Shared test setup, explicit testcase dispatch, report output, and an optional command-line encoding/decoding utility |
 
-## 1.1 Destination output contracts
+### Destination output contracts
 
 The focused destination tests in `gpt/testcase_gpt_base16.cpp`, `gpt/testcase_gpt_base64.cpp`, and `gpt/testcase_gpt_huffman.cpp` distinguish the two encoder protocols and exercise the adapter set independently: `std::string`, `binary_t`, `stream_t*`, and `basic_stream`.
 

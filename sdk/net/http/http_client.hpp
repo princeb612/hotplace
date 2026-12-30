@@ -21,11 +21,26 @@
 namespace hotplace {
 namespace net {
 
+enum class http_client_tls_backend_t {
+    openssl,
+    trial,
+};
+
+enum class http_client_stage_t {
+    none,
+    connect,
+    send,
+    receive,
+    parse,
+    complete,
+};
+
 /**
  * @brief   Synchronous HTTP client.
  * @details request() performs the connection, request serialization, response read,
- *          and response parsing. The returned response is reference-counted; release it
- *          after use. close() releases the client's active transport resources.
+ *          and response parsing. HTTPS uses OpenSSL by default; select Trial with the
+ *          backend constructor when required. The returned response is reference-counted;
+ *          release it after use. close() releases the client's active transport resources.
  * @sample
  *      // sketch
  *
@@ -49,6 +64,7 @@ namespace net {
 class HOTPLACE_NET_API http_client {
    public:
     http_client();
+    explicit http_client(http_client_tls_backend_t tls_backend);
     ~http_client();
 
     /** @brief Set the default request URL used by subsequent requests. */
@@ -57,6 +73,10 @@ class HOTPLACE_NET_API http_client {
     http_client& set_url(const url_info_t& url_info);
     /** @brief Set the transport wait timeout in milliseconds. */
     http_client& set_wto(uint32 milliseconds);
+    /** @brief Return the last request operation's error code. */
+    return_t get_last_error() const;
+    /** @brief Return the stage at which the last request completed or failed. */
+    http_client_stage_t get_last_stage() const;
     /**
      * @brief Issue a request to a URL and return a referenced parsed response.
      * @details The URL fragment is not transmitted in the HTTP request-target;
@@ -85,6 +105,8 @@ class HOTPLACE_NET_API http_client {
     SSL_CTX* _tlsctx;
     url_info_t _url_info;
     uint32 _wto;
+    return_t _last_error;
+    http_client_stage_t _last_stage;
     client_socket* _active_client;
     std::vector<char> _raw_pending;
     size_t _raw_pending_offset;

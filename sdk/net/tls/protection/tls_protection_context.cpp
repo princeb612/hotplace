@@ -558,6 +558,44 @@ return_t protection_context::select_from(const protection_context& other, tls_se
                     }
                 }
 
+                if (tls1_2 == ver) {
+                    const auto& suites = cs_map[ver];
+
+                    // RFC 9325 §4.2.1: retain the stronger AES-256 ECDHE
+                    // suites ahead of the AES-128 preference suite.
+                    for (const auto& cs : suites) {
+                        if ((0xc02c == cs) || (0xc030 == cs)) {
+                            if (select_suite(cs)) {
+                                return true;
+                            }
+                        }
+                    }
+
+                    // ECDHE_ECDSA_AES128_GCM has the same AES-128-GCM
+                    // strength as ECDHE_RSA_AES128_GCM. Preserve their
+                    // relative ClientHello order, but move the RSA suite
+                    // ahead of weaker suites when it is eligible.
+                    bool ecdsa_aes128_precedes_rsa = false;
+                    for (const auto& cs : suites) {
+                        if (0xc02b == cs) {
+                            ecdsa_aes128_precedes_rsa = true;
+                            break;
+                        }
+                        if (0xc02f == cs) {
+                            break;
+                        }
+                    }
+                    auto rsa_aes128 = std::find(suites.begin(), suites.end(), static_cast<uint16>(0xc02f));
+                    if (suites.end() != rsa_aes128) {
+                        if (ecdsa_aes128_precedes_rsa && select_suite(0xc02b)) {
+                            return true;
+                        }
+                        if (select_suite(*rsa_aes128)) {
+                            return true;
+                        }
+                    }
+                }
+
                 bool selected_suite = false;
                 for (const auto& cs : cs_map[ver]) {
                     selected_suite = select_suite(cs);

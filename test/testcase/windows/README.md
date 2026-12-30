@@ -38,7 +38,7 @@ This directory contains the Windows-only `test-windows` testcase executable. It 
 
 ## 3. Evidence
 
-### 3.1 Source-level coverage
+### Source-level coverage
 
 - **O** — the return codes from module enumeration and trace generation are checked through `_test_case.test(...)`.
 - **O** — Tool Help module paths and trace text are emitted for inspection.
@@ -46,7 +46,7 @@ This directory contains the Windows-only `test-windows` testcase executable. It 
 - **△** — the PSAPI callback path is not implemented beyond commented placeholders.
 - **—** — no Windows runtime report is asserted by this documentation update.
 
-### 3.2 Runtime verification
+### Runtime verification
 
 A passing `test-windows` run demonstrates that these test functions completed with successful return codes in that environment. It does not establish coverage of Windows registry, sockets, ODBC, or every Windows-specific SDK path. Associate runtime claims with the relevant Windows/compiler report; no test was rerun for this documentation change.
 
