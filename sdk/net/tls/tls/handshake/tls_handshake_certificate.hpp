@@ -55,6 +55,10 @@ class HOTPLACE_NET_API tls_handshake_certificate : public tls_handshake {
     // Explicitly encode an empty client Certificate for TLS 1.3 PHA decline.
     void set_empty_certificate(bool empty = true);
 
+    /** Select the CertificateEntry currently being encoded or decoded. */
+    void set_certificate_entry_index(uint16 index);
+    uint16 get_certificate_entry_index() const;
+
    protected:
     virtual return_t do_preprocess(tls_direction_t dir, tls_io_operation_t opdir);
     virtual return_t do_postprocess(tls_direction_t dir, tls_io_operation_t opdir, const byte_t* stream, size_t size);
@@ -64,6 +68,7 @@ class HOTPLACE_NET_API tls_handshake_certificate : public tls_handshake {
    private:
     binary_t _request_context;
     bool _certificate_present = false;
+    uint16 _certificate_entry_index = 0;
     bool _empty_certificate = false;
 };
 

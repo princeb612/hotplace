@@ -24,6 +24,10 @@ static return_t do_test_construct_client_hello(const TLS_OPTION& option, tls_ses
             __leave2;
         }
 
+        handshake->get_extensions().add(tls_extension_type_t::alpn, dir, handshake, [](tls_extension* extension) -> return_t {
+            static_cast<tls_extension_alpn*>(extension)->set_protocols(binary_t{2, 0x68, 0x32, 8, 0x68, 0x74, 0x74, 0x70, 0x2f, 0x31, 0x2e, 0x31});
+            return errorcode_t::success;
+        });
         record << handshake;
         ret = record.write(dir, bin);
     }
@@ -98,23 +102,7 @@ static return_t do_test_construct_encrypted_extensions(tls_session* session, tls
                 tls_record_builder builder;
                 auto record = builder.set(session).set(tls_content_type_t::handshake).set(dir).construct().build();
                 if (record) {
-                    ret = (*record)
-                              .add(tls_handshake_type_t::encrypted_extensions, session,
-                                   [&](tls_handshake* handshake) -> return_t {
-                                       handshake->get_extensions().add(tls_extension_type_t::alpn, dir, handshake, [](tls_extension* extension) -> return_t {
-                                           auto alpn = (tls_extension_alpn*)extension;
-                                           binary_stream protocols_builder;
-                                           protocols_builder.set_endian(true)
-                                               .append(uint8(2))
-                                               .append(binary_t{0x68, 0x32})
-                                               .append(uint8(8))
-                                               .append(binary_t{0x68, 0x74, 0x74, 0x70, 0x2f, 0x31, 0x2e, 0x31});
-                                           alpn->set_protocols(protocols_builder.get());
-                                           return errorcode_t::success;
-                                       });
-                                       return errorcode_t::success;
-                                   })
-                              .write(dir, bin);
+                    ret = (*record).add(tls_handshake_type_t::encrypted_extensions, session).write(dir, bin);
                     record->release();
                 }
             }
@@ -424,6 +412,9 @@ static void test_construct_tls_routine(const TLS_OPTION& option, const char* gro
     tlsadvisor->set_default_tls_groups();
     tlsadvisor->set_ciphersuites(option.cipher_suite.c_str());
     tlsadvisor->set_tls_groups(group_param);
+    // The shared ClientHello fixture offers h2 first; configure the test server
+    // to select that offered protocol under the default strict ALPN policy.
+    tlsadvisor->enable_alpn("h2");
 
     auto ver = tlsadvisor->nameof_tls_version(option.version);
     auto hint = tlsadvisor->hintof_cipher_suite(option.cipher_suite);
@@ -451,6 +442,12 @@ static void test_construct_tls_routine(const TLS_OPTION& option, const char* gro
         ret = do_test_send_record(&server_session, from_client, bin_client_hello, "send client hello");
         if (errorcode_t::success != ret) {
             __leave2;
+        }
+
+        if (tls1_2 == option.version) {
+            const bool expected_etm = tlsadvisor->is_kindof_cbc(hint->code);
+            const bool offered_etm = (0 != server_session.get_keyvalue().get(session_encrypt_then_mac));
+            _test_case.assert(expected_etm == offered_etm, __FUNCTION__, "TLS 1.2 CBC ClientHello EtM offer %s", expected_etm ? "present" : "absent");
         }
 
         // S -> C SH
@@ -691,7 +688,7 @@ static void test_construct_tls_routine(const TLS_OPTION& option, const char* gro
             __leave2;
         }
     }
-    __finally2 {}
+    __finally2 { tlsadvisor->enable_alpn(nullptr); }
 }
 
 void test_construct_tls() {

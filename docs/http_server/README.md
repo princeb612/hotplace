@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace study                               │
-│ Edition 2 · Revision 1156                    │
-│ Source base : Revision 1156                  │
+│ Edition 2 · Revision 1165                    │
+│ Source base : Revision 1165                  │
 │ Documented with GPT-6                        │
 │ — concepts, learning & examples              │
 └──────────────────────────────────────────────┘
@@ -165,6 +165,8 @@ HTTP/2 uses HPACK for header compression. HTTP/3 uses QPACK. HTTP/3 frames are c
 - The HTTP/3 setup is nested under HTTPS configuration. Both HTTPS and HTTP/3 must be enabled; the builder requests `socket_scheme_quic` and selects `h3` ALPN.
 
 ALPN describes the configured secure endpoint. It does not prove that a corresponding application request handler is connected end to end.
+
+With the Trial adapter, if ClientHello carries ALPN and no protocol matches the builder's endpoint policy, the TLS handshake ends with fatal `no_application_protocol` before HTTP request dispatch. The regression cases cover an HTTP/1.1-only endpoint rejecting `h2` and an HTTP/2-only endpoint rejecting `http/1.1`.
 
 ## Protocol registration and dispatch
 

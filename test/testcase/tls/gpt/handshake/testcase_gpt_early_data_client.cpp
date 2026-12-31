@@ -134,6 +134,14 @@ void test_tls13_client_validates_early_data_acceptance_parameters() {
         ticket.max_early_data_size = static_cast<uint32>(early_data_limit);
         session.set_early_data_ticket(ticket);
         test_prepare_ee_after_final_server_hello(session);
+        if (false == negotiated_alpn.empty()) {
+            // This fixture parses EncryptedExtensions directly, without a
+            // ClientHello exchange. Seed the corresponding offer explicitly.
+            auto& client_hello_offer = protection.get_protection_context();
+            client_hello_offer.begin_client_hello_extension_offer();
+            client_hello_offer.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::application_layer_protocol_negotiation));
+            client_hello_offer.set_client_hello_alpn_protocols(binary_t{2, 'h', '2', 2, 'h', '3'});
+        }
 
         binary_stream extensions_builder;
         if ((false == negotiated_alpn.empty())) {

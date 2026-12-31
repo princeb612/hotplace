@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1162
-Source base : Revision 1162
+Edition 2 · Revision 1165
+Source base : Revision 1165
 Documented with GPT-6
 — Network Session, Protocol, server lifecycle, and HTTP/1.x / HTTP/2 test scenarios
 ```
@@ -32,7 +32,7 @@ The Network target's `sample.cpp` initializes the harness and invokes `testcase_
 8. Windows only: `testcase_network_session_iocp_lifetime()`
 9. Linux only: `testcase_network_epoll_fd_reuse()`
 
-This is a learning progression, not a dependency between test functions. The HTTP/1.1 groups run in dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, the Digest request-target binding regression `testcase_http_digest_uri_binding()`, the Digest directive validation group `testcase_gpt_http_digest_directives()`, the Digest nonce-count replay group `testcase_gpt_http_digest_replay()`, the OAuth authorization-code lifecycle group `testcase_gpt_http_oauth_authorization_code()`, the successful token-response schema group `testcase_gpt_http_oauth_token_response()`, the Client Credentials authentication group `testcase_gpt_http_oauth_client_authentication()`, the refresh-token lifecycle group `testcase_gpt_http_oauth_refresh_token()`, the client-registration and token-expiry cleanup group `testcase_gpt_http_oauth_lifecycle()`, and the OAuth request-parameter multiplicity group `testcase_gpt_http_oauth_parameter_multiplicity()`. The HTTP/2 sequence follows the dispatcher: `testcase_gpt_hpack()` (independent HPACK decoder and table contracts), `testcase_http2_frame()` (basic frame compose/read), `testcase_gpt_http2_hpack_state()` (connection-level HPACK direction, peer SETTINGS, and CONTINUATION placement), then `testcase_http2_request_message()` (request assembly).
+This is a learning progression, not a dependency between test functions. The Session lifetime dispatcher itself progresses from basic manager registration and reference leases, through manager retirement and DTLS peer lifetime, to shared UDP peer configuration, isolation, expiry, replacement, and concurrency; the detailed order is documented below. The HTTP/1.1 groups run in exact dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, `testcase_http_digest_uri_binding()`, `testcase_gpt_http_digest_directives()`, `testcase_gpt_http_digest_replay()`, `testcase_gpt_http_oauth_authorization_code()`, `testcase_gpt_http_oauth_token_response()`, `testcase_gpt_http_oauth_client_authentication()`, `testcase_gpt_http_oauth_refresh_token()`, `testcase_gpt_http_oauth_lifecycle()`, `testcase_gpt_http_oauth_revocation()`, and `testcase_gpt_http_oauth_parameter_multiplicity()`. The HTTP/2 sequence follows the dispatcher: `testcase_gpt_hpack()` (independent HPACK decoder and table contracts), `testcase_http2_frame()` (basic frame compose/read), `testcase_gpt_http2_hpack_state()` (connection-level HPACK direction, peer SETTINGS, and CONTINUATION placement), then `testcase_http2_request_message()` (request assembly).
 
 | Order | Source | Scenarios | Study focus |
 |---|---|---:|---|
@@ -45,6 +45,57 @@ This is a learning progression, not a dependency between test functions. The HTT
 | 7 | `session/testcase_network_server_close_retry.cpp` | 5 functions | Listener-close failure, no duplicate disconnect delivery, preserved Session drain ownership during concurrent close, final Multiplexer close retry, and final resource teardown. |
 | 8 | `windows/testcase_network_iocp_lifetime.cpp` | 9 functions | Pending Receive/Send ownership, re-arm exclusion, FIFO ordering, completion barriers, submission failure, cancellation, and abort while Send is pending. |
 | 9 | `linux/testcase_network_epoll_fd_reuse.cpp` | 3 functions | Stale event rejection after descriptor reuse, writable-interest transitions, and event-batch ordering. |
+
+### Session Manager and Datagram Peer lifetime
+
+The Session lifetime group is ordered from the smallest ownership contract to the shared-datagram concurrency boundary:
+
+1. **Manager and reference leases:** lookup, failed adoption rollback, and a callback/queue reference surviving manager deregistration.
+2. **Retirement boundary:** manager-wide retirement, deferred Adapter-context cleanup while a callback or I/O completion is active, and the Linux lookup-versus-retirement race.
+3. **DTLS Peer lifecycle:** unregister a peer, roll back a failed handshake, then exercise concurrent handshakes for independent peers.
+4. **Shared UDP Peer state:** propagate server configuration, isolate peer data and capacity, isolate parser/peer failures, expire idle peers, replace an in-flight peer safely, then test Consumer ordering and concurrent capacity admission.
+
+### Scenario / Action / Expected
+
+**Scenario:** `network_session_manager` owns the registered Session reference. A successful lookup or queued callback may hold a separate reference. Datagram Peer state is keyed independently from the shared UDP listener Session.
+
+**Action:** `ready_to_close()` removes the Session from manager lookup and transfers the manager-held reference to the retirement caller. The tests then release references in different orders, exercise completion/callback retirement, and independently drive DTLS or UDP Peer admission and expiry.
+
+**Expected:** retirement prevents new Session operations and lookup, but does not destroy a Session while an acquired reference is outstanding. The final reference release closes the accepted socket context exactly once. For shared UDP, retiring one Peer must not close the listener descriptor or corrupt another Peer; capacity and idle-expiry rules apply to Peer state rather than to the shared listener.
+
+```text
+Manager map                 callback / lookup lease
+    |                               |
+    +---- registered Session ------+
+                 |
+          ready_to_close()
+          remove from lookup
+          transfer manager ref
+                 |
+          outstanding refs?
+             /       \\
+           yes        no
+            |          |
+       Session stays   final release
+       alive; no new   closes accepted
+       operations      socket context
+            |
+       last lease released
+            |
+            v
+       final cleanup
+
+Shared UDP listener Session
+            |
+       Peer-keyed state
+       /      |       \\
+    Peer A  Peer B  Peer C
+       |
+  idle expiry / replacement
+  retires only that Peer
+```
+
+These scenarios construct independent Managers, Sessions, socket wrappers, and peer addresses. The process-wide TLS advisor or Network registry is not used by this group. The Linux lookup race and Windows IOCP cases are platform-conditional and are omitted on the other backend.
 
 ### HPACK codec and HTTP/2 connection state
 
@@ -1168,7 +1219,7 @@ Token endpoint request
           response     response
 ```
 
-Local audit note: OAuth token-endpoint request parsing, response fields, and error serialization were reviewed against Source Basis Revision 1162 (hotplace 1.151.17). The document-wide Source base remains Revision 1162.
+Local audit note: OAuth token-endpoint request parsing, response fields, and error serialization were reviewed against the historical Source Basis Revision 1162 (hotplace 1.151.17). The current document-wide Source base is Revision 1165.
 
 ---
 ## 25. OAuth 2.0 scope negotiation, token propagation, and refresh narrowing

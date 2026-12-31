@@ -3,9 +3,9 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 1 · Revision 1107                    │
+│ Edition 1 · Revision 1165                    │
+│ Source base : Revision 1165                  │
 │ Documented with GPT-6                        │
-│ Source base : Revision 1162                  │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
 ```
@@ -94,6 +94,8 @@ The final contextual branch is not decided by the envelope parser alone. A paylo
 A recognized extension identifier does not prove that its payload is supported or valid in every handshake message, role, or TLS version. Parsing, protocol validation, negotiation, and applying the negotiated result are separate steps.
 
 ALPN contributes to application-protocol selection; it does not route HTTP requests. QUIC transport parameters contribute to QUIC connection configuration; they do not construct packets. Those consumers remain outside the extension representation layer.
+
+For the Trial TLS server path, the ALPN extension parser is also the semantic boundary for server-side no-match policy. The advisor parses the ClientHello `ProtocolNameList` into complete length-prefixed opaque identifiers; a zero-length or truncated entry produces a fatal `decode_error`, and a substring embedded within another identifier is not considered an offer. Only an exact entry can be selected and returned. In strict mode, an empty server list or no exact match is converted from `handshake_failure` to a queued fatal `no_application_protocol` alert, and handshake status is reset. The Trial server receive path flushes fatal alerts before retiring the session for both TLS 1.2 and TLS 1.3. TLS 1.2 carries the selected protocol in ServerHello; TLS 1.3 carries it in EncryptedExtensions. A ClientHello without ALPN does not enter this server-side selection parser path. `session_conf_no_strict_alpn` and PCAP replay bypass only the strict no-match rejection; they do not disable selection when an exact match exists. The malformed zero-length and truncated-entry cases are exercised by the ClientHello extension parser tests. On the TLS client path, the current `protection_context` retains the exact ALPN `ProtocolNameList` emitted in ClientHello, including across negotiated-context selection. When the server acknowledges ALPN in TLS 1.2 ServerHello or TLS 1.3 EncryptedExtensions, the client requires exactly one selected `ProtocolName` and checks it against the complete entries in that retained offer. An unsolicited or unoffered selection, a zero-length or truncated selected `ProtocolName`, or a multi-entry server response queues fatal `illegal_parameter`, resets the handshake, and is not published as the negotiated ALPN secret. Malformed extension framing continues to use the fatal `decode_error` path. The server-side no-strict option does not weaken this client-side check.
 
 ### TLS 1.3 Cookie and HelloRetryRequest
 

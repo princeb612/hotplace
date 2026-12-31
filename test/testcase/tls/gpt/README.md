@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1164
-Source base : Revision 1164
+Edition 2 · Revision 1165
+Source base : Revision 1165
 Documented with GPT-6
 — TLS GPT scenario structure and study paths
 ```
@@ -46,6 +46,9 @@ Trial loopback TCP ── OpenSSL external-PSK peer
       │
       ▼
 OpenSSL type-33 diagnostic ── TLS 1.2 loopback TCP
+      │
+      ▼
+Trial ALPN selection ── HTTP applet ALPN mismatch
 ```
 
 The negotiation group has its own ordered subgroups:
@@ -99,11 +102,13 @@ Each boundary answers a different question: decoding does not establish negotiat
 | Topic | Source | What to follow |
 |---|---|---|
 | Negotiation and group choice | [negotiation groups](negotiation/testcase_gpt_negotiation_groups.cpp) | Version eligibility, local preference, PQC selection and fallback |
-| TLS 1.2 server cipher-suite selection | [negotiation selection](negotiation/testcase_gpt_negotiation_selection.cpp) | RFC 9325 preference, AES-256 strength, offered-suite boundary, and signature-compatible RSA/ECDSA selection |
+| TLS 1.2 cipher-suite eligibility and preference | [negotiation selection](negotiation/testcase_gpt_negotiation_selection.cpp) | Default ClientHello ordering (without changing TLS 1.3 order), RFC 9325 server preference, CBC eligibility only with EtM, AEAD fallback / CBC-only rejection, ServerHello EtM echo, signature-compatible RSA/ECDSA selection, current-offer validation, and RFC 10015 Table 4 static RSA / RSA_PSK exclusion for TLS 1.2 and DTLS 1.2 |
+| ChangeCipherSpec compatibility | [CCS phase tests](handshake/testcase_gpt_ccs.cpp) | TLS 1.2 directional key transition, TLS 1.3 stream compatibility window, and DTLS 1.3 rejection of TLS compatibility CCS serialization |
 | ClientHello version boundary | [version negotiation](negotiation/testcase_gpt_negotiation_versions.cpp) | RFC 8996 rejection of deprecated ClientHello legacy_version with or without supported_versions, plus the independent 0x03xx record-version exception |
-| CertificateVerify | [certificate verification](certificate/testcase_gpt_certificate_verify.cpp) | Signature scheme and certificate verification |
-| TLS 1.3 PHA identity | [PHA response](post_handshake/testcase_gpt_post_handshake_auth.cpp), [PHA composer](post_handshake/testcase_gpt_post_handshake_auth_composer.cpp), [PHA request policy](post_handshake/testcase_gpt_post_handshake_auth_request.cpp) | Request-context correlation, per-request signature policy, identity pinning across Certificate / CertificateVerify, and empty-certificate decline |
-| Server certificate chain | [certificate verification](certificate/testcase_gpt_certificate_verify.cpp) | Issuer-signature verification, chain ordering, root omission and incomplete/ambiguous path rejection |
+| ClientHello extension parsing | [extension negotiation](negotiation/testcase_gpt_negotiation_extensions.cpp) | Extension-offer capture (including the exact ALPN ProtocolNameList), ServerHello / EncryptedExtensions response validation, client rejection of unsolicited, unoffered, zero-length/truncated, or multi-entry ALPN selections with fatal `illegal_parameter`, and malformed ClientHello ALPN ProtocolNameList rejection with fatal `decode_error` for TLS 1.2 and TLS 1.3 |
+| CertificateVerify | [CertificateVerify validation](certificate/testcase_gpt_certificate_verify.cpp) | TLS 1.2 / 1.3 scheme eligibility, handshake-state boundary, signature verification, and fatal-alert behavior |
+| Server certificate policy | [server certificate selection](certificate/testcase_gpt_server_certificate.cpp) | RSA key-strength boundary, credential/key-type selection, certificate-signature policy, issuer-verified chains, root omission, and client/PHA identity selection |
+| TLS 1.3 PHA identity | [PHA response](post_handshake/testcase_gpt_post_handshake_auth.cpp), [PHA composer](post_handshake/testcase_gpt_post_handshake_auth_composer.cpp), [PHA request policy](post_handshake/testcase_gpt_post_handshake_auth_request.cpp) | Request-context correlation, per-request signature policy, identity pinning across Certificate / CertificateVerify, empty-certificate decline, and fatal-alert handling when a CertificateRequest extension writer fails |
 | TLS 1.2 signature policy | [TLS 1.2 signature algorithms](certificate/testcase_gpt_signature_algorithms_tls12.cpp) | Signature-algorithm negotiation |
 | Handshake protection | [handshake protection](handshake/testcase_gpt_handshake_protection.cpp) | Protected handshake boundary and failure handling |
 | Record sequence | [record sequence](record/testcase_gpt_record_sequence.cpp) | Directional sequence state and exhaustion |
@@ -111,6 +116,8 @@ Each boundary answers a different question: decoding does not establish negotiat
 | KeyUpdate | [KeyUpdate flow](post_handshake/testcase_gpt_key_update_flow.cpp) | Directional traffic-secret transition |
 | Network Session adapter | [TLS Adapter](transport/testcase_gpt_network_session_adapter.cpp) | Send queue, adapter preparation and close-after-flush |
 | HTTP server/client interoperability | [Cross-backend HTTP](interoperability/testcase_gpt_http_server_client_cross_interop.cpp) | HTTP/1.1 request and parsed response across OpenSSL/Trial in both directions |
+| Server ALPN selection | [TLS backend cross-interoperability](interoperability/testcase_gpt_tls_backend_cross_interop.cpp), [HTTP applet ALPN](interoperability/testcase_gpt_http_server_client_cross_interop.cpp) | TLS 1.2/1.3 strict and no-strict negotiation, empty-policy rejection, exact opaque-identifier matching, 1–255-byte configuration bounds, peer-observed fatal `no_application_protocol`, and HTTP mismatch rejection before request dispatch |
+| OCSP stapling / extension writer failure | [TLS backend cross-interoperability](interoperability/testcase_gpt_tls_backend_cross_interop.cpp) | TLS 1.2 CertificateStatus and TLS 1.3 leaf CertificateEntry response placement, DER-valid OCSP transport fixture, and OpenSSL-observed fatal alert on extension serialization failure |
 | Trial loopback | [TLS loopback](transport/testcase_gpt_loopback_tcp.cpp) | Handshake, application data and connection lifecycle |
 | OpenSSL peer | [external PSK](negotiation/testcase_gpt_openssl_external_psk.cpp) | External-PSK selection and certificate fallback |
 | HelloRetryRequest | [HRR PSK binder](key_schedule/testcase_gpt_psk_hrr_binder.cpp), [HRR suite continuity](key_schedule/testcase_gpt_psk_hrr_suite.cpp) | Transcript transformation, binder validation and selected-hash continuity |
@@ -118,6 +125,148 @@ Each boundary answers a different question: decoding does not establish negotiat
 | TLS 1.2 renegotiation | [renegotiation dispatcher](renegotiation/testcase_gpt_renegotiation.cpp), [loopback integration](renegotiation/testcase_gpt_loopback_tcp_tls12_renegotiation.cpp) | RFC 5746 signaling, policy, composer and live-socket lifecycle |
 | TLS 1.2 tickets | [SessionTicket dispatcher](post_handshake/testcase_gpt_session_ticket.cpp) | Ticket negotiation, abbreviated resumption and failed-Finished rollback |
 | Record limits and fragmentation | [record limits](record/testcase_gpt_record_limits.cpp), [fragmentation](record/testcase_gpt_record_fragmentation.cpp) | Negotiated bounds, multi-record messages and interleaving rejection |
+
+### ChangeCipherSpec: TLS compatibility versus DTLS 1.3
+
+TLS 1.3 over a reliable stream may carry a compatibility ChangeCipherSpec record during the permitted handshake window. It is ignored: it does not activate protection or reset the TLS 1.3 record sequence. DTLS 1.3 does not use this compatibility record and MUST NOT send ChangeCipherSpec (RFC 9147 §5).
+
+```text
+TLS 1.3 / TCP
+  compatibility CCS
+       |
+       v
+  permitted handshake window
+       |
+       +--> consume and ignore
+       +--> preserve TLS 1.3 protection and sequence state
+
+DTLS 1.3
+  attempted compatibility CCS
+       |
+       v
+  DTLS 1.3 record builder
+       |
+       +--> unsupported record type
+       +--> serialization rejected
+       +--> no CCS wire bytes
+```
+
+The focused CCS group keeps these rules separate. Its TLS cases cover the compatibility window, HelloRetryRequest, malformed bodies, fragment boundaries, and the TLS 1.2 key transition. The DTLS 1.3 case exercises the record-builder exclusion directly and verifies that serialization emits no bytes. It is a record-construction guard test, not a claim of a complete DTLS 1.3 handshake interoperability test; the independent DTLS 1.3 construction vectors remain in `testcase_construct_dtls13.cpp`.
+
+### Negotiation, ALPN, and extension-writer boundaries
+
+TLS 1.2 cipher-suite selection is a sequence of filters, not a direct choice from the peer's list. The ClientHello offer is interpreted together with the negotiated version, authentication identity, signature schemes, and record-protection extensions. The tests keep client offer order, server preference, and final ServerHello validation separate:
+
+```text
+ClientHello
+  |
+  +-- protocol version (TLS 1.2 / DTLS 1.2)
+  +-- cipher-suite offer
+  +-- signature_algorithms
+  +-- encrypt_then_mac
+          |
+          v
+candidate eligibility
+  |
+  +-- compatible key type and signature scheme
+  +-- CBC requires EtM; otherwise use an eligible AEAD suite
+  +-- exclude RFC 10015 Table 4 static RSA / RSA_PSK suites
+          |
+          v
+server preference and selected suite
+          |
+          v
+ServerHello
+  +-- selected suite must be in this ClientHello offer
+  +-- failed serialization emits no partial ServerHello
+```
+
+The default TLS 1.2 ClientHello ordering test is separate from server-side preference tests; it also asserts that TLS 1.3 cipher-suite order is unchanged. The RFC 10015 regression enumerates Table 4 codepoints through TLS 1.2 and DTLS 1.2 ClientHello writers and final ServerHello writers, including direct protection-state setup. It retains ECDHE_RSA as a valid ephemeral key-exchange suite. This is specifically the Table 4 static RSA / RSA_PSK boundary; it does not claim coverage of the separate RFC 10015 Tables 2 and 5.
+
+ALPN has two independent validation directions:
+
+```text
+ClientHello ProtocolNameList
+          |
+          v
+server policy: exact opaque identifier match
+          |
+          +-- TLS 1.2 ServerHello / TLS 1.3 EncryptedExtensions
+          |
+          v
+client validates the selected protocol
+          |
+          +-- exactly one protocol, present in its offer
+          +-- invalid selection -> fatal illegal_parameter
+          +-- malformed ProtocolNameList -> fatal decode_error
+```
+
+The client-side parser cases use production-generated valid extension bytes and mutate only the ProtocolName length for malformed inputs. The OpenSSL peer cases observe server-side selection and fatal alerts for both TLS 1.2 and TLS 1.3, including strict and no-strict policy behavior. The two directions are intentionally kept distinct: a server choosing a protocol does not replace the client's obligation to validate the response.
+
+OCSP and extension-writer failures are exercised at the wire/peer boundary:
+
+```text
+Client status_request
+        |
+        v
+server's local OCSP response
+        |
+        +-- TLS 1.2 CertificateStatus
+        +-- TLS 1.3 leaf CertificateEntry
+        |
+        v
+OpenSSL peer observes the exact DER response
+
+extension writer failure
+        |
+        +-- CertificateEntry extension
+        +-- PHA CertificateRequest extension
+        |
+        v
+no partial handshake message
+        |
+        v
+fatal internal_error delivered to the peer
+```
+
+The OCSP interoperability fixture verifies DER transport and byte preservation, not application-level OCSP certificate-status policy. The PHA composer case additionally verifies that a failed CertificateRequest is not registered as pending and that record protection remains available until the protected fatal alert is flushed.
+
+### Certificate selection and CertificateVerify
+
+The certificate tests keep three independent policy questions visible:
+
+- `signature_algorithms` constrains the signature used by CertificateVerify.
+- `signature_algorithms_cert` constrains signatures on certificates in the presented chain.
+- Credential selection must match the selected scheme to the actual key type and certificate identity; the emitted Certificate and CertificateVerify must use the same selected identity.
+
+```text
+ClientHello / CertificateRequest offers
+          |
+          +-- signature_algorithms
+          |          |
+          |          v
+          |   CertificateVerify scheme
+          |
+          +-- signature_algorithms_cert
+                     |
+                     v
+             certificate-chain signatures
+
+registered credentials
+          |
+          v
+ filter by KID / usage / key type
+          |
+          v
+ select compatible leaf + private key + scheme
+          |
+          +------> Certificate
+          |
+          +------> CertificateVerify
+                    (same pinned identity)
+```
+
+The server-certificate identity scenario intentionally exercises the process-wide TLS advisor credential registry initialized by the TLS testcase entry point. It reloads the same ECDSA identity to check same-KID/NID replacement without duplicating the registration, then checks that other key-type registrations remain available. The other certificate and CertificateVerify scenarios use fresh Sessions and local key material. The chain-policy scenario separately checks issuer validation, peer-chain retention, empty-certificate clearing, and request-scoped client/PHA identity selection.
 
 TLS 1.3 PHA is intentionally split by responsibility: request validation and policy registration, Certificate response/context handling, and complete response composition are separate test files. A request context selects one pending exchange; the client identity chosen for that exchange is reused by its Certificate and CertificateVerify messages. The tests use fresh Sessions and request contexts so one PHA exchange does not supply state to another.
 
@@ -168,7 +317,7 @@ TLS identity, ticket, handshake, and transport fixtures belong under this TLS te
 |---|---|
 | `common/` | Shared wire helpers and Session fixtures |
 | `negotiation/` | Versions, extensions, cipher suites, groups and key shares |
-| `certificate/` | Certificate messages and signature policy |
+| `certificate/` | CertificateVerify, Certificate / CertificateRequest messages, server credential selection and chain policy |
 | `handshake/` | Handshake transitions, Finished prerequisites and early data |
 | `key_schedule/` | Key schedule, PSK binder and transcript calculations |
 | `record/` | Record protection, sequence, DTLS and fragmentation |

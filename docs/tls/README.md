@@ -1,8 +1,9 @@
 # TLS
 
-> Edition 2 · Revision 1164  
-> Source base : Revision 1164
-> Documented with GPT-6 — concepts, learning & examples
+> Edition 2 · Revision 1165  
+> Source base : Revision 1165
+> Documented with GPT-6
+> — source structure, implementation & tests
 
 ## Context
 
@@ -416,6 +417,62 @@ Handshake
 ```
 
 This is important because TLS 1.3 moves much of the negotiation surface into extensions. The extension classes therefore participate in both wire decoding and semantic negotiation.
+
+For the Trial server, ALPN negotiation parses the ClientHello `ProtocolNameList` as individual length-prefixed opaque byte strings and compares complete protocol identifiers. A zero-length or truncated `ProtocolName` is malformed and produces a fatal `decode_error`; a byte sequence embedded inside a different identifier is not a match. Only an exact offered identifier can be selected and scheduled in the server response. In strict mode, an empty server list or no exact match queues a fatal `no_application_protocol` alert and terminates the handshake. An absent ALPN extension is not rejected solely because the server list is empty. The explicit no-strict session option and PCAP replay exemption are fixture/replay behavior. On the client side, the current `protection_context` retains the exact ClientHello ALPN list; a ServerHello or EncryptedExtensions acknowledgement must contain one protocol from that list. Unsolicited, unoffered, or multi-entry selections are rejected with fatal `illegal_parameter` before the selected protocol is published.
+
+### OCSP stapling and extension-writer failure
+
+The `status_request` extension is an opt-in request for certificate status, not
+a statement that the peer certificate has already been validated. The
+application supplies the stapled DER `OCSPResponse` for the current TLS
+Session; response freshness and certificate association must match the
+selected leaf certificate.
+
+```text
+TLS 1.2
+ClientHello(status_request)
+        |
+        v
+ServerHello(status_request acknowledgement)
+        |
+        v
+Certificate
+        |
+        v
+CertificateStatus(OCSPResponse)   [optional]
+
+TLS 1.3
+ClientHello(status_request)
+        |
+        v
+EncryptedExtensions
+        |
+        v
+Certificate
+  └── leaf CertificateEntry
+        └── status_request(OCSPResponse)
+```
+
+The TLS 1.2 acknowledgement is an empty ServerHello extension; the response
+itself is the CertificateStatus handshake message after Certificate. TLS 1.3
+does not acknowledge status_request in ServerHello: the response is carried
+inside the leaf CertificateEntry. The TLS 1.2 response may be omitted even
+after acknowledgement. The deprecated `status_request_v2` path is not
+implemented.
+
+The SDK handles the extension and response wire format. It does not claim to
+validate the OCSP response signature, responder trust, certificate binding,
+freshness, or revocation status. Those checks remain with the application or
+certificate-validation provider.
+
+Extension writers can fail while a handshake message is being serialized.
+When failure occurs before record protection consumes sequence/key state, the
+Trial composer sends a fatal `internal_error` alert using the still-valid
+write state. If protection or transport handoff has already advanced or become
+ambiguous, the Session is retired instead of attempting an unsafe retry. The
+same pre-protection failure rule is applied to the TLS 1.3 PHA
+CertificateRequest composer path. Debug trace output identifies the Session,
+direction, handshake, extension, serialization stage, body size, and error.
 
 ### Negotiation
 
@@ -1003,10 +1060,11 @@ TLS therefore owns the handshake/security semantics shared with QUIC, while TCP/
 ---
 
 ```text
-┌──────────────────────────────────────┐
-│ hotplace study                       │
-│ Edition 2 · Revision 1162            │
-│ Documented with GPT-6                │
-│ — study, reconstruction & review     │
-└──────────────────────────────────────┘
+┌──────────────────────────────────────────────────┐
+│ hotplace study                                   │
+│ Edition 2 · Revision 1165                        │
+│ Source base : Revision 1165                      │
+│ Documented with GPT-6                            │
+│ — source structure, implementation & tests       │
+└──────────────────────────────────────────────────┘
 ```

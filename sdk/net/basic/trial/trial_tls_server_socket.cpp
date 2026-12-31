@@ -108,10 +108,6 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
 
         const bool tls_stream = (session_type_t::tls == session->get_type());
         const bool tls12_stream = tls_stream && session->get_tls_protection().is_kindof_tls1_2();
-        // The initial ClientHello is parsed before the negotiated TLS version
-        // is committed to tls_protection. Keep the configured TLS 1.3 ceiling
-        // so fatal alerts from early TLS 1.3 parsing failures can still be sent.
-        const bool tls13_candidate = tls_stream && (tls1_3 == _maxspec);
         auto read_and_produce = [&]() -> return_t {
             return_t read_ret = errorcode_t::success;
             if (read_socket_recv & mode) {
@@ -135,12 +131,10 @@ return_t trial_tls_server_socket::read(socket_context_t* handle, int mode, char*
                 // iocp & epoll, handshake, alert. The status hook may compose
                 // and send the server's next handshake flight synchronously.
                 read_ret = session->get_secure_prosumer()->produce(session, from_client, (byte_t*)ptr_data, ptr_size);
-                const tls_version_t negotiated_version = session->get_tls_protection().get_tls_version();
-                const bool tls13_stream = tls_stream && (tls1_3 == negotiated_version || (tls13_candidate && (tls1_0 == negotiated_version)));
-                // A TLS 1.3 parser or protocol-state failure can queue a fatal alert
-                // with bad_format/handshake_failure as well as verification_failure.
-                // Flush every locally generated fatal alert before retiring the session.
-                if ((errorcode_t::success != read_ret) && tls13_stream && (false == session->is_terminal()) && session->has_alert(from_client, tls_alertlevel_t::fatal)) {
+                // A fatal alert queued while parsing a TLS ClientHello must be
+                // flushed for both TLS 1.2 and TLS 1.3. The negotiated version is
+                // not committed yet on this path, so do not gate delivery on it.
+                if ((errorcode_t::success != read_ret) && tls_stream && (false == session->is_terminal()) && session->has_alert(from_client, tls_alertlevel_t::fatal)) {
                     return_t alert_ret =
                         tls_flush_alerts(session, from_client, from_server, [this, handle](binary_t& wire) -> return_t { return send_wire_data(handle, wire); });
                     session->mark_terminal();

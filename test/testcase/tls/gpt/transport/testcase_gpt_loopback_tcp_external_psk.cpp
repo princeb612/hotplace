@@ -473,6 +473,9 @@ static void test_tls13_external_psk_handshake_over_loopback_tcp(bool cert_with_e
 
     if (server_context_open) {
         auto server_session = server_context->handle.session;
+        // This fixture exercises external-PSK identity and SNI/ALPN scope,
+        // not server ALPN protocol selection. Keep those policies independent.
+        server_session->get_keyvalue().set(session_conf_no_strict_alpn, 1);
         tls_external_psk server_external_psk = external_psk;
         if (unknown_identity) {
             server_external_psk.identity.push_back(0xff);

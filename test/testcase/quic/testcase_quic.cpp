@@ -76,6 +76,8 @@ void test_quic_xargs_org() {
 
     return_t ret = errorcode_t::success;
     tls_session server_session(session_type_t::quic);
+    // This fixture replays captured handshake packets; do not apply the local server ALPN selection policy.
+    server_session.get_keyvalue().set(session_conf_replay_pcap, 1);
 
     tls_protection& protection = server_session.get_tls_protection();
     auto& secrets = protection.get_secrets();

@@ -19,15 +19,22 @@ namespace net {
 
 // net/server
 
+class netstream_base;
+class netstream_data;
+class network_protocol;
+class network_protocol_extstate;
+class network_protocol_extstate_provider;
+class network_protocol_dispatcher;
+class network_protocol_group;
+class network_protocol_session;
 class network_server;
 class network_session;
 class network_session_data;
 class network_session_manager;
 class network_stream;
-class netstream_data;
-class network_protocol;
-class network_protocol_dispatcher;
-class network_protocol_group;
+class network_wire_stream;
+class protocol_stream;
+class read_queue;
 class server_conf;
 
 typedef network_session_manager net_session_manager;

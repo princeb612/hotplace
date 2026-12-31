@@ -20,6 +20,8 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_finished.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_key_update.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record.hpp>
+#include <hotplace/sdk/net/tls/tls/record/tls_record_alert.hpp>
+#include <hotplace/sdk/net/tls/tls/record/tls_record_application_data.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_records.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
@@ -234,11 +236,43 @@ return_t tls_composer::request_post_handshake_auth(const binary_t& request_conte
             send_attempted = true;
             return send(current, wire);
         });
-        if ((errorcode_t::success != ret) && (send_attempted || (errorcode_t::invalid_parameter != ret))) {
-            // The CertificateRequest writer updates the transcript and registers
-            // its request_context before the transport callback. Do not reuse a
-            // session after a partial send or a post-serialization failure.
-            session->mark_terminal();
+        if (errorcode_t::success != ret) {
+            if (send_attempted || session->is_terminal()) {
+                // A transport failure or a failure after record protection starts
+                // makes the PHA request ambiguous; do not reuse this session.
+                session->mark_terminal();
+            } else {
+                // CertificateRequest serialization failed before record
+                // protection and before handshake postprocessing changed the
+                // transcript. Send a protected TLS 1.3 fatal alert with the
+                // still-current write sequence number instead of leaving EOF.
+                tls_records alerts;
+                tls_record_builder alert_builder;
+                alert_builder.set(from_server).construct().add(&alerts, tls_content_type_t::alert, session, [&](tls_record* alert_record) -> return_t {
+                    auto protected_record = dynamic_cast<tls_record_application_data*>(alert_record);
+                    if (nullptr != protected_record) {
+                        *protected_record << new tls_record_alert(session, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                        return errorcode_t::success;
+                    }
+
+                    auto alert = dynamic_cast<tls_record_alert*>(alert_record);
+                    if (nullptr == alert) {
+                        return errorcode_t::invalid_context;
+                    }
+                    alert->set(tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                    return errorcode_t::success;
+                });
+                return_t alert_ret = alert_builder.get_returncode();
+                if (errorcode_t::success == alert_ret) {
+                    alert_ret = do_tls_compose(&alerts, from_server, [&](tls_session* current, binary_t& wire) -> return_t { return send(current, wire); });
+                }
+                if (errorcode_t::success != alert_ret) {
+                    session->mark_terminal();
+                    ret = alert_ret;
+                } else {
+                    ret = errorcode_t::handshake_failure;
+                }
+            }
         }
     }
     __finally2 {

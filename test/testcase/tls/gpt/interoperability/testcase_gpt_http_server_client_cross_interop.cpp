@@ -124,7 +124,8 @@ static void testcase_http_server_client_cross_case(bool openssl_server) {
     }
 
     const http_client_tls_backend_t client_backend_type = openssl_server ? http_client_tls_backend_t::trial : http_client_tls_backend_t::openssl;
-    const uint32 client_timeout_ms = 5000;
+    // Keep expected cross-backend timeout/stall classifications bounded for repeated TLS-suite runs.
+    const uint32 client_timeout_ms = 2000;
     http_client client(client_backend_type);
     client.set_wto(client_timeout_ms);
 
@@ -424,6 +425,135 @@ static void testcase_http_server_builder_applet_case(uint32 backend_scheme, cons
                     response_count, static_cast<uint32>(state.response_result.load()), state.request_valid.load() ? 1 : 0);
 }
 
+struct test_http_server_builder_alpn_observation {
+    bool alert_received;
+    uint8 alert_level;
+    uint8 alert_description;
+
+    test_http_server_builder_alpn_observation() : alert_received(false), alert_level(0), alert_description(0) {}
+};
+
+static void test_http_server_builder_alpn_message_callback(int write_p, int version, int content_type, const void* buffer, size_t length, SSL* ssl, void* argument) {
+    (void)version;
+    (void)argument;
+    if ((0 == write_p) && (SSL3_RT_ALERT == content_type) && (nullptr != buffer) && (2 <= length)) {
+        SSL_CTX* context = (nullptr == ssl) ? nullptr : SSL_get_SSL_CTX(ssl);
+        auto observation = (nullptr == context) ? nullptr : static_cast<test_http_server_builder_alpn_observation*>(SSL_CTX_get_app_data(context));
+        if (observation) {
+            const byte_t* alert = static_cast<const byte_t*>(buffer);
+            observation->alert_received = true;
+            observation->alert_level = alert[0];
+            observation->alert_description = alert[1];
+        }
+    }
+}
+
+static void testcase_http_server_builder_alpn_mismatch_case(bool server_h2, const binary_t& client_offer, const char* label) {
+    const char* function_name = __FUNCTION__;
+    _test_case.begin(label);
+
+    return_t ret = test_http_server_builder_load_applet_trial_certificates();
+    _test_case.test(ret, function_name, "load the Trial HTTP applet server identities");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    uint16 https_port = 0;
+    ret = test_network_server_loopback_select_port(&https_port);
+    const bool port_valid = (errorcode_t::success == ret) && (0 != https_port);
+    _test_case.test(port_valid ? errorcode_t::success : errorcode_t::invalid_parameter, function_name, "select an HTTPS loopback port");
+    if (false == port_valid) {
+        return;
+    }
+
+    server_socket_builder adapter_builder;
+    server_socket_adapter* adapter = adapter_builder.set(socket_scheme_trial).build_adapter();
+    const bool adapter_valid = (nullptr != adapter);
+    _test_case.test(adapter_valid ? errorcode_t::success : errorcode_t::invalid_parameter, function_name, "construct the Trial server adapter");
+    if (false == adapter_valid) {
+        return;
+    }
+
+    test_http_server_builder_applet_state state;
+    state.https_port = https_port;
+    t_shared_instance<http_server> server;
+    {
+        http_server_builder builder;
+        builder.set(adapter)
+            .enable_http(false)
+            .enable_https(true)
+            .set_port_https(https_port)
+            .set_tls_verify_peer(0)
+            .enable_ipv4(true)
+            .enable_ipv6(false)
+            .enable_h1(false == server_h2)
+            .enable_h2(server_h2)
+            .set_handler(test_http_server_builder_applet_consumer, &state)
+            .set_tls_cipher_list(http_server_client_cross_ciphersuites());
+
+        http_server* instance = builder.build();
+        const bool server_valid = (nullptr != instance);
+        _test_case.test(server_valid ? errorcode_t::success : errorcode_t::invalid_parameter, function_name, "build the HTTP applet server");
+        if (false == server_valid) {
+            return;
+        }
+        state.server = instance;
+        server.make_share(instance);
+    }
+
+    ret = server->start();
+    _test_case.test(ret, function_name, "start the HTTP applet TLS listener");
+    if (errorcode_t::success != ret) {
+        server->stop();
+        return;
+    }
+
+    uint32 context_flags = tlscontext_flag_tls | tlscontext_flag_allow_tls1_3;
+    openssl_tls_context client_context(context_flags);
+    client_context.set_verify(0);
+    test_http_server_builder_alpn_observation observation;
+    SSL_CTX* native_context = client_context.get_ctx();
+    bool client_configuration_valid = (nullptr != native_context);
+    if (client_configuration_valid) {
+        SSL_CTX_set_app_data(native_context, &observation);
+        SSL_CTX_set_msg_callback(native_context, test_http_server_builder_alpn_message_callback);
+        const int alpn_ret = SSL_CTX_set_alpn_protos(native_context, client_offer.data(), static_cast<unsigned int>(client_offer.size()));
+        client_configuration_valid = (0 == alpn_ret);
+    }
+    _test_case.assert(client_configuration_valid, function_name, "configure the OpenSSL ALPN offer and Alert observer");
+
+    if (client_configuration_valid) {
+        openssl_tls* client_tls = new openssl_tls(&client_context);
+        openssl_tls_client_socket client(client_tls);
+        client_tls->release();
+
+        ret = client.connect("127.0.0.1", https_port, 5);
+        _test_case.assert(errorcode_t::success != ret, function_name, "reject the ALPN offer that does not match the HTTP applet protocol");
+        const bool expected_alert = observation.alert_received && (static_cast<uint8>(tls_alertlevel_t::fatal) == observation.alert_level) &&
+                                    (static_cast<uint8>(tls_alertdesc_t::no_application_protocol) == observation.alert_description);
+        _test_case.assert(expected_alert, function_name, "OpenSSL observes fatal no_application_protocol from the HTTP applet server");
+        client.close();
+    }
+
+    const uint32 request_count = state.request_count.load();
+    _test_case.assert(0 == request_count, function_name, "ALPN rejection occurs before HTTP request dispatch (requests=%u)", request_count);
+
+    ret = server->stop();
+    _test_case.test(ret, function_name, "stop the HTTP applet TLS listener");
+}
+
+static void testcase_http_server_builder_alpn_mismatch() {
+    const binary_t offer_h2 = {2, 'h', '2'};
+    const binary_t offer_http11 = {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+
+    testcase_http_server_builder_alpn_mismatch_case(false, offer_h2, "HTTP/1.1-only applet rejects an h2 ALPN offer");
+    testcase_http_server_builder_alpn_mismatch_case(true, offer_http11, "HTTP/2-only applet rejects an http/1.1 ALPN offer");
+
+    // http_server_builder configures the process-wide Trial advisor policy; restore it before later TLS groups.
+    return_t reset_ret = tls_advisor::get_instance()->enable_alpn(nullptr);
+    _test_case.test(reset_ret, __FUNCTION__, "restore the shared Trial ALPN policy after HTTP applet builder tests");
+}
+
 static void testcase_http_server_builder_applet_interop() {
     testcase_http_server_builder_applet_case(socket_scheme_openssl, "OpenSSL");
     testcase_http_server_builder_applet_case(socket_scheme_trial, "Trial");
@@ -437,4 +567,7 @@ void testcase_gpt_http_server_client_cross_interop() {
     hotplace::net::testcase_http_server_client_cross_case(false);
 }
 
-void testcase_gpt_http_server_builder_applet_interop() { hotplace::net::testcase_http_server_builder_applet_interop(); }
+void testcase_gpt_http_server_builder_applet_interop() {
+    hotplace::net::testcase_http_server_builder_applet_interop();
+    hotplace::net::testcase_http_server_builder_alpn_mismatch();
+}

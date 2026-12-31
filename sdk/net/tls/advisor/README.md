@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1162                    │
-│ Source base : Revision 1162                  │
+│ Edition 3 · Revision 1165                    │
+│ Source base : Revision 1165                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -87,6 +87,8 @@ negotiable groups and key shares
 ```
 
 The shared advisor is a policy/metadata service, not a per-listener cryptographic context. A Trial builder that changes the TLS group policy changes the shared tls_advisor policy used by other Trial sessions as well. Do not infer per-socket isolation from the fact that a builder method supplied the setting.
+
+ALPN uses the same shared-policy boundary. `enable_alpn()` replaces the advisor's encoded protocol-name list and accepts one non-empty identifier of 1–255 bytes; `negotiate_alpn()` parses the peer's length-prefixed `ProtocolNameList` and compares each complete opaque identifier. Zero-length or truncated entries return `bad_format` to the extension layer, which maps the malformed ClientHello offer to fatal `decode_error`. It does not search for the configured identifier as a substring of the serialized list; only an exact offered entry can be selected and scheduled in the server response. The policy is process-wide for Trial TLS sessions; the API is explicitly not thread-safe, so configure it before accepting handshakes and do not mutate it concurrently with negotiation. A strict server receiving a ClientHello ALPN extension fails when the local list is empty or no exact protocol entry matches. `session_conf_no_strict_alpn` suppresses only that no-match failure for an explicitly opted-in session; a common protocol is still selected. PCAP replay is also exempt from live strict rejection. If the ClientHello omits ALPN, this extension parser is not invoked and an empty local list alone does not reject the handshake.
 
 ### TLS 1.3 server signing identity and certificate chain
 

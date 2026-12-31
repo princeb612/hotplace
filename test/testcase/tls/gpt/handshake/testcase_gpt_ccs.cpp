@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_ccs.cpp
  * @author GPT
- * @desc   TLS ChangeCipherSpec compatibility windows and phase validation.
+ * @desc   TLS compatibility CCS windows, DTLS 1.3 exclusion, and phase validation.
  */
 
 #include <atomic>
@@ -10,6 +10,28 @@
 #include <thread>
 
 #include "testcase_gpt_common.hpp"
+
+static void test_dtls13_compatibility_ccs_is_not_serialized() {
+    // Scenario: DTLS 1.3 must not send the TLS 1.3 compatibility ChangeCipherSpec record.
+    // Action: Build and serialize an outbound CCS record for a DTLS 1.3 Session.
+    // Expected: The DTLS 1.3 record builder rejects the unsupported record and emits no wire bytes.
+    _test_case.begin("DTLS 1.3 does not serialize TLS compatibility ChangeCipherSpec");
+
+    tls_session session(session_type_t::dtls);
+    session.get_tls_protection().set_tls_version(dtls1_3);
+
+    tls_record_builder builder;
+    tls_record* record = builder.set(tls_content_type_t::change_cipher_spec).set(&session).build();
+    _test_case.assert(nullptr != record, __FUNCTION__, "construct the DTLS 1.3 unsupported-record sentinel");
+
+    if (record) {
+        binary_t wire;
+        return_t ret = record->write(from_server, wire);
+        _test_case.assert(errorcode_t::not_supported == ret, __FUNCTION__, "reject DTLS 1.3 compatibility CCS serialization");
+        _test_case.assert(wire.empty(), __FUNCTION__, "emit no DTLS 1.3 ChangeCipherSpec bytes");
+        record->release();
+    }
+}
 
 static void test_tls13_compatibility_ccs_handshake_window() {
     // Scenario: Verify TLS 1.3 compatibility CCS is accepted in the permitted handshake window without activating record protection.
@@ -704,6 +726,7 @@ static void test_tls12_malformed_ccs_body_rejection() {
 }
 
 void testcase_gpt_ccs() {
+    test_dtls13_compatibility_ccs_is_not_serialized();
     test_tls13_compatibility_ccs_handshake_window();
     test_tls13_compatibility_ccs_respects_handshake_fragment_boundary();
     run_tls12_ccs_phase_validation_cases();

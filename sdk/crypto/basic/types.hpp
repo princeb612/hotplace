@@ -35,6 +35,8 @@
 #include <openssl/sha.h>
 #include <openssl/ssl.h>
 // #include <openssl/whrlpool.h>
+#include <openssl/ocsp.h>
+#include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L

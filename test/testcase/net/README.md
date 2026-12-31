@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1164                    │
-│ Source base : Revision 1164                  │
+│ Edition 2 · Revision 1165                    │
+│ Source base : Revision 1165                  │
 │ Documented with GPT-6                        │
 │ — testcase inputs, procedures & verification │
 └──────────────────────────────────────────────┘
@@ -61,11 +61,21 @@ The remaining tests use inputs constructed directly in C++ rather than these two
 
 - **HPACK Huffman:** each RFC sample is encoded and compared with fixed hexadecimal bytes; the result is decoded and checked for success and equality with the original sample.
 - **RFC 7541:** integer and header representations are checked against selected fixed encodings, decoded values, and dynamic-table state. The exact assertions vary by example.
-- **OAuth authorization-code lifecycle:** six isolated GPT scenarios exercise client/redirect binding, expiry, single-use redemption, replay rejection, mismatch retry preservation, and rejection of legacy unbound codes.
+- **OAuth authorization-code lifecycle:** six isolated GPT scenarios cover client/redirect binding, expiry, single-use redemption, replay rejection, mismatch retry preservation, and rejection of legacy unbound codes.
 - **OAuth successful token response:** three isolated GPT scenarios check the Authorization Code, Password, and Client Credentials success schemas, including Bearer token type, `expires_in`, cache headers, and grant-specific refresh-token presence.
 - **OAuth Client Credentials authentication:** five isolated route-level GPT scenarios verify fail-closed behavior when token-endpoint authentication is unconfigured, rejection when authentication is configured only after `apply()`, missing-credential challenge behavior, resolver acceptance for the matching client, and rejection of a mismatched `client_id`.
-- **OAuth refresh-token lifecycle:** eleven isolated GPT scenarios verify refresh-token indexing, access/refresh pair rotation, single-use and concurrent replay rejection, client binding, expiry, revocation, access-token-only issuance, authenticated token-endpoint dispatch, and invalid_grant cache headers.
-- **OAuth request-parameter multiplicity:** nine isolated route-level GPT scenarios reject repeated RFC 6749 authorization/token parameters across query and form-urlencoded inputs, preserve safe error redirects, reject ambiguous client/redirect targets, avoid echoing ambiguous state, and allow repeated unknown extension parameters.
+- **OAuth refresh-token grant:** fourteen isolated scenarios progress from credential-store rotation, client binding, expiry and revocation through access-token-only grants, authenticated and public-client route dispatch, concurrent replay, token-family revocation, and scope narrowing.
+- **OAuth credential-store lifecycle:** four isolated scenarios cover client removal and dependent code/token cleanup, duplicate client registration and owner-index integrity, expired token-pair cleanup while retaining live clients, and authorization-code expiry cleanup.
+- **RFC 7009 token revocation:** six isolated route-level scenarios cover refresh-token and access-token family invalidation, unknown/wrong-client token handling, unsupported `token_type_hint` fallback, malformed/duplicate parameters and method rejection, and confidential-client authentication.
+- **OAuth request-parameter multiplicity and token-form validation:** twenty isolated route-level scenarios reject repeated standard authorization/token parameters, preserve safe error redirects, reject ambiguous client/redirect targets, avoid echoing ambiguous state, allow repeated extension parameters, and validate form decoding, media type, required fields, UTF-8, and unsupported grants.
+
+The HTTP/1.1 OAuth dispatch follows the study progression in `testcase_gpt.cpp`: authorization-code lifecycle, successful token response, Client Credentials authentication, refresh-token grant, credential-store lifecycle, RFC 7009 revocation, then request-parameter multiplicity. This order is pedagogical, not a shared-state dependency. Each scenario constructs its own credential store or route fixture; cases that need a second client or fallback path create a separate local fixture rather than relying on state left by an earlier scenario.
+
+**Scenario / Action / Expected — refresh-token rotation:** a client receives an access/refresh pair; the test exchanges the refresh token and then attempts replay. Expected: the replacement pair is valid, the original pair is no longer usable, and a rejected replay cannot consume or invalidate a different client's credentials.
+
+**Scenario / Action / Expected — token revocation:** a confidential client submits an authenticated RFC 7009 request with an access or refresh token. Expected: revoking either member invalidates the associated token family; unknown or wrong-client tokens receive the protocol-defined successful response without cross-client revocation.
+
+**Scenario / Action / Expected — duplicate parameters:** an authorization or token request contains a repeated standard parameter, an ambiguous redirect/client target, or a repeated extension parameter. Expected: ambiguous standard inputs fail safely without reflecting untrusted state or redirect targets, while unknown extension parameters remain permitted where the protocol allows them.
 - **HTTP authentication scheme matching:** six isolated GPT scenarios verify case-insensitive complete-token dispatch for Basic, Digest, and Bearer; the default Bearer resolver preserves case-sensitive token lookup and rejects a longer `BearerExtra` scheme.
 - **RFC 6750 Bearer syntax and challenge policy:** sixteen isolated GPT scenarios validate the complete `b64token` grammar before resolver dispatch, reject repeated Authorization fields, distinguish `invalid_request` from `invalid_token`, and preserve application-owned `insufficient_scope` / mixed-scheme challenges.
 - **HTTP client request-target:** the URL-based client loopback regression verifies that a literal URI fragment is omitted, escaped `%23` path octets and GET query parameters are preserved, and the callback sees the decoded path/query without the fragment.

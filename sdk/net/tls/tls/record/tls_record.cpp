@@ -132,7 +132,8 @@ return_t tls_record::write(tls_direction_t dir, binary_t& bin) {
     critical_section_guard record_guard(session->get_tls_protection().get_record_protection_lock(dir));
     auto snapshot = bin.size();
     bool write_body_started = false;
-    bool tls12_peer_record_size_refusal = false;
+    bool write_header_started = false;
+    bool peer_record_size_refusal = false;
     __try2 {
         if (session->is_terminal()) {
             ret = errorcode_t::disconnect;
@@ -154,9 +155,9 @@ return_t tls_record::write(tls_direction_t dir, binary_t& bin) {
             __leave2_trace(ret);
         }
 
-        // Preprocess refusal occurs before serialization and cannot consume
-        // record protection state. From the body writer onward, failures may
-        // leave sequence/key state advanced and must fail closed.
+        // The body writer serializes plaintext. Record protection and its
+        // sequence/key state begin in do_write_header(), so a body-serialization
+        // failure can still be followed by a fatal Alert on the same session.
         write_body_started = true;
         binary_t body;
         ret = do_write_body(dir, body);
@@ -165,13 +166,14 @@ return_t tls_record::write(tls_direction_t dir, binary_t& bin) {
         }
 
         auto session_type = session->get_type();
-        // A TLS 1.2 application-data peer-limit refusal is detected before
-        // encryption. It cannot consume the record sequence or protection state.
-        if ((session_type_t::tls == session_type) && session->get_tls_protection().is_kindof_tls1_2() && (tls_content_type_t::application_data == get_type()) &&
-            apply_protection() && session->get_session_info(dir).apply_protection()) {
+        // Peer record_size_limit is checked in do_write_header() before
+        // encryption. Preserve the session when that intentional refusal occurs
+        // for either TLS version; no record sequence or protection state is consumed.
+        if (((session_type_t::tls == session_type) || (session_type_t::dtls == session_type)) && apply_protection() &&
+            session->get_session_info(dir).apply_protection()) {
             const auto peer_dir = (from_client == dir) ? from_server : from_client;
             const auto peer_limit = session->get_session_info(peer_dir).get_keyvalue().get(session_record_size_limit);
-            tls12_peer_record_size_refusal = (peer_limit != 0) && (body.size() > peer_limit);
+            peer_record_size_refusal = (peer_limit != 0) && (body.size() > peer_limit);
         }
         // auto& protection = session->get_tls_protection();
         auto is_dtls = (session_type == session_type_t::dtls);
@@ -186,6 +188,7 @@ return_t tls_record::write(tls_direction_t dir, binary_t& bin) {
             }
         }
 
+        write_header_started = true;
         ret = do_write_header(dir, bin, body);  // encryption
         if (errorcode_t::success != ret) {
             __leave2_trace(ret);
@@ -229,12 +232,13 @@ return_t tls_record::write(tls_direction_t dir, binary_t& bin) {
                                                                 (tls_content_type_t::application_data == get_type()) && (session_type_t::tls == session->get_type()) &&
                                                                 session->get_tls_protection().is_kindof_tls1_2() && session->get_session_info(dir).apply_protection() &&
                                                                 (session->get_recordno(dir) >= tls12_record_sequence_reserve_start);
-            const bool tls12_peer_limit_refusal = tls12_peer_record_size_refusal && (errorcode_t::exceed == ret);
-            if ((false == tls12_application_data_reserve_refusal) && (false == tls12_peer_limit_refusal) && (session_type_t::tls == session->get_type()) &&
-                session->get_tls_protection().is_kindof_tls1_2()) {
-                // Only explicit pre-serialization reserve and pre-encryption
-                // peer-limit refusals are non-terminal. Other TLS 1.2 write
-                // failures retain fail-closed handling.
+            const bool peer_limit_refusal = peer_record_size_refusal && (errorcode_t::exceed == ret);
+            if ((false == tls12_application_data_reserve_refusal) && (false == peer_limit_refusal) && write_header_started &&
+                (session_type_t::tls == session->get_type())) {
+                // Once record protection has started, a failed write may have
+                // consumed sequence/key state. Fail closed for TLS 1.2 and 1.3.
+                // A handshake-body serialization failure before this point can
+                // still be followed by a fatal Alert using the current sequence.
                 session->mark_terminal();
             }
         }

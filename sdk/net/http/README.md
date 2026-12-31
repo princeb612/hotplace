@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1156                    │
-│ Source base : Revision 1156                  │
+│ Edition 3 · Revision 1165                    │
+│ Source base : Revision 1165                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -112,6 +112,8 @@ For HTTP/1.1 requests with an incomplete body and an `Expect` field, the parser 
 
 - Plain HTTP uses the configured HTTP port.
 - HTTPS uses TLS over TCP. ALPN selects `h2` when HTTP/2 is enabled, otherwise `http/1.1`.
+
+For the Trial adapter, a ClientHello ALPN offer with no protocol in common with the configured endpoint policy is rejected with fatal `no_application_protocol` before HTTP request dispatch. The ALPN-less path remains distinct: strict no-match rejection applies only when the client actually sends the ALPN extension.
 - HTTP/3 setup requests `socket_scheme_quic` and `h3` ALPN through the Trial adapter when HTTPS and H3 are enabled.
 
 The builder's ability to create a QUIC listener does not establish an HTTP/3 request/response path. `http_server::startup_server()` registers HTTP/1.1 and optional HTTP/2 Protocol handlers; `http_server::consume()` dispatches those paths.

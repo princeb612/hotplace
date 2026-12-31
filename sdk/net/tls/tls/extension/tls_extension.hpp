@@ -43,6 +43,8 @@ class HOTPLACE_NET_API tls_extension {
     virtual return_t write(tls_direction_t dir, binary_t& bin);
 
     tls_handshake* get_handshake();
+    /** Rebind a queued extension to the handshake that will serialize it. */
+    void set_handshake(tls_handshake* handshake);
     void set_type(tls_extension_type_t type);
     tls_extension_type_t get_type() const;
     const range_t& get_header_range() const;

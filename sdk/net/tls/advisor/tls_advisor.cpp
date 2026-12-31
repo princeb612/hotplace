@@ -8,9 +8,9 @@
  * Date         Name                Description
  */
 
+#include <cstring>
 #include <hotplace/sdk/base/basic/dump_memory.hpp>
 #include <hotplace/sdk/base/nostd/binary.hpp>
-#include <hotplace/sdk/base/pattern/aho_corasick.hpp>
 #include <hotplace/sdk/base/string/split.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/crypto/advisor/crypto_advisor.hpp>
@@ -211,6 +211,11 @@ const tls_cipher_suite_t* tls_advisor::hintof_cipher_suite(uint16 code) {
         ret_value = iter->second;
     }
     return ret_value;
+}
+
+bool tls_advisor::is_rfc10015_rsa_cipher_suite(uint16 ciphersuite) {
+    const tls_cipher_suite_t* hint = hintof_cipher_suite(ciphersuite);
+    return (nullptr != hint) && (nullptr != hint->name_iana) && (0 == std::strncmp(hint->name_iana, "TLS_RSA_", sizeof("TLS_RSA_") - 1));
 }
 
 const tls_cipher_suite_t* tls_advisor::hintof_cipher_suite(const std::string& name) {
@@ -1432,9 +1437,17 @@ bool tls_advisor::test_tls_group(tls_group_t group) {
 return_t tls_advisor::enable_alpn(const char* prot) {
     return_t ret = errorcode_t::success;
     __try2 {
+        size_t size = 0;
+        if (prot) {
+            size = std::strlen(prot);
+            if ((0 == size) || (0xff < size)) {
+                ret = errorcode_t::invalid_parameter;
+                __leave2;
+            }
+        }
+
         _prot.clear();
         if (prot) {
-            size_t size = strlen(prot);
             binary_append(_prot, uint8(size));
             binary_append(_prot, prot, size);
         }
@@ -1443,42 +1456,50 @@ return_t tls_advisor::enable_alpn(const char* prot) {
     return ret;
 }
 
-return_t tls_advisor::negotiate_alpn(tls_handshake* handshake, const byte_t* alpn, size_t size) {
+return_t tls_advisor::negotiate_alpn(tls_handshake* handshake, const byte_t* alpn, size_t size, bool require_match) {
     return_t ret = errorcode_t::success;
     __try2 {
-        if (nullptr == handshake) {
+        if (nullptr == handshake || (nullptr == alpn && 0 != size)) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
-        if (_prot.empty()) {
-            __leave2;
-        }
-        if ((nullptr == alpn) && size) {
-            ret = errorcode_t::invalid_parameter;
+        if (2 > size) {
+            ret = errorcode_t::bad_format;
             __leave2;
         }
 
-        t_aho_corasick<byte_t> ac;
-        std::multimap<size_t, range_t> rearranged;
-
-        ac.insert(_prot.data(), _prot.size());  // pattern [0]
-        ac.build();
-
-        auto result = ac.search(alpn, size);
-
-        ac.order_by_pattern(result, rearranged);
-
-        auto select = [&](size_t patid) -> void {
-            auto iter = rearranged.lower_bound(patid);
-            if (rearranged.end() != iter) {
-                auto ext = new tls_extension_alpn(handshake);
-                ext->set_protocols(_prot);
-                handshake->get_session()->schedule_extension(ext);
-                ext->release();
+        /*
+         * RFC 7301 encodes each ProtocolName as an independent length-prefixed
+         * opaque byte string. Compare complete entries; a substring match in
+         * the serialized ProtocolNameList is not a protocol offer.
+         */
+        bool selected = false;
+        size_t offset = 0;
+        while (offset < size) {
+            const size_t protocol_size = alpn[offset++];
+            if ((0 == protocol_size) || (size - offset < protocol_size)) {
+                ret = errorcode_t::bad_format;
+                break;
             }
-        };
 
-        select(0);
+            if ((false == _prot.empty()) && (protocol_size == _prot[0]) && (0 == std::memcmp(alpn + offset, _prot.data() + 1, protocol_size))) {
+                selected = true;
+            }
+            offset += protocol_size;
+        }
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        if (selected) {
+            auto ext = new tls_extension_alpn(handshake);
+            ext->set_protocols(_prot);
+            handshake->get_session()->schedule_extension(ext);
+            ext->release();
+        } else if (require_match) {
+            ret = errorcode_t::handshake_failure;
+            __leave2;
+        }
 
 #if defined DEBUG
         if (istraceable(trace_category_t::trace_category_net, loglevel_t::loglevel_debug)) {

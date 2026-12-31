@@ -7,7 +7,64 @@
 
 #include "testcase_gpt_common.hpp"
 
+class test_tls_extension_writer_failure : public tls_extension {
+   public:
+    explicit test_tls_extension_writer_failure(tls_handshake* handshake) : tls_extension(static_cast<tls_extension_type_t>(0xfffc), handshake) {}
+
+   protected:
+    return_t do_write_body(tls_direction_t, binary_t&) override { return errorcode_t::bad_format; }
+};
+
+static void test_tls13_post_handshake_request_extension_writer_failure_alert() {
+    // Scenario: a PHA CertificateRequest extension writer fails before record protection.
+    // Action: compose the request and inspect the protected alert sent in its place.
+    // Expected: the peer receives fatal internal_error, and the server does not retain a partial PHA request.
+    _test_case.begin("TLS 1.3 PHA CertificateRequest extension writer failure sends fatal alert");
+
+    tls_session server;
+    tls_session client;
+    server.set_type(session_type_t::tls);
+    client.set_type(session_type_t::tls);
+    test_configure_tls13_inner_plaintext_session(server, true, true);
+    test_configure_tls13_inner_plaintext_session(client, true, true);
+    server.get_keyvalue().set(session_client_post_handshake_auth, 1);
+    client.get_keyvalue().set(session_client_post_handshake_auth, 1);
+
+    const binary_t request_context{0x70, 0x68, 0x61, 0x03};
+    binary_t alert_wire;
+    return_t ret = server.get_tls_composer()->request_post_handshake_auth(
+        request_context,
+        [](tls_handshake_certificate_request* request) -> return_t {
+            auto algorithms = new tls_extension_signature_algorithms(request);
+            algorithms->add(tls_sigscheme_t::rsa_pss_rsae_sha256);
+            request->get_extensions().add(algorithms);
+            request->get_extensions().add(new test_tls_extension_writer_failure(request));
+            return errorcode_t::success;
+        },
+        [&](tls_session*, binary_t& output) -> return_t {
+            alert_wire = output;
+            return errorcode_t::success;
+        });
+
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "return handshake_failure after successfully sending the fatal alert");
+    _test_case.assert(false == alert_wire.empty(), __FUNCTION__, "send a protected alert instead of returning a bare serialization failure");
+    _test_case.assert(false == server.is_terminal(), __FUNCTION__, "keep record protection reusable until the peer-facing fatal alert is flushed");
+    _test_case.assert(server.get_pending_certificate_request_contexts().empty(), __FUNCTION__, "do not register a PHA request whose extension failed to serialize");
+
+    if (false == alert_wire.empty()) {
+        tls_records alerts;
+        ret = alerts.read(&client, from_server, alert_wire);
+        _test_case.test(ret, __FUNCTION__, "receive the protected fatal alert at the TLS 1.3 peer");
+        if (errorcode_t::success == ret) {
+            _test_case.assert(1 == alerts.size(), __FUNCTION__, "send exactly one protected alert record");
+            _test_case.assert(1 == test_count_fatal_alert(client, from_server, tls_alertdesc_t::internal_error), __FUNCTION__,
+                              "report one fatal internal_error to the peer");
+        }
+    }
+}
+
 void test_tls13_post_handshake_certificate_authentication_composer() {
+    test_tls13_post_handshake_request_extension_writer_failure_alert();
     // Scenario under test: TLS 1.3 client completes a non-empty PHA Certificate, CertificateVerify, and Finished response.
     // Action: compose and authenticate a complete non-empty client PHA response.
     // Inputs: a pending request with a request-scoped RSA-PSS scheme and a configured client identity.

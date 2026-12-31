@@ -30,6 +30,7 @@
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
 #include <hotplace/sdk/net/tls/tls_session.hpp>
+#include <vector>
 
 namespace hotplace {
 namespace net {
@@ -96,14 +97,56 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
             {
                 // cipher suites
                 uint8 mask = tls_flag_secure | tls_flag_support;
-                auto lambda_cs = [&minspec, &maxspec, &tlsadvisor, &hs, &mask](const tls_cipher_suite_t* cs) -> void {
+                bool has_tls12_cbc = false;
+                std::vector<const tls_cipher_suite_t*> offered_suites;
+                auto lambda_cs = [&minspec, &maxspec, &tlsadvisor, &mask, &has_tls12_cbc, &offered_suites](const tls_cipher_suite_t* cs) -> void {
                     if ((mask & cs->flags) && (cs->spec >= minspec) && (cs->spec <= maxspec)) {
                         if (tlsadvisor->test_ciphersuite(cs->code)) {
-                            hs->add_ciphersuite(cs->code);
+                            offered_suites.push_back(cs);
+                            if ((tls1_2 == cs->spec) && tlsadvisor->is_kindof_cbc(cs->code)) {
+                                has_tls12_cbc = true;
+                            }
                         }
                     }
                 };
                 tlsadvisor->enum_cipher_suites(lambda_cs);
+
+                // RFC 9325 4.2.1: prefer TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+                // among TLS 1.2 cipher suites, without changing TLS 1.3 order.
+                const tls_cipher_suite_t* preferred_tls12 = nullptr;
+                if (session_type_t::tls == session_type) {
+                    for (const auto* cs : offered_suites) {
+                        if ((tls1_2 == cs->spec) && (0xc02f == cs->code)) {
+                            preferred_tls12 = cs;
+                            break;
+                        }
+                    }
+                }
+                bool preferred_tls12_emitted = false;
+                for (const auto* cs : offered_suites) {
+                    if ((session_type_t::tls == session_type) && (tls1_2 == cs->spec)) {
+                        if (false == preferred_tls12_emitted) {
+                            if (nullptr != preferred_tls12) {
+                                hs->add_ciphersuite(preferred_tls12->code);
+                            }
+                            preferred_tls12_emitted = true;
+                        }
+                        if (cs != preferred_tls12) {
+                            hs->add_ciphersuite(cs->code);
+                        }
+                    } else {
+                        hs->add_ciphersuite(cs->code);
+                    }
+                }
+
+                // RFC 7366: when a TLS 1.2 CBC suite is offered, advertise
+                // Encrypt-then-MAC so the server can safely select that suite.
+                // Keep the explicit session option for callers that want to
+                // offer EtM independently of the currently enabled suite list.
+                if ((session_type_t::tls == session_type) && (tls1_2 == minspec) &&
+                    (has_tls12_cbc || session->get_keyvalue().get(session_conf_enable_encrypt_then_mac))) {
+                    hs->get_extensions().add(tls_extension_type_t::encrypt_then_mac, dir, hs, nullptr);
+                }
             }
 
             hs->get_extensions()
@@ -280,12 +323,6 @@ return_t tls_composer::construct_client_hello(tls_handshake** handshake, tls_ses
                         }
                         return errorcode_t::success;
                     });
-            }
-
-            if (tls_version_t::tls1_2 == minspec) {
-                if (session->get_keyvalue().get(session_conf_enable_encrypt_then_mac)) {
-                    hs->get_extensions().add(tls_extension_type_t::encrypt_then_mac, dir, hs, nullptr);
-                }
             }
 
             if ((tls1_3 == maxspec) && session->get_keyvalue().get(session_conf_enable_post_handshake_auth)) {

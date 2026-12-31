@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1156                    │
-│ Source base : Revision 1156                  │
+│ Edition 3 · Revision 1165                    │
+│ Source base : Revision 1165                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -94,6 +94,10 @@ DTLS may first receive HelloVerifyRequest and resend ClientHello with a cookie. 
 The QUIC client path is separate. It places ClientHello in CRYPTO data inside an Initial packet, uses `quic_packet_publisher`, and waits for TLS-derived handshake status. It does not serialize an ordinary TLS record around the handshake. Some QUIC client-flight operations remain incomplete/commented in the current trial source, so class existence must not be read as proof of a complete general-purpose QUIC client.
 
 ClientHello customization is exposed through `set_client_hello_configure(...)`, which must be configured before handshake status advances. The callback edits the constructed handshake object; it does not take over record serialization or transport publication. The construction order is significant: standard extensions are added first, the optional RFC 9973 type-33 marker is added when that external-PSK certificate-authentication profile is enabled and eligible, the application callback runs, and `pre_shared_key` is appended last as required by TLS 1.3. The same callback runs for ClientHello2 after HRR; the retry uses the retained emitted-PSK snapshot and recalculates the binder for the HRR transcript rather than treating a mutable PSK store as the source of truth.
+
+For a mixed TLS 1.2 / TLS 1.3 offer, the composer preserves the TLS 1.3 suite order and places `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (0xc02f) first among the offered TLS 1.2 suites when that suite is enabled. If the suite is absent from the locally enabled offer, the composer does not insert it. This is client-offer ordering; server-side preference and suite eligibility remain separate decisions.
+
+For a TLS 1.2 ClientHello, the composer also inspects the cipher suites that it actually added. If at least one offered suite is CBC, it automatically adds the RFC 7366 Encrypt-then-MAC extension so the peer can safely select that CBC suite. This automatic offer is limited to TLS (not DTLS) and does not add EtM when the TLS 1.2 offer contains no CBC suite; the explicit session option can still request the extension independently. TLS 1.3 is unaffected. This is an offer-side compatibility behavior: server-side CBC eligibility still depends on the peer having offered EtM, and the selected CBC handshake must echo the extension.
 
 The `supported_groups` and `key_share` offers are also filtered by the requested protocol-version range. Legacy Brainpool identifiers are retained only when the range includes TLS 1.2; TLS 1.3-specific Brainpool identifiers, FFDHE groups, and PQC groups are offered only when TLS 1.3 is in range. FFDHE is not offered for TLS/DTLS 1.2, where RFC 10015 prohibits the FFDHE cipher-suite family. The PQC preference list is compiled only for OpenSSL 3.5-or-newer builds, and the selected groups must still pass local capability and group-policy checks.
 

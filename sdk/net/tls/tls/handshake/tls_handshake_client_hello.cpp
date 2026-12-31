@@ -296,6 +296,21 @@ return_t tls_handshake_client_hello::do_preprocess(tls_direction_t dir, tls_io_o
         }
         auto& early_data_state = session->get_session_info(from_server).get_keyvalue();
         bool after_hrr = (tls_flow_t::hello_retry_request == protection.get_flow());
+        if ((from_client == dir) && (tls_io_operation_t::write == opdir) && (session_type_t::tls == session->get_type())) {
+            // ClientHello2 must retain the original status_request offer. A
+            // fresh ClientHello starts without the previous peer's stapled data.
+            if ((false == after_hrr) && (false == defer_active_state_reset)) {
+                session->set_peer_ocsp_response(binary_t());
+            }
+
+            if (session->has_peer_ocsp_response_validator() && (nullptr == get_extensions().get(tls_extension_type_t::status_request))) {
+                get_extensions().add(tls_extension_type_t::status_request, dir, this, nullptr);
+                ret = get_extensions().get_returncode();
+                if (errorcode_t::success != ret) {
+                    __leave2_trace(ret);
+                }
+            }
+        }
         std::vector<tls13_offered_psk> hrr_offered_psks = after_hrr ? session->get_offered_psks() : std::vector<tls13_offered_psk>();
         hotplace::detail::tls_secret_buffer_guard hrr_offered_psk_buffers(lightweight);
         hrr_offered_psk_buffers.watch_range(hrr_offered_psks, [](tls13_offered_psk& offered) -> binary_t& { return offered.ticket.psk; });
@@ -1453,6 +1468,15 @@ return_t tls_handshake_client_hello::do_postprocess(tls_direction_t dir, tls_io_
             if (errorcode_t::success != ret) {
                 __leave2_trace(ret);
             }
+            // Retain ALPN values only when the extension was present in the
+            // parsed or actually serialized ClientHello offer.
+            auto alpn_extension = static_cast<tls_extension_alpn*>(get_extensions().get(tls_extension_type_t::application_layer_protocol_negotiation));
+            if (protection_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::application_layer_protocol_negotiation)) &&
+                (nullptr != alpn_extension)) {
+                protection_context.set_client_hello_alpn_protocols(alpn_extension->get_protocols());
+            } else {
+                protection_context.set_client_hello_alpn_protocols(binary_t());
+            }
         }
 
         // Replace the prior handshake's offer with the exact cipher_suites
@@ -2086,6 +2110,34 @@ return_t tls_handshake_client_hello::do_write_body(tls_direction_t dir, binary_t
         }
 
         auto legacy_version = protection.get_lagacy_version();
+        const bool tls12_version_offered = [&]() -> bool {
+            if (nullptr == supported_versions_offer) {
+                // Without supported_versions, the legacy ClientHello version
+                // identifies the TLS 1.2 / DTLS 1.2 offer.
+                return true;
+            }
+            for (const auto version : supported_versions_offer->get_versions()) {
+                if (tlsadvisor->is_kindof_tls1_2(version)) {
+                    return true;
+                }
+            }
+            return false;
+        }();
+        const bool tls12_transport = (session_type_t::tls == session->get_type()) || (session_type_t::dtls == session->get_type());
+        bool deprecated_rsa_suite_offered = false;
+        if (tls12_transport && tls12_version_offered) {
+            for (const auto& cs : _cipher_suites) {
+                if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs)) {
+                    deprecated_rsa_suite_offered = true;
+                    break;
+                }
+            }
+        }
+        if (deprecated_rsa_suite_offered) {
+            ret = errorcode_t::bad_request;
+            __leave2_trace(ret);
+        }
+
         binary_t cipher_suites;
         bool tls12_suite_offered = false;
         bool scsv_offered = false;

@@ -294,13 +294,15 @@ class HOTPLACE_NET_API tls_advisor {
     return_t set_ciphersuites(const char* ciphersuites);
     return_t set_default_ciphersuites();
     bool test_ciphersuite(uint16 ciphersuite);
+    /** Return true for the RFC 10015 §5.4 Table 4 RSA and RSA_PSK cipher suites. */
+    bool is_rfc10015_rsa_cipher_suite(uint16 ciphersuite);
 
     /**
      * @brief Configure the locally enabled ALPN protocol list.
      * @remarks This mutates shared advisor policy and is not thread-safe.
      */
     return_t enable_alpn(const char* prot);
-    return_t negotiate_alpn(tls_handshake* handshake, const byte_t* alpn, size_t size);
+    return_t negotiate_alpn(tls_handshake* handshake, const byte_t* alpn, size_t size, bool require_match = false);
 
     /**
      * @brief Configure the locally enabled TLS key-exchange group list.

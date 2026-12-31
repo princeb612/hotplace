@@ -161,6 +161,10 @@ void test_tls12_ticket_context_binding() {
         tls_session server;
         client.set_type(session_type_t::tls);
         server.set_type(session_type_t::tls);
+        // This fixture validates cached TLS 1.2 ticket bindings, including ALPN.
+        // Keep the ALPN mismatch observable to ticket lookup rather than rejecting
+        // the ClientHello at the independent server ALPN-selection policy.
+        server.get_keyvalue().set(session_conf_no_strict_alpn, 1);
         client.get_tls_protection().set_tls_version(tls1_2);
         server.get_tls_protection().set_tls_version(tls1_2);
         server.set_tls1_2_resumption_ticket_store(store);

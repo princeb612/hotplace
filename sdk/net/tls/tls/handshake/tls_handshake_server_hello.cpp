@@ -216,9 +216,10 @@ return_t tls_handshake_server_hello::set_cipher_suite(uint16 cs) {
             __leave2;
         }
 
-        // RFC 10015 §§2–3: TLS/DTLS 1.2 FFDH/FFDHE cipher suites must never be selected,
-        // including through the generic test-only deprecated-suite override.
-        if (is_rfc10015_ffdh_cipher_suite(hint) || (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
+        // RFC 10015 §§2–4: TLS/DTLS 1.2 FFDH/FFDHE and RSA cipher suites
+        // must never be selected, including through the diagnostic override.
+        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs) || is_rfc10015_ffdh_cipher_suite(hint) ||
+            (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
             ret = errorcode_t::bad_request;
             __leave2;
         }
@@ -265,9 +266,10 @@ return_t tls_handshake_server_hello::set_cipher_suite(const char* cs) {
             __leave2;
         }
 
-        // RFC 10015 §§2–3: TLS/DTLS 1.2 FFDH/FFDHE cipher suites must never be selected,
-        // including through the generic test-only deprecated-suite override.
-        if (is_rfc10015_ffdh_cipher_suite(hint) || (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
+        // RFC 10015 §§2–4: TLS/DTLS 1.2 FFDH/FFDHE and RSA cipher suites
+        // must never be selected, including through the diagnostic override.
+        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(hint->code) || is_rfc10015_ffdh_cipher_suite(hint) ||
+            (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
             ret = errorcode_t::bad_request;
             __leave2;
         }
@@ -449,6 +451,21 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
                 // TLS 1.3 supported_versions extension
                 // read/write member calls protection.set_tls_version
             }
+
+            auto status_request_ack = get_extensions().get(tls_extension_type_t::status_request);
+            if (status_request_ack) {
+                auto& client_hello_offer = protection.get_protection_context();
+                bool status_request_offered = client_hello_offer.has_client_hello_extension_offer() &&
+                                              client_hello_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::status_request));
+                if ((false == protection.is_kindof_tls1_2()) || (false == status_request_offered)) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal,
+                                        protection.is_kindof_tls1_3() ? tls_alertdesc_t::illegal_parameter : tls_alertdesc_t::unsupported_extension);
+                    session->reset_session_status();
+                    ret = errorcode_t::handshake_failure;
+                    __leave2_trace(ret);
+                }
+            }
+
             if (tls_io_operation_t::read == opdir) {
                 // RFC 8446 4.2.1
                 auto ver = protection.get_tls_version();
@@ -1109,6 +1126,12 @@ return_t tls_handshake_server_hello::do_postprocess(tls_direction_t dir, tls_io_
             _server_hello_state_snapshot = false;
         }
     }
+    if ((errorcode_t::success == ret) && (from_server == dir) && (session_type_t::tls == get_session()->get_type()) &&
+        get_session()->get_tls_protection().is_kindof_tls1_2()) {
+        get_session()->get_keyvalue().set(session_tls12_status_response_received, 0);
+        get_session()->get_keyvalue().set(session_tls12_status_response_pending, 0);
+        get_session()->get_keyvalue().set(session_tls12_status_request_acknowledged, nullptr != get_extensions().get(tls_extension_type_t::status_request) ? 1 : 0);
+    }
     return ret;
 }
 
@@ -1481,7 +1504,7 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
         auto cs = get_cipher_suite();
         auto hint = tlsadvisor->hintof_cipher_suite(cs);
         // Defense in depth for callers that set protection state without using set_cipher_suite().
-        if (is_rfc10015_ffdh_cipher_suite(hint)) {
+        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs) || is_rfc10015_ffdh_cipher_suite(hint)) {
             ret = errorcode_t::bad_request;
             __leave2;
         }
@@ -1496,6 +1519,30 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
         if ((nullptr != hint) && (tls1_2 == hint->spec) && (0 != kv.get(session_client_session_ticket_offered)) &&
             (false == secrets.get(tls_secret_t::new_session_ticket).empty()) && (nullptr == get_extensions().get(tls_extension_type_t::session_ticket))) {
             get_extensions().add(tls_extension_type_t::session_ticket, dir, this, nullptr);
+        }
+
+        // RFC 6066 §8: acknowledge status_request only when the client offered
+        // it and this session has an application-provided OCSP response to staple.
+        if ((nullptr != hint) && (tls1_2 == hint->spec) && (0 == session->get_keyvalue().get(session_tls1_2_ticket_resumed))) {
+            auto& client_hello_offer = protection.get_protection_context();
+            bool status_request_offered = client_hello_offer.has_client_hello_extension_offer() &&
+                                          client_hello_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::status_request));
+            bool has_local_response = false == session->get_local_ocsp_response().empty();
+            auto status_request = get_extensions().get(tls_extension_type_t::status_request);
+            if (status_request && ((false == status_request_offered) || (false == has_local_response))) {
+                ret = errorcode_t::bad_request;
+                __leave2;
+            }
+            if (status_request_offered && has_local_response && (nullptr == status_request)) {
+                get_extensions().add(tls_extension_type_t::status_request, dir, this, nullptr);
+                ret = get_extensions().get_returncode();
+                if (errorcode_t::success != ret) {
+                    __leave2;
+                }
+            }
+        } else if (get_extensions().get(tls_extension_type_t::status_request)) {
+            ret = errorcode_t::bad_request;
+            __leave2;
         }
 
         // RFC 5246 §7.4.1.3 and RFC 8446: never emit a cipher suite
@@ -1619,7 +1666,7 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
 
             // TLS 1.2 server_hello
             // TLS 1.3 encrypted_extensions
-            session->select_into_scheduled_extension(&get_extensions(), tls_extension_type_t::alpn);
+            session->select_into_scheduled_extension(&get_extensions(), tls_extension_type_t::alpn, this);
         }
 
         // RFC 8449: TLS 1.3 record_size_limit responses belong in EncryptedExtensions.

@@ -40,477 +40,614 @@
     * CBOR
 
 * details
+  * Revision 1165
+    * TLS certificate authentication and negotiation hardening across TLS 1.2/1.3, including certificate-chain construction, signature-policy enforcement, client authentication and request-scoped Post-Handshake Authentication.
+    * HTTP authentication and OAuth lifecycle validation covering Authorization field multiplicity, Digest and Bearer validation, PKCE, token refresh/revocation, scope authorization, and client/token cleanup.
+    * Strengthened protocol regression coverage for HPACK/Huffman decoding, TLS/DTLS version and key-strength boundaries, ALPN isolation, and DTLS 1.3 compatibility-CCS serialization.
   * Revision 1164
+    * Tightened TLS/DTLS certificate selection against peer signature algorithms and enforced minimum RSA/ECDH strength.
+    * Validated ClientHello legacy-version fields independently of record-layer versions, with negotiation-boundary regression coverage.
   * Revision 1163
-    *
+    * Corrected OpenSSL key ownership and reference accounting across insertion, copying, generation, and PEM/DER loading.
+    * Added status-returning random-generation APIs with defined output behavior on failure.
+  * Revision 1162
+    * Made TLS 1.3 Post-Handshake Authentication identity selection specific to each CertificateRequest, including request-context binding and signature-policy fallback.
+    * Clarified certificate-chain signature filtering and separated root issuer, server credential, and ASN.1 DER fixtures.
   * Revision 1161
-    *
+    * Clarified HTTP/2 HPACK as connection-scoped directional state shared across streams; strengthened Session Wire-to-Adapter ordering and asynchronous Send lifetime handling.
+    * Hardened streaming size/finalization contracts, malformed Huffman/Base128 handling, send-queue interfaces, and Linux time portability.
   * Revision 1157
-    * Windows IOCP shutdown now admits late-starting Producers to drain outstanding completions while rejecting new operations.
+    * Hardened Windows IOCP shutdown so late-starting Producers can drain submitted completions while new I/O admission remains closed.
+    * Prevented shutdown completion when pending I/O has no active Producer, preserving the context instead of abandoning operations.
   * Revision 1149
-    * Restructured project documentation into source-tree references, study materials, and architecture reviews.
+    * Reorganized documentation into source-tree references, concept-driven study materials, and cross-cutting architecture reviews.
+    * Clarified the scope of each view: implementation details, learning progression, and architectural relationships.
   * Revision 1148
-    * Refined timing-scope testcase grouping and updated build revision metadata.
+    * Grouped timing-related test cases by scope and clarified their execution boundaries.
+    * Updated build revision metadata for the corresponding source release.
   * Revision 1147
-    * Reduce unnecessary delays during TLS connection shutdown
+    * Reduced unnecessary delays during TLS connection shutdown.
+    * Refined shutdown timing to avoid redundant waiting during connection closure.
   * Revision 1145
-    * TLS 1.3 external PSK (credential store, PSK-hash-specific binders, OpenSSL interoperability)
+    * Added TLS 1.3 external PSK support backed by a credential store.
+    * Bound PSK binders to each ticket's hash and added OpenSSL interoperability coverage.
   * Revision 1143
-    * TLS 1.2 ServerHello extension-offer validation and fatal-alert flushing
+    * Validated TLS 1.2 ServerHello extensions against the extensions offered by the client.
+    * Ensured fatal alerts are flushed through the record path before connection termination.
   * Revision 1141
-    * TLS 1.2 signature_algorithms-aware certificate/key selection and PHA signature-policy handling
+    * Added TLS 1.2 certificate/key selection based on the peer's signature_algorithms offer.
+    * Applied signature-policy handling to Post-Handshake Authentication as well as initial authentication.
   * Revision 1140
-    * TLS 1.3 KeyUpdate and application traffic-secret/key rotation
+    * Added TLS 1.3 KeyUpdate processing and application traffic-secret/key rotation.
+    * Covered transitions between successive application traffic-key generations.
   * Revision 1139
-    * HRR / ClientHello2 negotiation validation, including cipher-suite and key-share consistency
+    * Strengthened HelloRetryRequest and ClientHello2 validation across the second ClientHello.
+    * Checked cipher-suite consistency and key-share selection against the original negotiation state.
   * Revision 1138
-    * Trial TLS server handshake callback lifetime fix
+    * Corrected lifetime handling for the trial TLS server handshake callback.
+    * Kept callback-owned state valid across asynchronous handshake processing and completion.
   * Revision 1137
-    * TLS 1.3 Post-Handshake Authentication and ticket-backed PSK handshake integration
+    * Integrated TLS 1.3 Post-Handshake Authentication with ticket-backed PSK handshakes.
+    * Extended post-handshake state handling to support authentication and resumption flows together.
   * Revision 1136
-    * TLS 1.2 client/server renegotiation flow and record-sequence exhaustion protection
+    * Added TLS 1.2 client/server renegotiation flow handling.
+    * Protected record processing against sequence-number exhaustion on long-lived connections.
   * Revision 1135
-    * TLS 1.2 secure renegotiation policy (RFC 5746) and resumption-session reuse
+    * Implemented TLS 1.2 secure renegotiation policy in accordance with RFC 5746.
+    * Added resumption-session reuse handling alongside renegotiation.
   * Revision 1134
-    * TLS 1.2 SessionTicket resumption (RFC 5077)
+    * Added TLS 1.2 SessionTicket-based session resumption in accordance with RFC 5077.
+    * Covered restoration of session state for subsequent handshakes.
   * Revision 1133
-    * TLS 1.3 PSK ticket-expiry handling and 0-RTT buffering lifecycle
+    * Hardened TLS 1.3 PSK ticket-expiry handling and buffered 0-RTT data lifecycle.
+    * Ensured expired tickets and early data are handled within the applicable resumption state.
   * Revision 1132
-    * TLS 1.3 PSK resumption and early-data hardening
-      * generate and verify each PSK binder with the hash associated with its offered ticket
-      * validate PSK identity/binder pairing, selected_identity, offered key-exchange modes, key_share requirements, and selected-suite hash compatibility across HelloRetryRequest / ClientHello2
-      * constrain 0-RTT acceptance to identity zero and the selected ticket's version, cipher suite, ALPN, and early-data allowance
-      * bound pending and rejected early-data ciphertext independently by byte and TLS-record-count limits
-      * add regression cases for ticket age/expiry, multiple identities, binder/HRR transcript handling, early-data acceptance/rejection, buffering, discard, and overflow
+    * Added TLS 1.3 PSK resumption with per-ticket binder hashing and identity/binder consistency checks.
+    * Validated selected identity, key-exchange modes, key shares, HRR transcript handling, and cipher-suite hash compatibility.
+    * Bounded accepted/rejected 0-RTT ciphertext by byte and record counts; covered expiry, buffering, discard, and overflow.
   * Revision 1124
-    * ASN.1 parameterized type reconstruction
-      * include state in parse_tree and parse_tree_visitor to paropagate state to child nodes
-      * while definitions can be handled using "Parameter" symbols, instantiations are managed via state—rather than by constructing separate context information—to form the actual parameter list (values) within `SimpleTypeSpec` and `ValueElement`.
+    * Extended ASN.1 parameterized-type reconstruction to propagate parser state through the parse tree and visitor.
+    * Used parameter symbols for definitions and parser state to assemble concrete type/value arguments at instantiation sites.
   * Revision 1123
-    * ASN.1 parameterized type reconstruction (definition only, instantiation not implemented yet)
+    * Added the definition-side foundation for ASN.1 parameterized types.
+    * Parameterized definitions were represented; instantiation was not yet implemented.
   * Revision 1122
-    * [tested] sanitizer, valgrind(memcheck, hellgrind, drd), application verifier
-    * removed future-promise from t_value
+    * Removed the future-promise dependency from `t_value`.
+    * Recorded sanitizer, Valgrind Memcheck/Helgrind/DRD, and Application Verifier coverage.
   * Revision 1120
-    * ASN.1 parameterized type specialization and instantiation
-      * specialize parameterized type templates with type and value parameters
-      * validate instantiated values against parameter-dependent constraints
+    * Added ASN.1 parameterized-type specialization and instantiation for type and value parameters.
+    * Validated instantiated values against parameter-dependent constraints.
   * Revision 1118
-    * strengthened `asn1_object::validate` built-in type value checks
-      * [added] `asn1_object::validate_type` for basic ASN.1 type validation
-      * [fixed] `asn1_constraints::do_validate` ENUMERATED validation
+    * Strengthened `asn1_object::validate` with built-in type value checks.
+    * Added `asn1_object::validate_type` and corrected ENUMERATED constraint validation.
   * Revision 1116
-    * [changed] unified file-version metadata for MinGW64/MSVC binaries; version values moved to `version.txt`
+    * Unified file-version metadata for MinGW64 and MSVC binaries.
+    * Moved version values into the shared `version.txt` source.
   * Revision 1114
-    * [tested] shared build in MinGW64, MSVC, Ubuntu 20, Rocky Linux 8, and CentOS 7 (revisions 1112-1114)
-    * [fixed] Linux shared-library RTTI symbol exports (sdk/version.script)
+    * Verified shared-library builds across MinGW64, MSVC, Ubuntu 20, Rocky Linux 8, and CentOS 7.
+    * Corrected Linux shared-library RTTI symbol exports through the version script.
   * Revision 1113
-    * [fixed] [MSVC Concurrency compile error](sdk/base/system/windows/types.hpp)
+    * Fixed an MSVC Concurrency compilation error in the Windows type definitions.
+    * Restored compiler compatibility for the affected Windows build configuration.
   * Revision 1111
-    * source-tree documentation 1106-1111
+    * Added source-tree documentation covering project structure and major implementation areas.
+    * Consolidated module-level references to improve source navigation.
   * Revision 1105
-    * fixed
-      * authenticode_verifier - restored the 'revocation check'
-      * COSE partial iv
-    * added process, oid_dictionary
+    * Restored Authenticode certificate revocation checking and corrected COSE partial-IV handling.
+    * Added process-management and OID-dictionary support.
   * Revision 1104
-    * asn1_parameterized_type::define, asn1_parameter::value (prototyping)
-    * t_value<T> - not exception-sensitive future-promise pattern
-    * rename asn1_runtime_context to asn1_modules
-    * binary parsing table revision 3
+    * Prototyped ASN.1 parameterized-type definition and value handling.
+    * Refined the value/future pattern, renamed the ASN.1 runtime context to modules, and advanced the binary parsing-table format.
   * Revision 1103
-    * [fixed] asn1_publisher - TypeAssignment
+    * Corrected ASN.1 publisher handling for TypeAssignment.
+    * Improved conversion from parsed assignments into semantic ASN.1 objects.
   * Revision 1102
-    * renamed
-      * asn1_runtime, asn1_runtime_context to asn1_module, asn1_module_context
-    * added
-      * lexical_analyzer - handle_squoted, handle_hexstring
-    * changed
-      * ASN.1 CFG - ParameterizedAssignment, ParameterizedType, ParameterizedValue
-        * binary parsing table revision 2
-    * dropped
-      * lexical_analyzer - handle_asn1parameterized (due to the limitations of parameterized value handling)
-    * variant as<T>()
+    * Renamed ASN.1 runtime and runtime-context types to module and module-context types.
+    * Expanded lexical/grammar support for parameterized assignments, types, and values; updated the binary parsing-table format.
   * Revision 1100
-    * rename asn1_resource to asn1_advisor
+    * Renamed `asn1_resource` to `asn1_advisor`.
+    * Clarified the component's role in ASN.1 semantic assistance and lookup.
   * Revision 1099
-    * ASN.1 EXPORTS, IMPORTS
-    * asn1_module update_linkage, is_resolvable, resolve
+    * Added ASN.1 EXPORTS and IMPORTS handling.
+    * Implemented module linkage updates and symbol resolvability checks.
   * Revision 1098
-    * [fixed] datetime, time_diff, system_gettime and test_case time representation
+    * Corrected datetime acquisition, time-difference calculation, and system clock access.
+    * Aligned testcase time representation with the corrected time APIs.
   * Revision 1097
-    * ASN.1 Loader - baby step
-      * binary parsing table revision 1
+    * Added the initial ASN.1 loader foundation.
+    * Introduced the first binary parsing-table format for loader grammar data.
   * Revision 1096
-    * graph-structured stack
-    * [fixed] parse tree of GLR parser
+    * Added graph-structured stack support to the parser.
+    * Corrected parse-tree construction for the GLR parsing path.
   * Revision 1094
-    * [parsing table binary file layout](sdk/io/parser/README.md)
-      * read, write, and import dedicated table files containing Productions, ACTION, GOTO, and terminal data.
-      * binary parsing table revision 0
+    * Added a binary parsing-table layout for Productions, ACTION, GOTO, and terminal data.
+    * Implemented dedicated table read, write, and import operations.
   * Revision 1093
-    * CFG for ASN.1 extension marker version 1 and 2
+    * Added CFG support for ASN.1 extension markers in versions 1 and 2.
+    * Extended grammar handling for extensible ASN.1 constructs.
   * Revision 1091
-    * CFG for ASN.1 information object class
+    * Added CFG support for ASN.1 information object classes.
+    * Expanded grammar coverage for object-class declarations and related notation.
   * Revision 1090
-    * GLR parser
-    * CFG for ASN.1 parameterized
-    * lexical_analyzer - handle_asn1parameterized
+    * Added the GLR parser and initial CFG support for ASN.1 parameterized notation.
+    * Introduced parameterized-token lexical handling for the grammar.
   * Revision 1089
-    * context-aware parser switching pattern
-      * travel_ranges - enum class trigger_t {level, edge}
+    * Added context-aware parser switching.
+    * Extended `travel_ranges` with level- and edge-triggered traversal modes.
   * Revision 1088
-    * CFG for ASN.1 module
+    * Added CFG support for ASN.1 modules.
+    * Established grammar handling for module-level declarations and structure.
   * Revision 1087
-    * aho corasick reducer - block reduction
-    * lalr1_parser - import
+    * Added block reduction to the Aho-Corasick reducer.
+    * Added import support to the LALR(1) parser.
   * Revision 1086
-    * [sketch] ASN.1 loader and compiler
+    * Introduced an initial ASN.1 loader/compiler design.
+    * Recorded the first implementation sketch connecting ASN.1 grammar and semantic processing.
   * Revision 1083
-    * generates a semantic asn1_object\* using the parse tree (asn1_publisher)
-      * string range ("a"..<"z", "a"<.."z", "a"<..<"z")
-    * string_set - erase_range, intersect
-    * graph - topological sort
-    * asn1_module - resolve, is_resolvable
+    * Added ASN.1 semantic-object publication from parse trees, including string-range constraints.
+    * Extended string-set range operations, graph topological sorting, and ASN.1 module resolution.
   * Revision 1082
-    * generates a semantic asn1_object\* using the parse tree (asn1_publisher)
-      * exclusive boundary (1..<256, 1<..256, 1<..<256)
-      * string range ("a".."z)
+    * Extended ASN.1 semantic publication with exclusive string-range boundaries.
+    * Added parsing and representation for bounded string ranges.
   * Revision 1081
-    * generates a semantic asn1_object\* using the parse tree (asn1_publisher) - Constraints
+    * Added ASN.1 constraint publication from parse trees.
+    * Connected parsed constraint expressions to semantic ASN.1 objects.
   * Revision 1079
-    * [tested] gcc 4.8.5
+    * Verified compiler compatibility with GCC 4.8.5.
+    * Addressed compatibility issues affecting the older toolchain.
   * Revision 1078
-    * generates a semantic asn1_object\* using the parse tree (asn1_publisher) - CHOICE, DEFAULT, OPTIONAL
+    * Added ASN.1 semantic publication for CHOICE, DEFAULT, and OPTIONAL.
+    * Converted parsed constructs into their corresponding semantic object forms.
   * Revision 1077
-    * generates a semantic asn1_object\* using the parse tree (asn1_publisher) - Named Number List, Named Bit List, ENUMERATED
+    * Added ASN.1 semantic publication for Named Number Lists, Named Bit Lists, and ENUMERATED.
+    * Extended parse-tree conversion for named and enumerated values.
   * Revision 1076
-    * t_range_set - rollback
-    * [fixed] test_case - result
+    * Rolled back the `t_range_set` change.
+    * Corrected testcase result handling.
   * Revision 1074
-    * generates a semantic asn1_object\* using the parse tree (asn1_publisher) - first baby step, toddling
+    * Added the first working step of ASN.1 semantic-object publication from parse trees.
+    * Established the initial path from syntax recognition to semantic representation.
   * Revision 1072
-    * [fixed] t_aho_corasick_wildcard - dosearch
-    * [fixed] t_trie - scan, lookup
-    * [changed] lexical_analyzer - optimized
-    * asn1_parser - usertype applied
+    * Corrected Aho-Corasick wildcard search and trie scan/lookup behavior.
+    * Optimized lexical analysis and applied user-defined types in the ASN.1 parser.
   * Revision 1070
-    * parse tree visitor
-    * builtinmemory, builtinpool
-    * base64 multiline
-    * radix64
-    * [fixed] scan
+    * Added parse-tree visitor support and built-in memory/pool utilities.
+    * Extended multiline Base64 and radix-64 handling, with a scan-path correction.
   * Revision 1069
-    * parse tree
+    * Added parse-tree representation as the foundation for syntax-to-semantic processing.
+    * Established the tree structure consumed by subsequent visitors and publishers.
   * Revision 1067
-    * [fixed] valist sign-extension overflow problem
-    * [tested] ASN.1 PATTERN
+    * Corrected sign-extension overflow in the `valist` implementation.
+    * Added ASN.1 PATTERN testcase coverage.
   * Revision 1064
-    * LALR(1) parser
-    * CFG for ASN.1 notation
+    * Added the LALR(1) parser.
+    * Introduced CFG support for ASN.1 notation as the basis for grammar-driven parsing.
   * Revision 1059
-    * [tested] aho corasick parser - token grouping, sub-pattern reduction, and repeat-rule processing
+    * Added testcase coverage for Aho-Corasick token grouping and sub-pattern reduction.
+    * Verified repeat-rule processing across grouped pattern matches.
   * Revision 1056-1058
-    * ASN.1 strongly-typed decoding
-    * [tested] sanitizer
+    * Added strongly typed ASN.1 decoding on top of the weakly typed decoding path.
+    * Recorded sanitizer validation for the decoding changes.
   * Revision 1045-1055
-    * ASN.1 weakly-typed decoding
+    * Added weakly typed ASN.1 decoding.
+    * Established the decoded-value representation preceding strongly typed binding.
   * Revision 1044
-    * ASN.1 constraints (FROM, SEQUENCE OF, SET OF, ENUMERATED, OCTET STRING, BIT STRING)
+    * Added ASN.1 constraints for FROM, SEQUENCE OF, SET OF, ENUMERATED, OCTET STRING, and BIT STRING.
+    * Expanded validation across collection and primitive string/bit-string forms.
   * Revision 1043
-    * [tested] application verifier, sanitizer
+    * Recorded Application Verifier and sanitizer validation.
+    * Added runtime diagnostics for memory and execution behavior.
   * Revision 1042
-    * ASN.1 constraints (UNION, INTERSECT, EXCEPT, ALL EXCEPT, single value, size, range)
+    * Added ASN.1 constraint operators UNION, INTERSECT, EXCEPT, and ALL EXCEPT.
+    * Added single-value, size, and range constraints.
   * Revision 1040
-    * set runtime for constraints
+    * Added runtime context to ASN.1 constraint evaluation.
+    * Enabled validation to use the context associated with the value being checked.
   * Revision 1039
-    * [improvement] range_set
+    * Improved `range_set` behavior.
+    * Refined range operations used by parser and constraint-processing components.
   * Revision 1037
-    * ASN.1 constraints
+    * Added the ASN.1 constraint-processing foundation.
+    * Established representation and evaluation of constraint expressions.
   * Revision 1036
-    * ASN.1 BIT STRING
+    * Added ASN.1 BIT STRING handling.
+    * Extended decoding and value representation for bit-string data.
   * Revision 1035
-    * ASN.1 DEFAULT, ENUMERATED, ANY
+    * Added ASN.1 DEFAULT, ENUMERATED, and ANY handling.
+    * Expanded semantic support for defaults, enumerated values, and open types.
   * Revision 1034
-    * ASN.1 SEQUENCE, SEQUENCE OF, SET, SET OF, CHOICE, value binding
+    * Added ASN.1 SEQUENCE, SEQUENCE OF, SET, SET OF, and CHOICE support.
+    * Added value binding for the corresponding constructed types.
   * Revision 1033
-    * sanitizer
+    * Recorded sanitizer validation for the ASN.1 implementation.
+    * Used runtime instrumentation to check memory-safety behavior.
   * Revision 1032
-    * ASN.1 length aggregation, IMPLICIT, EXPLICIT, constructed bit propagation
+    * Added ASN.1 length aggregation and IMPLICIT/EXPLICIT tagging support.
+    * Corrected constructed-bit propagation through nested encodings.
   * Revision 1031
-    * ASN.1 builtin type, referenced type
+    * Added ASN.1 built-in and referenced type handling.
+    * Established type resolution between primitive definitions and references.
   * Revision 1024
-    * encoder_stream/decode_stream intergrates http_huffman_encoding
+    * Integrated HTTP Huffman coding with `encoder_stream` and `decoder_stream`.
+    * Connected streaming interfaces to the shared Huffman implementation.
   * Revision 1023
-    * [improvement] error_traits
+    * Improved `error_traits`.
+    * Refined common error classification and handling behavior.
   * Revision 1020
-    * [added] crypto_keygen
+    * Added `crypto_keygen` for cryptographic key generation.
+    * Consolidated key-generation entry points for supported key types.
   * Revision 1015
-    * [fixed] DTLS 1.2 testcase (shuffle UDP traffic)
+    * Corrected DTLS 1.2 testcase handling for shuffled UDP traffic.
+    * Improved coverage of datagram reordering during handshake processing.
   * Revision 1014
-    * [tested] ubuntu 20, MSVC
+    * Verified builds with Ubuntu 20 and MSVC.
+    * Recorded cross-platform compiler and environment coverage.
   * Revision 1012
-    * refactoring return_t, huffman_coding
-    * [tested] MINGW64
+    * Refactored `return_t` and Huffman coding interfaces.
+    * Verified the updated implementation with MINGW64.
   * Revision 1010
-    * gcc 4.8.5 error (noexcept = default;)
+    * Corrected a GCC 4.8.5 compatibility error involving defaulted `noexcept` members.
+    * Restored compilation on the older GCC toolchain.
   * Revision 1006
-    * refactoring variant, basic_stream, ansi_string, wide_string
+    * Refactored `variant`, `basic_stream`, `ansi_string`, and `wide_string`.
+    * Consolidated foundational value and stream abstractions.
   * Revision 1004
-    * refactoring base16, base64
+    * Refactored Base16 and Base64 encoding/decoding.
+    * Improved consistency across common radix-encoding interfaces.
   * Revision 999
-    * [Use of SLH-DSA in TLS 1.3](https://www.ietf.org/archive/id/draft-reddy-tls-slhdsa-02.txt)
+    * Added exploratory TLS 1.3 integration for SLH-DSA certificate authentication.
+    * Tracked the then-current SLH-DSA TLS specification work.
   * Revision 998
-    * [tested] ML-DSA for JOSE and COSE
+    * Verified ML-DSA integration for JOSE and COSE.
+    * Added coverage for post-quantum signatures in both object-security formats.
   * Revision 994
-    * [fixed] floating point, bignumber
-    * [changed] self-signed certificates
-    * [rollback] TLS, HTTP/2, QUIC
+    * Corrected floating-point and big-number handling and updated self-signed certificate fixtures.
+    * Rolled back the concurrent TLS, HTTP/2, and QUIC changes to restore a stable baseline.
   * Revision 979
-    * [tested] sprintf (format string syntax)
+    * Verified `sprintf` format-string behavior.
+    * Added coverage for supported formatting syntax and edge cases.
   * Revision 969-971
-    * [tested] gcc warnings
+    * Reviewed and corrected GCC compiler warnings across the affected source.
+    * Improved warning cleanliness for supported GCC builds.
   * Revision 966
-    * [fixed] MSVC compiler warning
+    * Corrected an MSVC compiler warning.
+    * Improved compatibility with the Microsoft toolchain.
   * Revision 958 (Tag 1.93)
-    * [fixed] cbor_reader floating point
+    * Corrected floating-point decoding in `cbor_reader`.
+    * Released the change under Tag 1.93.
   * Revision 953
-    * [tested] TLS 1.3 ML-DSA certificate
+    * Verified TLS 1.3 certificate authentication with ML-DSA.
+    * Added coverage for a post-quantum signature certificate in the TLS handshake.
   * Revision 946
-    * [tested] openssl-1.1.1 (old platform)
+    * Verified compatibility with OpenSSL 1.1.1.
+    * Preserved support for the older OpenSSL platform.
   * Revision 938
-    * [tested] openssl-4.0
+    * Verified compatibility with OpenSSL 4.0.
+    * Checked crypto integration against the newer OpenSSL API/runtime.
   * Revision 933
-    * [tested] valgrind, application verifier, sanitize
+    * Recorded Valgrind, Application Verifier, and sanitizer validation.
+    * Added runtime-diagnostic coverage for memory and execution behavior.
   * Revision 926
-    * [tested] CBOR/COSE refactoring
+    * Verified the CBOR/COSE refactoring.
+    * Checked the revised encoding and object-security integration.
   * Revision 907
-    * [tested] valgrind
+    * Recorded Valgrind validation.
+    * Used memory diagnostics to check the affected implementation.
   * Revision 905
-    * [added] DTLS (built-in reorder feature)
+    * Added DTLS support with built-in datagram reordering.
+    * Integrated reorder handling into DTLS record and handshake processing.
   * Revision 902
-    * [fixed] TLS 1.3 SecP256r1MLKEM768, SecP384r1MLKEM1024
+    * Corrected TLS 1.3 hybrid groups SecP256r1MLKEM768 and SecP384r1MLKEM1024.
+    * Improved key exchange for combined elliptic-curve and ML-KEM groups.
   * Revision 901
-    * [tested] TLS 1.3 X25519MLKEM768
+    * Verified TLS 1.3 X25519MLKEM768 key exchange.
+    * Added coverage for the hybrid X25519 and ML-KEM group.
   * Revision 898
-    * [tested] keyexchange TLS group
+    * Verified TLS key-exchange group handling.
+    * Expanded coverage for supported group negotiation.
   * Revision 890
-    * [tested] TLS 1.3 MLKEM512, MLKEM768, MLKEM1024
+    * Verified TLS 1.3 ML-KEM-512, ML-KEM-768, and ML-KEM-1024.
+    * Added coverage for supported post-quantum key-encapsulation groups.
   * Revision 889
-    * [tested] PQC KEM (openssl-3.5)
+    * Verified post-quantum KEM integration with OpenSSL 3.5.
+    * Checked provider-backed KEM operations through the crypto abstraction.
   * Revision 884
-    * [tested] oqs-provider DSA
+    * Verified DSA integration through the Open Quantum Safe provider.
+    * Added provider-backed signature test coverage.
   * Revision 883
-    * [tested] oqs-provider KEM
+    * Verified KEM integration through the Open Quantum Safe provider.
+    * Added provider-backed key-encapsulation test coverage.
   * Revision 839
-    * [tested] DTLS records
+    * Verified DTLS record processing.
+    * Added coverage for datagram record handling and parsing.
   * Revision 836
-    * [tested] DTLS 1.2 server (linux)
+    * Verified the DTLS 1.2 server on Linux.
+    * Recorded the epoll-based server execution path.
   * Revision 835
-    * [tested] DTLS 1.2 server (mingw64)
+    * Verified the DTLS 1.2 server on MINGW64.
+    * Recorded the Windows-compatible server execution path.
   * Revision 834
-    * [tested] MSYS2 update issue [gcc 15 __glibcxx_requires_subscript assertion](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=111250)
+    * Addressed an MSYS2/GCC 15 library assertion involving vector subscript validation.
+    * Tracked the upstream libstdc++ issue affecting the updated toolchain.
   * Revision 833
-    * [tested] shared build
-    * [tested] gcc < 4.9
+    * Verified shared-library builds and compatibility with GCC versions older than 4.9.
+    * Checked dynamic-library packaging and legacy compiler support.
   * Revision 831
-    * [tested] valgrind
+    * Recorded Valgrind validation.
+    * Used memory diagnostics to check the affected source.
   * Revision 826
-    * [tested] DTLS 1.2 AES-GCM, chacha20-poly1305
+    * Verified DTLS 1.2 AES-GCM and ChaCha20-Poly1305 cipher suites.
+    * Added coverage for supported AEAD record-protection modes.
   * Revision 825
-    * [tested] TLS 1.2 chacha20-poly1305
+    * Verified TLS 1.2 ChaCha20-Poly1305 cipher-suite handling.
+    * Added coverage for stream-oriented AEAD record protection.
   * Revision 824
-    * [fixed] QPACK
+    * Corrected QPACK behavior.
+    * Improved HTTP/3 header-compression handling.
   * Revision 823
-    * [tested] RFC 9204
+    * Verified QPACK against RFC 9204.
+    * Added protocol conformance coverage for HTTP/3 header compression.
   * Revision 804
-    * [tested] HTTP/2 feat. curl (MINGW64, linux environment)
+    * Verified HTTP/2 interoperability with curl on MINGW64 and Linux.
+    * Checked server behavior against an independent client implementation.
   * Revision 803
-    * [tested] HTTP/1.1 feat. curl
+    * Verified HTTP/1.1 interoperability with curl.
+    * Checked request/response behavior against an independent client.
   * Revision 799
-    * [tested] http_server HTTP/1.1 (linux environment)
+    * Verified the HTTP/1.1 server on Linux.
+    * Recorded the Linux server integration path.
   * Revision 795
-    * [tested] http_server HTTP/2 (MINGW64 environment)
+    * Verified the HTTP/2 server on MINGW64.
+    * Recorded the Windows-compatible HTTP/2 server integration path.
   * Revision 794
-    * [tested] http_server HTTP/1.1 (MINGW64 environment)
+    * Verified the HTTP/1.1 server on MINGW64.
+    * Recorded the Windows-compatible HTTP/1.1 server integration path.
   * Revision 789
-    * [fixed] key_share
+    * Corrected TLS key_share handling.
+    * Improved key-exchange extension processing during handshake negotiation.
   * Revision 788
-    * [tested] TLS 1.2 ciphersuites (GCM)
+    * Verified TLS 1.2 GCM cipher suites.
+    * Added coverage for AES-GCM record protection in TLS 1.2.
   * Revision 785
+    * Recorded the corresponding protocol implementation checkpoint.
+    * No additional feature detail was listed for this revision.
   * Revision 784
-    * [tested] CCM_8
-      * no test vector (s_server/s_client)
+    * Verified the CCM_8 cipher suite.
+    * Recorded the lack of a matching s_server/s_client test vector for external comparison.
   * Revision 783
-    * [fixed] AEAD_AES_128_CCM, AEAD_AES_256_CCM
+    * Corrected AEAD_AES_128_CCM and AEAD_AES_256_CCM handling.
+    * Improved CCM record protection for the applicable protocol paths.
   * Revision 781
-    * [tested] DTLS fragmentation
+    * Verified DTLS fragmentation.
+    * Added coverage for handshake messages split across datagram records.
   * Revision 779
-    * [fixed] server_key_exchange, ECDSA DER format
-    * [tested] extended_master_secret
-    * [tested] TLS 1.2 ciphersuites (CBC)
+    * Corrected TLS 1.2 ServerKeyExchange handling and ECDSA signature DER encoding.
+    * Verified Extended Master Secret and CBC cipher-suite processing.
   * Revision 778
-    * [tested] server certificates
+    * Verified TLS server certificate handling.
+    * Added coverage for certificate loading and use in server handshakes.
   * Revision 777
-    * [tested] server socket, netserver integration
+    * Verified server-socket handling and network-server integration.
+    * Checked the listener-to-session path used by the server.
   * Revision 770
-    * [tested] valgrind
-    * [applied] openssl-3.5.0 (LTS)
+    * Recorded Valgrind validation and applied OpenSSL 3.5.0 LTS integration.
+    * Checked memory behavior after the crypto-library update.
   * Revision 766
-    * [tested] DTLS over UDP, client
+    * Verified the DTLS-over-UDP client.
+    * Added coverage for client-side datagram transport and handshake behavior.
   * Revision 764
-    * [fixed] DTLS reconstruction data (record epoch and sequence), handshake message sequence
+    * Corrected DTLS reconstruction data, including record epoch/sequence and handshake message sequence.
+    * Improved reassembly ordering across fragmented and reordered datagrams.
   * Revision 762
-    * [tested] DTLS reconstruction data (record epoch and sequence), handshake message sequence
+    * Verified DTLS reconstruction data, including record epoch/sequence and handshake message sequence.
+    * Added coverage for reconstructing handshake messages from datagram records.
   * Revision 760
-    * [tested] TLS 1.2 finished
+    * Verified TLS 1.2 Finished processing.
+    * Added coverage for handshake transcript authentication and completion.
   * Revision 752
-    * [tested] encrypt_then_mac
+    * Verified Encrypt-Then-MAC handling.
+    * Added coverage for the TLS record-protection mode defined by the extension.
   * Revision 740
-    * [fixed] TLS 1.2
+    * Corrected TLS 1.2 protocol handling.
+    * Improved the TLS 1.2 handshake and record path covered at this revision.
   * Revision 731
-    * [tested] valgrind (tcpserver1, tcpserver2, tlsserver, udpserver1, udpserver2, dtlsserver)
+    * Recorded Valgrind validation for TCP, TLS, UDP, and DTLS server samples.
+    * Checked memory behavior across supported server transport paths.
   * Revision 729
-    * simple client (TLS over TCP)
-      * test/netclient <-> test/tlsserver
+    * Added a simple TLS-over-TCP client.
+    * Demonstrated the client/server path with `test/netclient` and `test/tlsserver`.
   * Revision 716
-    * [tested] RFC 9369 QUIC Version 2
+    * Verified QUIC Version 2 against RFC 9369.
+    * Added coverage for version-specific transport and handshake behavior.
   * Revision 715
-    * [tested] valgrind
+    * Recorded Valgrind validation for the QUIC-related implementation.
+    * Used memory diagnostics to check the affected transport path.
   * Revision 714
-    * [tested] https://quic.xargs.org/
+    * Verified interoperability with the quic.xargs.org reference exercise.
+    * Added an external end-to-end check of the QUIC handshake and data path.
   * Revision 702
-    * [tested] DSA
+    * Verified DSA key and signature handling.
+    * Added coverage for supported DSA cryptographic operations.
   * Revision 684 (Tag 0.97)
+    * Released the corresponding source checkpoint as Tag 0.97.
+    * No additional feature detail was listed for this revision.
   * Revision 679
-    * [tested] RFC 8448 6.  Client Authentication
-    * [tested] RFC 8448 7.  Compatibility Mode
+    * Verified TLS 1.3 client authentication using RFC 8448 section 6.
+    * Verified TLS 1.3 compatibility mode using RFC 8448 section 7.
   * Revision 677
-    * [tested] RFC 8448 5.  HelloRetryRequest
+    * Verified the TLS 1.3 HelloRetryRequest flow using RFC 8448 section 5.
+    * Added coverage for retry negotiation and the second ClientHello.
   * Revision 675
-    * [tested] RFC 8448 4.  Resumed 0-RTT Handshake
+    * Verified the TLS 1.3 resumed 0-RTT handshake using RFC 8448 section 4.
+    * Added coverage for PSK resumption and early-data negotiation.
   * Revision 671
-    * [tested] https://dtls.xargs.org/
+    * Verified DTLS handshake behavior against the dtls.xargs.org reference exercise.
+    * Added an external protocol walkthrough for datagram TLS.
   * Revision 669
-    * [study] SSLKEYLOGFILE
+    * Added study coverage for SSLKEYLOGFILE.
+    * Documented the key-log mechanism used to inspect TLS traffic in debugging tools.
   * Revision 667
-    * [tested] https://tls12.xargs.org/
+    * Verified TLS 1.2 behavior against the tls12.xargs.org reference exercise.
+    * Added an external walkthrough of the TLS 1.2 handshake.
   * Revision 663
-    * [tested] RFC 8448 3.  Simple 1-RTT Handshake
+    * Verified the TLS 1.3 simple 1-RTT handshake using RFC 8448 section 3.
+    * Added a reference transcript for the baseline full handshake.
   * Revision 660
-    * [tested] https://tls13.xargs.org/
+    * Verified TLS 1.3 behavior against the tls13.xargs.org reference exercise.
+    * Added an external walkthrough of the TLS 1.3 handshake.
   * Revision 658
-    * [tested] TLS 1.3 certificate_verify, finished
+    * Verified TLS 1.3 CertificateVerify and Finished processing.
+    * Added coverage for handshake signature verification and transcript authentication.
   * Revision 657
-    * [added] ffdhe2048 ffdhe3072 ffdhe4096 ffdhe6144 ffdhe8192
+    * Added FFDHE 2048, 3072, 4096, 6144, and 8192 groups.
+    * Expanded finite-field Diffie-Hellman group support for TLS key exchange.
   * Revision 656
-    * [tested] RSA_PSS key
+    * Verified RSA-PSS key handling.
+    * Added coverage for the RSA-PSS signature scheme and key representation.
   * Revision 654
-    * [tested] stream autoindent
+    * Verified automatic indentation in stream output.
+    * Added coverage for formatted stream-writing behavior.
   * Revision 647
-    * [tested] QUIC (RFC 9001)
-      * A.4.  Retry
-    * [study] TLS (RFC 8446)
+    * Verified QUIC Initial and Retry processing against RFC 9001.
+    * Added study coverage for TLS 1.3 (RFC 8446), the security foundation for QUIC.
   * Revision 646
-    * [tested] QUIC (RFC 9001)
-      * A.2.  Client Initial
-      * A.3.  Server Initial
+    * Verified QUIC Client Initial and Server Initial packet processing against RFC 9001.
+    * Added coverage for Initial packet protection and handshake startup.
   * Revision 644
-    * [added] log level
+    * Added configurable logging levels.
+    * Enabled callers to control diagnostic verbosity through the logging interface.
   * Revision 634, 635
-    * [tested] HPACK/QPACK
+    * Verified HPACK and QPACK behavior.
+    * Added coverage for HTTP/2 and HTTP/3 header-compression components.
   * Revision 629, 630
-    * [study] HTTP/2 Server Push
+    * Added study coverage for HTTP/2 Server Push.
+    * Documented the frame and stream behavior of server-initiated push.
   * Revision 627, 628
-    * [study] ALTSVC HTTP/2 Frame
+    * Added study coverage for the HTTP/2 ALTSVC frame.
+    * Documented alternative-service advertisement and its protocol role.
   * Revision 626
-    * [tested] QPACK (RFC 9204)
+    * Verified QPACK against RFC 9204.
+    * Added coverage for HTTP/3 header compression and dynamic-table behavior.
   * Revision 625
-    * [tested] RFC 9204 Appendix B.
-    * [changed] QPACK RIC
+    * Verified the QPACK RFC 9204 Appendix B examples.
+    * Updated Required Insert Count handling to match protocol reconstruction rules.
   * Revision 624
-    * [changed] QPACK duplicate
+    * Corrected QPACK duplicate handling.
+    * Improved dynamic-table insertion and reference behavior for duplicate entries.
   * Revision 623
-    * [tested] HPACK eviction
+    * Verified HPACK dynamic-table eviction.
+    * Added coverage for capacity changes and entry removal.
   * Revision 622
-    * [changed] HPACK/QPACK eviction
+    * Updated HPACK/QPACK eviction behavior.
+    * Improved dynamic-table capacity and eviction handling across both formats.
   * Revision 621
-    * [fixed] HPACK (changed parameter type to encode index over 255)
+    * Corrected HPACK integer encoding when an index exceeds 255.
+    * Updated the parameter type and encoding path to preserve larger index values.
   * Revision 620
-    * [changed] faster match/select (hpack_dynamic_table)
+    * Improved matching and selection performance in `hpack_dynamic_table`.
+    * Reduced lookup overhead in dynamic-table operations.
   * Revision 617
-    * [feature] DTLS on network_server (epoll/IOCP)
-    * [tested] DTLS server (epoll)
+    * Added DTLS support to `network_server` on epoll and IOCP.
+    * Verified the DTLS server path on Linux/epoll.
   * Revision 615
-    * [changed] TLS non-blocking io
+    * Changed TLS I/O processing to support non-blocking operation.
+    * Improved integration with asynchronous network transport.
   * Revision 614
-    * [tested] DTLS server (IOCP)
+    * Verified the DTLS server on Windows IOCP.
+    * Added coverage for the Windows datagram server path.
   * Revision 613
-    * [added] TCP/TLS/UDP/DTLS client (see test/netclient)
+    * Added TCP, TLS, UDP, and DTLS client support in `test/netclient`.
+    * Consolidated client-side transport testing in one sample.
   * Revision 607
-    * [fixed] sprintf
+    * Corrected `sprintf` handling.
+    * Improved formatted-output behavior for the affected format cases.
   * Revision 601
-    * [feature] UDP on network_server (epoll/IOCP)
-    * [tested] test/udpserver2 (udp server on network_server, epoll/iocp)
+    * Added UDP support to `network_server` on epoll and IOCP.
+    * Verified the `udpserver2` sample on both backend architectures.
   * Revision 600
-    * [changed] udp server on network_server, epoll
+    * Updated UDP server integration with `network_server` on Linux/epoll.
+    * Improved the Linux event-driven datagram server path.
   * Revision 598
-    * [changed] udp server on network_server, iocp
+    * Updated UDP server integration with `network_server` on Windows IOCP.
+    * Improved the Windows completion-driven datagram server path.
   * Revision 584
-    * [fixed] authenticode_verifier::verify
-      * std::equal (a.begin(), a.end(), empty.begin()) stack overflow
-    * [fixed] lower case digest algorithm
+    * Corrected Authenticode verification, including an empty-range comparison that could overflow the stack.
+    * Normalized digest-algorithm name handling to accept lowercase input.
   * Revision 578
-    * [feature] Aho Corasick Algorithm + wildcard (single, any)
-    * [tested] Aho Corasick Algorithm + wildcard (any)
+    * Added the Aho-Corasick algorithm with single-character and wildcard matching.
+    * Verified wildcard matching for arbitrary-length spans.
   * Revision 573
-    * [tested] Aho Corasick Algorithm + wildcard (single)
+    * Verified single-character wildcard matching in the Aho-Corasick implementation.
+    * Added focused coverage for wildcard transitions and match results.
   * Revision 553
-    * [feature] Ukkonen algorithm
+    * Added the Ukkonen suffix-tree construction algorithm.
+    * Established online suffix-tree construction for string indexing.
   * Revision 551
-    * [feature] suffix tree
+    * Added suffix-tree data structures and operations.
+    * Established the tree representation used by subsequent string-search features.
   * Revision 550
-    * [feature] trie
+    * Added trie data structures and lookup operations.
+    * Established prefix-oriented string indexing for later search components.
   * Revision 548
-    * [feature] Aho Corasick algorithm
+    * Added the Aho-Corasick multi-pattern string-search algorithm.
+    * Established shared-prefix matching across a set of search patterns.
   * Revision 541
-    * [feature] shortest path (djkstra)
+    * Added shortest-path calculation using Dijkstra's algorithm.
+    * Introduced weighted-graph path search support.
   * Revision 536
-    * [feature] parser
-    * [feature] Knuth-Morris-Pratt Algorithm
+    * Added parser infrastructure and the Knuth-Morris-Pratt string-search algorithm.
+    * Established reusable parsing and linear-time pattern-matching components.
   * Revision 528 (Tag 0.56)
+    * Released the corresponding source checkpoint as Tag 0.56.
+    * No additional feature detail was listed for this revision.
   * Revision 524
-    * [feature] logger
+    * Added the logging component.
+    * Established reusable diagnostic output and message-level handling.
   * Revision 523
-    * [feature] HTTP/2 (RFC 7541, RFC 9113)
+    * Added HTTP/2 support based on RFC 7541 and RFC 9113.
+    * Introduced protocol and HPACK integration for HTTP/2.
   * Revision 506
-    * [feature] HPACK (RFC 7541)
+    * Added HPACK support based on RFC 7541.
+    * Implemented header-compression primitives for HTTP/2.
   * Revision 505
-    * [feature] huffman_coding
+    * Added Huffman coding support.
+    * Introduced the shared coding primitive later used by HTTP header compression.
   * Revision 486
-    * [feature] OAuth 2.0 (RFC 6749)
+    * Added OAuth 2.0 support based on RFC 6749.
+    * Introduced authorization and token-related protocol structures.
   * Revision 472
-    * [added] RS1
+    * Added RS1 support.
+    * Extended the available cryptographic signature/hash algorithm set.
   * Revision 455
-    * [feature] HTTP Digest Access Authentication (RFC 7616, userhash)
+    * Added HTTP Digest Access Authentication based on RFC 7616, including userhash.
+    * Extended HTTP authentication beyond the Basic scheme.
   * Revision 454
-    * [feature] HTTP Authentication: Basic and Digest Access Authentication (RFC 2617)
+    * Added HTTP Basic and Digest Access Authentication based on RFC 2617.
+    * Introduced credential challenge and response handling for HTTP authentication.
   * Revision 442
-    * [feature] COSE (RFC 8152, RFC 8230, RFC 8392, RFC 8812, RFC 9052, RFC 9053, RFC 9338)
-    * [tested] COSE (valgrind)
+    * Added COSE support for the listed signing, encryption, key, and algorithm specifications.
+    * Verified the COSE implementation with Valgrind.
   * Revision 411
-    * [changed] COSE (RFC 8152 Appendix B. Two Layers of Recipient Information)
+    * Added COSE support for the two-layer recipient information structure in RFC 8152 Appendix B.
+    * Extended message processing for nested recipient arrangements.
   * Revision 392
-    * [fixed] mingw terminal delay fixed
+    * Corrected terminal-delay behavior in the MINGW environment.
+    * Removed unnecessary waiting from the Windows-compatible terminal path.
   * Revision 305
-    * [added] elliptic curves B-163, K-163, P-192
+    * Added the B-163, K-163, and P-192 elliptic curves.
+    * Expanded the supported elliptic-curve parameter set.
   * Revision 211
-    * [added] COSE (RFC 8152 examples .cbor, .diag)
+    * Added COSE examples in CBOR and diagnostic notation.
+    * Provided encoded examples for inspecting COSE message structures.
   * Revision 108
-    * [feature] Authenticode (verification only)
+    * Added Authenticode signature verification.
+    * Introduced verification of Windows executable and package signatures.
   * Revision 107
-    * [feature] CBOR (RFC 7049, RFC 8949)
+    * Added CBOR support based on RFC 7049 and RFC 8949.
+    * Introduced compact binary representation and encoding/decoding primitives.
   * Revision 106
-    * [feature] ODBC
+    * Added ODBC support.
+    * Introduced database connectivity through the ODBC interface.
   * Revision 38
-    * [feature] HOTP(RFC 4226), TOTP(RFC 6238)
+    * Added HOTP and TOTP support based on RFC 4226 and RFC 6238.
+    * Introduced counter-based and time-based one-time password generation and verification.

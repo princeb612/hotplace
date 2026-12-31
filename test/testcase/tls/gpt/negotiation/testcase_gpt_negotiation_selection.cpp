@@ -6,6 +6,7 @@
  */
 
 #include <list>
+#include <vector>
 
 #include "testcase_gpt_common.hpp"
 
@@ -779,6 +780,33 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
                           "select the suite required by the server preference without inventing an offer");
     };
 
+    const auto run_etm_case = [&](const std::list<uint16>& suites, bool offer_etm, uint16 expected_suite, bool expected_success, const char* label) -> void {
+        // Scenario under test: TLS 1.2 CBC suites require a successful EtM negotiation.
+        // Action: negotiate the supplied CBC/AEAD offer with and without the EtM extension.
+        // Expected: skip CBC without EtM, fall back to AEAD when available, and retain CBC when EtM is offered.
+        _test_case.begin(label);
+        tls_session session;
+        session.set_type(session_type_t::tls);
+        auto& context = session.get_tls_protection().get_protection_context();
+        for (const auto& suite : suites) {
+            context.add_cipher_suite(suite);
+        }
+        context.add_supported_version(tls1_2).add_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+        session.get_keyvalue().set(session_encrypt_then_mac, offer_etm ? 1 : 0);
+
+        uint16 selected_suite = 0;
+        tls_version_t selected_version = tls_version_t{};
+        return_t ret = session.get_tls_protection().negotiate(&session, tls1_2, tls1_2, selected_suite, selected_version);
+        if (expected_success) {
+            _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "negotiate a TLS 1.2 suite under the EtM offer policy");
+            _test_case.assert((expected_suite == selected_suite) && (tls1_2 == selected_version), __FUNCTION__,
+                              "select only a suite eligible under the EtM offer policy");
+        } else {
+            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "fail when only CBC suites are offered without EtM");
+            _test_case.assert(0 == selected_suite, __FUNCTION__, "leave the cipher suite unselected when CBC is ineligible");
+        }
+    };
+
     run_preference_case({0xc027, 0xc02f}, {tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc02f, "TLS 1.2 server prefers ECDHE_RSA_AES128_GCM over an earlier weaker CBC suite");
     run_preference_case({0xc02f, 0xc030}, {tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc030, "TLS 1.2 server prefers offered ECDHE_RSA_AES256_GCM over ECDHE_RSA_AES128_GCM");
     run_preference_case({0xc02b, 0xc02f, 0xc027}, {tls_sigscheme_t::ecdsa_secp256r1_sha256, tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc02b,
@@ -794,7 +822,9 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
                                 "TLS 1.2 server does not force RSA when only an ECDSA identity is available");
         }
     }
-    run_preference_case({0xc027}, {tls_sigscheme_t::rsa_pkcs1_sha256}, 0xc027, "TLS 1.2 server does not select ECDHE_RSA_AES128_GCM when the client did not offer it");
+    run_etm_case({0xc027, 0xc02f}, false, 0xc02f, true, "TLS 1.2 server falls back to offered AEAD when CBC is offered without EtM");
+    run_etm_case({0xc027}, false, 0, false, "TLS 1.2 server rejects a CBC-only offer without EtM");
+    run_etm_case({0xc027}, true, 0xc027, true, "TLS 1.2 server may select CBC when EtM is offered");
     run_preference_case({0xc02b, 0xc02c}, {tls_sigscheme_t::ecdsa_secp256r1_sha256}, 0xc02c, "TLS 1.2 server prefers offered ECDHE_ECDSA_AES256_GCM over AES128 GCM");
 
     {
@@ -849,6 +879,66 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
                 }
                 _test_case.assert(false == renegotiation_info_present, __FUNCTION__,
                                   "do not send renegotiation_info when the ClientHello omitted both the extension and SCSV");
+            }
+        } else if (nullptr != hello) {
+            hello->release();
+        }
+    }
+
+    {
+        _test_case.begin("TLS 1.2 CBC ServerHello echoes an offered Encrypt-then-MAC extension");
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        auto& context = server.get_tls_protection().get_protection_context();
+        context.begin_client_hello_extension_offer();
+        context.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::signature_algorithms));
+        context.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::supported_groups));
+        context.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::encrypt_then_mac));
+        context.add_cipher_suite(0xc027)
+            .add_supported_version(tls1_2)
+            .add_supported_group(tls_group_t::secp256r1)
+            .add_signature_algorithm(tls_sigscheme_t::rsa_pkcs1_sha256);
+        server.get_tls_protection().set_tls_version(tls1_2);
+        server.get_keyvalue().set(session_tls_version, tls1_2);
+        server.get_keyvalue().set(session_encrypt_then_mac, 1);
+        server.get_keyvalue().set(session_tls12_secure_renegotiation_offered, 0);
+        server.update_session_status(session_status_client_hello);
+        server.get_session_info(from_client).set_status(tls_handshake_type_t::client_hello);
+
+        tls_handshake* hello = nullptr;
+        return_t ret = tls_composer::construct_server_hello(&hello, &server, nullptr, tls1_2, tls1_2);
+        _test_case.test(ret, __FUNCTION__, "compose a TLS 1.2 ServerHello for a CBC offer with EtM");
+        if (errorcode_t::success == ret) {
+            tls_record_handshake record(&server);
+            record << hello;
+            binary_t wire;
+            ret = record.write(from_server, wire);
+            _test_case.test(ret, __FUNCTION__, "serialize the CBC ServerHello and its EtM response extension");
+            if (errorcode_t::success == ret) {
+                size_t extension_offset = 0;
+                bool field_present = false;
+                bool parsed = test_get_hello_extensions_offset(wire, 0x02, extension_offset, field_present);
+                _test_case.assert(parsed && field_present, __FUNCTION__, "locate the ServerHello extension vector");
+                bool etm_present = false;
+                if (parsed && field_present) {
+                    uint16 extension_length = test_read_u16(wire, extension_offset);
+                    size_t pos = extension_offset + sizeof(uint16);
+                    size_t end = pos + extension_length;
+                    while (pos + 2 * sizeof(uint16) <= end) {
+                        uint16 extension_type = test_read_u16(wire, pos);
+                        uint16 length = test_read_u16(wire, pos + sizeof(uint16));
+                        pos += 2 * sizeof(uint16);
+                        if (length > end - pos) {
+                            break;
+                        }
+                        if (static_cast<uint16>(tls_extension_type_t::encrypt_then_mac) == extension_type) {
+                            etm_present = true;
+                        }
+                        pos += length;
+                    }
+                }
+                _test_case.assert(etm_present, __FUNCTION__, "echo Encrypt-then-MAC when selecting an eligible CBC suite");
+                _test_case.assert(1 == server.get_keyvalue().get(session_encrypt_then_mac), __FUNCTION__, "retain EtM as the negotiated CBC record-protection mode");
             }
         } else if (nullptr != hello) {
             hello->release();
@@ -982,6 +1072,189 @@ static void test_tls12_cipher_suite_selection_checks_signature_algorithms() {
 void testcase_gpt_negotiation_groups();
 void testcase_gpt_negotiation_extensions();
 
+static void test_tls12_client_hello_cipher_suite_order() {
+    _test_case.begin("TLS 1.2 ClientHello prefers ECDHE_RSA AES-128-GCM without changing TLS 1.3 order");
+
+    tls_advisor* advisor = tls_advisor::get_instance();
+    advisor->set_default_ciphersuites();
+    advisor->set_default_tls_groups();
+
+    tls_session session;
+    tls_handshake* handshake = nullptr;
+    return_t ret = errorcode_t::success;
+    __try2 {
+        ret = tls_composer::construct_client_hello(&handshake, &session, nullptr, tls1_2, tls1_3);
+        _test_case.test(ret, __FUNCTION__, "construct the default TLS 1.2 / TLS 1.3 ClientHello");
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        _test_case.assert(nullptr != handshake, __FUNCTION__, "return the constructed ClientHello");
+        if (nullptr == handshake) {
+            __leave2;
+        }
+
+        auto client_hello = static_cast<tls_handshake_client_hello*>(handshake);
+        const auto& offered = client_hello->get_cipher_suites();
+        std::vector<uint16> offered_tls13;
+        uint16 first_tls12 = 0;
+        size_t preferred_count = 0;
+        for (auto code : offered) {
+            const tls_cipher_suite_t* hint = advisor->hintof_cipher_suite(code);
+            if (nullptr != hint) {
+                if (tls1_3 == hint->spec) {
+                    offered_tls13.push_back(code);
+                } else if (tls1_2 == hint->spec) {
+                    if (0 == first_tls12) {
+                        first_tls12 = code;
+                    }
+                }
+            }
+            if (0xc02f == code) {
+                ++preferred_count;
+            }
+        }
+
+        const std::vector<uint16> expected_tls13 = {0x1301, 0x1302, 0x1303, 0x1304, 0x1305};
+        _test_case.assert(expected_tls13 == offered_tls13, __FUNCTION__, "preserve the existing TLS 1.3 cipher-suite order");
+        _test_case.assert(0xc02f == first_tls12, __FUNCTION__, "place ECDHE_RSA AES-128-GCM first among TLS 1.2 cipher suites");
+        _test_case.assert(1 == preferred_count, __FUNCTION__, "retain exactly one occurrence of the preferred TLS 1.2 suite");
+    }
+    __finally2 {
+        if (nullptr != handshake) {
+            handshake->release();
+        }
+    }
+}
+
+class testable_rfc10015_selection_server_hello : public tls_handshake_server_hello {
+   public:
+    using tls_handshake_server_hello::do_write_body;
+    using tls_handshake_server_hello::tls_handshake_server_hello;
+};
+
+static void test_rfc10015_static_rsa_cipher_suites_are_rejected() {
+    // Scenario: RFC 10015 Table 4 RSA and RSA_PSK suites are presented through numeric offers or direct server state.
+    // Action: attempt TLS 1.2 and DTLS 1.2 ClientHello serialization and final ServerHello writing for every Table 4 codepoint.
+    // Expected: no deprecated suite is emitted or selected; ECDHE_RSA remains eligible.
+    _test_case.begin("RFC 10015 Table 4 static RSA and RSA_PSK cipher suites are not offered or selected");
+
+    static const uint16 table4_cipher_suites[] = {
+        0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008, 0x0009, 0x000a, 0x002e, 0x002f, 0x0035, 0x003b, 0x003c, 0x003d, 0x0041, 0x0084,
+        0x0092, 0x0093, 0x0094, 0x0095, 0x0096, 0x009c, 0x009d, 0x00ac, 0x00ad, 0x00b6, 0x00b7, 0x00b8, 0x00b9, 0x00ba, 0x00c0, 0xc03c, 0xc03d, 0xc050,
+        0xc051, 0xc068, 0xc069, 0xc06e, 0xc06f, 0xc07a, 0xc07b, 0xc092, 0xc093, 0xc098, 0xc099, 0xc09c, 0xc09d, 0xc0a0, 0xc0a1, 0xccae,
+    };
+
+    auto rejects_client_offer = [](session_type_t type, tls_version_t version, uint16 cipher_suite) -> bool {
+        tls_session client;
+        client.set_type(type);
+        client.get_tls_protection().set_tls_version(version);
+
+        auto hello = new tls_handshake_client_hello(&client);
+        hello->add_ciphersuite(cipher_suite);
+        tls_record_handshake record(&client);
+        record << hello;
+
+        binary_t wire;
+        return_t ret = record.write(from_client, wire);
+        return (errorcode_t::bad_request == ret) && wire.empty();
+    };
+
+    for (const auto cipher_suite : table4_cipher_suites) {
+        _test_case.assert(rejects_client_offer(session_type_t::tls, tls1_2, cipher_suite), __FUNCTION__,
+                          "reject every RFC 10015 Table 4 suite from a TLS 1.2 ClientHello");
+    }
+    for (const auto cipher_suite : table4_cipher_suites) {
+        _test_case.assert(rejects_client_offer(session_type_t::dtls, dtls1_2, cipher_suite), __FUNCTION__,
+                          "reject every RFC 10015 Table 4 suite from a DTLS 1.2 ClientHello");
+    }
+
+    auto rejects_mixed_version_offer = [](session_type_t type, tls_version_t high_version, tls_version_t low_version, uint16 cipher_suite) -> bool {
+        tls_session client;
+        client.set_type(type);
+        client.get_tls_protection().set_tls_version(high_version);
+
+        auto hello = new tls_handshake_client_hello(&client);
+        hello->add_ciphersuite(cipher_suite);
+        auto versions = new tls_extension_client_supported_versions(hello);
+        versions->add(high_version).add(low_version);
+        hello->get_extensions().add(versions);
+
+        tls_record_handshake record(&client);
+        record << hello;
+        binary_t wire;
+        return_t ret = record.write(from_client, wire);
+        return (errorcode_t::bad_request == ret) && wire.empty();
+    };
+    _test_case.assert(rejects_mixed_version_offer(session_type_t::tls, tls1_3, tls1_2, 0x002f), __FUNCTION__,
+                      "apply the Table 4 prohibition when a mixed TLS 1.2 / TLS 1.3 offer can negotiate TLS 1.2");
+    _test_case.assert(rejects_mixed_version_offer(session_type_t::dtls, dtls1_3, dtls1_2, 0x00ac), __FUNCTION__,
+                      "apply the Table 4 prohibition when a mixed DTLS 1.2 / DTLS 1.3 offer can negotiate DTLS 1.2");
+
+    {
+        tls_session client;
+        client.set_type(session_type_t::tls);
+        client.get_tls_protection().set_tls_version(tls1_2);
+        auto hello = new tls_handshake_client_hello(&client);
+        hello->add_ciphersuite(0xc02f);  // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        tls_record_handshake record(&client);
+        record << hello;
+        binary_t wire;
+        return_t ret = record.write(from_client, wire);
+        _test_case.test(ret, __FUNCTION__, "retain TLS 1.2 ECDHE_RSA client offer");
+        _test_case.assert(errorcode_t::success == ret && (false == wire.empty()), __FUNCTION__,
+                          "do not classify RSA authentication with ephemeral ECDHE as static RSA key exchange");
+    }
+
+    static const struct {
+        session_type_t type;
+        tls_version_t version;
+        const char* transport_name;
+    } server_transports[] = {
+        {session_type_t::tls, tls1_2, "TLS 1.2"},
+        {session_type_t::dtls, dtls1_2, "DTLS 1.2"},
+    };
+
+    for (const auto& transport : server_transports) {
+        tls_session server;
+        server.set_type(transport.type);
+        server.get_tls_protection().set_tls_version(transport.version);
+        server.get_keyvalue().set(session_debug_deprecated_ciphersuite, 1);
+
+        auto numeric_hello = new tls_handshake_server_hello(&server);
+        return_t ret = numeric_hello->set_cipher_suite(0x002f);
+        _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "reject static RSA through the numeric %s ServerHello setter despite the diagnostic override",
+                          transport.transport_name);
+        numeric_hello->release();
+
+        auto name_hello = new tls_handshake_server_hello(&server);
+        ret = name_hello->set_cipher_suite("TLS_RSA_PSK_WITH_AES_128_GCM_SHA256");
+        _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "reject RSA_PSK through the name-based %s ServerHello setter despite the diagnostic override",
+                          transport.transport_name);
+        name_hello->release();
+    }
+
+    for (const auto& transport : server_transports) {
+        for (const auto cipher_suite : table4_cipher_suites) {
+            tls_session server;
+            server.set_type(transport.type);
+            auto& protection = server.get_tls_protection();
+            protection.set_tls_version(transport.version);
+            protection.set_cipher_suite(cipher_suite);  // bypass both ServerHello setter overloads
+            server.get_keyvalue().set(session_debug_deprecated_ciphersuite, 1);
+
+            testable_rfc10015_selection_server_hello hello(&server);
+            hello.set_version(transport.version);
+            hello.set_random(binary_t(32, 0x5a));
+            binary_t body;
+            return_t ret = hello.do_write_body(from_server, body);
+            _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__,
+                              "reject static RSA and RSA_PSK in the final %s ServerHello writer when protection state is set directly", transport.transport_name);
+            _test_case.assert(body.empty(), __FUNCTION__, "emit no ServerHello body for an RFC 10015 Table 4 suite (%s)", transport.transport_name);
+        }
+    }
+}
+
 static void test_psk_hash_does_not_override_cipher_suite_preference() {
     // Scenario under test: TLS 1.3 PSK hash mismatch does not override cipher-suite preference.
     // Action: negotiate with a verified SHA-256 PSK and SHA-384-first client preference.
@@ -1026,8 +1299,11 @@ void testcase_gpt_negotiation_selection() {
     // Continue with TLS 1.2 compression and cipher-suite selection policy.
     test_tls12_compression_method_selection();
     test_tls12_serverhello_cipher_suite_selection();
+    test_rfc10015_static_rsa_cipher_suites_are_rejected();
     test_tls_serverhello_scsv_only_offer_cannot_select_suite();
     test_tls12_cipher_suite_selection_checks_signature_algorithms();
+    // The default ClientHello promotes the recommended TLS 1.2 suite without changing TLS 1.3 order.
+    test_tls12_client_hello_cipher_suite_order();
     // TLS 1.3 suite order remains independent from the hash attached to a selected PSK.
     test_psk_hash_does_not_override_cipher_suite_preference();
 

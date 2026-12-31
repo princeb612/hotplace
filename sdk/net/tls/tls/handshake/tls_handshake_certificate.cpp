@@ -15,6 +15,7 @@
 #include <hotplace/sdk/crypto/basic/crypto_keychain.hpp>
 #include <hotplace/sdk/crypto/basic/evp_pkey.hpp>
 #include <hotplace/sdk/io/basic/payload.hpp>
+#include <hotplace/sdk/net/tls/tls/extension/tls_extension_status_request.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate.hpp>
 #include <hotplace/sdk/net/tls/tls/tls.hpp>
 #include <hotplace/sdk/net/tls/tls_advisor.hpp>
@@ -84,6 +85,10 @@ tls_handshake_certificate::tls_handshake_certificate(tls_session* session) : tls
 
 tls_handshake_certificate::~tls_handshake_certificate() {}
 
+void tls_handshake_certificate::set_certificate_entry_index(uint16 index) { _certificate_entry_index = index; }
+
+uint16 tls_handshake_certificate::get_certificate_entry_index() const { return _certificate_entry_index; }
+
 const binary_t& tls_handshake_certificate::get_request_context() const { return _request_context; }
 
 void tls_handshake_certificate::set_request_context(const binary_t& context) { _request_context = context; }
@@ -135,6 +140,10 @@ return_t tls_handshake_certificate::do_postprocess(tls_direction_t dir, tls_io_o
             }
             if (from_server == dir) {
                 session->update_session_status(session_status_server_cert);
+                if (protection.is_kindof_tls1_2()) {
+                    session->get_keyvalue().set(session_tls12_status_response_pending,
+                                                0 != session->get_keyvalue().get(session_tls12_status_request_acknowledged) ? 1 : 0);
+                }
             } else if (from_client == dir) {
                 session->update_session_status(session_status_client_cert);
                 uint32 session_status = session->get_session_status();
@@ -391,6 +400,7 @@ return_t tls_handshake_certificate::do_read_body(tls_direction_t dir, const byte
             }
 
             if (is_tls13 && (false == cert_extensions.empty())) {
+                set_certificate_entry_index(idx);
                 tls_extensions extensions;
                 ret = extensions.read(this, dir, cert_extensions);
                 if (errorcode_t::success != ret) {
@@ -656,6 +666,18 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
         binary_t certificate;
         binary_t certificate_entries;
         uint32 certificates_len = 0;
+        if (is_tls13 && (from_server == dir)) {
+            auto& protection_context = session->get_tls_protection().get_protection_context();
+            const bool status_requested = protection_context.has_client_hello_extension_offer() &&
+                                          protection_context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::status_request));
+            if (status_requested && (false == session->get_local_ocsp_response().empty()) && (nullptr == get_extensions().get(tls_extension_type_t::status_request))) {
+                get_extensions().add(new tls_extension_status_request(this));
+                ret = get_extensions().get_returncode();
+                if (errorcode_t::success != ret) {
+                    __leave2;
+                }
+            }
+        }
         for (size_t i = 0; i < certificate_chain.size(); ++i) {
             binary_t encoded;
             ret = keychain.write_der(certificate_chain[i], encoded);
@@ -672,6 +694,7 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
 
             binary_t extensions;
             if (is_tls13 && (0 == i)) {
+                set_certificate_entry_index(static_cast<uint16>(i));
                 ret = get_extensions().write(dir, extensions);
 #ifdef DEBUG
                 trace_certificate_write("certificate extensions serialization", ret, certificate_chain.size(), true, true);

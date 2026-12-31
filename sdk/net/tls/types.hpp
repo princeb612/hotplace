@@ -657,12 +657,15 @@ enum tls_internal_flag_t : uint32 {
 
 class dtls_record_arrange;
 class dtls_record_publisher;
+class protection_context;
 class quic_packet_publisher;
 class quic_session;
+class quic_streams;
 class sslkeylog_exporter;
 class sslkeylog_importer;
 class tls_advisor;
 class tls_protection;
+class tls_secret_buffer_guard;
 class tls_session;
 
 }  // namespace net

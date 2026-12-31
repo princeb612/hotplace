@@ -55,8 +55,8 @@ enum class decrypt_alert_policy_t {
  * @brief Collected peer capabilities and the result of TLS parameter negotiation.
  * @details The context tracks ClientHello cipher suites, versions, groups, key shares,
  *          signature algorithms, and EC point formats. It also records the exact
- *          ClientHello extension-type offer, including the distinction between an
- *          observed empty extension block and an offer that has not been observed.
+ *          ClientHello extension-type offer and ALPN ProtocolNameList, including the
+ *          distinction between an observed empty extension block and no observed offer.
  */
 class HOTPLACE_NET_API protection_context {
    public:
@@ -92,6 +92,9 @@ class HOTPLACE_NET_API protection_context {
     bool is_client_hello_extension_type_offered(uint16 type) const;
     /** True when a ClientHello offer was observed, even if its extension list was empty. */
     bool has_client_hello_extension_offer() const;
+    /** Retain and expose the exact ALPN ProtocolNameList from the current ClientHello. */
+    void set_client_hello_alpn_protocols(const binary_t& protocols);
+    const binary_t& get_client_hello_alpn_protocols() const;
 
     void clear_cipher_suites();
     void clear_signature_algorithms();
@@ -168,6 +171,7 @@ class HOTPLACE_NET_API protection_context {
     bool _signature_algorithms_offered;                                                // presence of the current ClientHello extension
     std::set<uint16> _client_hello_extension_types;                                    // exact extension types in the current ClientHello
     bool _client_hello_extension_offer_observed;                                       // distinguishes an empty offer from no parsed/generated ClientHello
+    binary_t _client_hello_alpn_protocols;                                             // exact ALPN ProtocolNameList from the current ClientHello
     std::list<tls_sigscheme_t> _certificate_request_signature_algorithms;              // CertificateRequest signature_algorithms offer
     std::list<tls_sigscheme_t> _certificate_request_certificate_signature_algorithms;  // CertificateRequest signature_algorithms_cert offer
     std::list<tls_group_t> _supported_groups;                                          // tls_extension_supported_groups

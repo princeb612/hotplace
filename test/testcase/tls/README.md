@@ -2,8 +2,8 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1164
-Source base : Revision 1164
+Edition 2 · Revision 1165
+Source base : Revision 1165
 Documented with GPT-6
 — testcase inputs, procedures & verification
 ```
@@ -31,6 +31,8 @@ OpenSSL command-line interoperability with raw TLS 1.3 external PSKs is document
 The automated OpenSSL peer tests use the TLS 1.3 external-PSK session callback over a bidirectional BIO pair and remain separate from both the Trial-to-Trial production TCP loopback cases and the raw OpenSSL CLI procedure. `testcase_gpt_openssl_external_psk.cpp` covers SHA-256 and SHA-384 external-PSK selection, unknown-identity certificate fallback, both Finished messages, and bidirectional Application Data. `testcase_gpt_openssl_type33.cpp` retains the RFC 9973 custom-extension probe as a documented unsupported-peer diagnostic: the stock OpenSSL 4.0.3 client rejects the Certificate flight after selecting the external PSK, so the test reports `not_supported` rather than a Trial interoperability failure. The retained probe is not evidence of positive RFC 9973 interoperability.
 
 The automated Trial-to-Trial loopback split is explicit: `test_tls13_full_handshake_new_session_ticket_over_loopback_tcp()` completes a full handshake, receives a NewSessionTicket, and resumes on a fresh TCP connection with ticket-backed resumption PSK. `testcase_gpt_loopback_tcp_external_psk()` dispatches the live external-PSK scenarios, including ordinary PSK-only selection, RFC 9973 type 33, unknown-identity fallback, SNI/ALPN scope, HRR continuity, and bad-binder Alert delivery. These production socket tests do not substitute for the independent OpenSSL peer tests or the OpenSSL CLI procedure.
+
+The server-side ALPN regression set is registered through the GPT interoperability dispatchers. `testcase_gpt_tls_backend_cross_interop.cpp` uses an OpenSSL client against a Trial TLS server to verify selection and fatal `no_application_protocol` delivery in TLS 1.2 and TLS 1.3, including the no-strict fixture cases. `testcase_gpt_http_server_client_cross_interop.cpp` drives the HTTP server builder with a Trial adapter and verifies that HTTP/1.1-only and HTTP/2-only protocol mismatches fail before HTTP request dispatch. These are Trial server-side checks; client-side validation of a server-selected protocol is tracked separately.
 
 ## 2. How
 

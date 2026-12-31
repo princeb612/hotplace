@@ -8,6 +8,7 @@
  * Date         Name                Description
  */
 
+#include <cstring>
 #include <hotplace/sdk/base/basic/dump_memory.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
 #include <hotplace/sdk/io/basic/payload.hpp>
@@ -22,6 +23,31 @@ namespace net {
 
 constexpr char constexpr_alpn_len[] = "alpn len";
 constexpr char constexpr_protocol[] = "alpn protocol";
+
+static bool tls_alpn_selection_was_offered(const binary_t& offered, const binary_t& selected) {
+    if (selected.size() < 2) {
+        return false;
+    }
+    const size_t selected_size = selected[0];
+    if ((0 == selected_size) || (selected.size() != selected_size + 1)) {
+        // A server response contains exactly one ProtocolName, not a list of selections.
+        return false;
+    }
+
+    bool matched = false;
+    size_t offset = 0;
+    while (offset < offered.size()) {
+        const size_t protocol_size = offered[offset++];
+        if ((0 == protocol_size) || (offered.size() - offset < protocol_size)) {
+            return false;
+        }
+        if ((protocol_size == selected_size) && (0 == std::memcmp(offered.data() + offset, selected.data() + 1, protocol_size))) {
+            matched = true;
+        }
+        offset += protocol_size;
+    }
+    return matched;
+}
 
 tls_extension_alpn::tls_extension_alpn(tls_handshake* handshake) : tls_extension(tls_extension_type_t::application_layer_protocol_negotiation, handshake) {}
 
@@ -59,9 +85,38 @@ return_t tls_extension_alpn::do_read_body(tls_direction_t dir, const byte_t* str
             pl.get_binary(constexpr_protocol, protocols);
         }
 
-        {
+        if ((from_server == dir) && (session_type_t::tls == session->get_type())) {
+            // RFC 9325 §3.8: a TLS client SHOULD abort when the server
+            // acknowledges ALPN without selecting one of the ClientHello offers.
+            const auto& context = protection.get_protection_context();
+            const bool alpn_was_offered =
+                context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::application_layer_protocol_negotiation));
+            if ((false == alpn_was_offered) || (false == tls_alpn_selection_was_offered(context.get_client_hello_alpn_protocols(), protocols))) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::illegal_parameter);
+                session->reset_session_status();
+                ret = errorcode_t::handshake_failure;
+                __leave2;
+            }
+        } else {
             auto tlsadvisor = tls_advisor::get_instance();
-            tlsadvisor->negotiate_alpn(get_handshake(), protocols.data(), protocols.size());
+            const bool no_strict_alpn = (0 != session->get_keyvalue().get(session_conf_no_strict_alpn)) || (0 != session->get_keyvalue().get(session_conf_replay_pcap));
+            const bool require_match = (from_client == dir) && (false == no_strict_alpn);
+            ret = tlsadvisor->negotiate_alpn(get_handshake(), protocols.data(), protocols.size(), require_match);
+            if (errorcode_t::bad_format == ret) {
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::decode_error);
+                session->reset_session_status();
+                __leave2;
+            }
+            if (errorcode_t::handshake_failure == ret) {
+                // A strict server receiving a ClientHello ALPN offer must select
+                // one of the offered protocols or reject the handshake.
+                session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::no_application_protocol);
+                session->reset_session_status();
+                __leave2;
+            }
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
         }
 
 #if defined DEBUG

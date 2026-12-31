@@ -453,7 +453,11 @@ return_t openssl_tls::do_connect(socket_context_t* handle, uint32 wto) {
             }
         }
     }
-    __finally2 {}
+    __finally2 {
+        if (errorcode_t::connect_failure == ret) {
+            crypto::trace_openssl(ret);
+        }
+    }
 
     return ret;
 }

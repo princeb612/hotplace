@@ -155,6 +155,8 @@ return_t tls_extension::read(tls_direction_t dir, const byte_t* stream, size_t s
 
 return_t tls_extension::write(tls_direction_t dir, binary_t& bin) {
     return_t ret = errorcode_t::success;
+    const char* stage = "context";
+    size_t body_size = 0;
 
     __try2 {
         if ((tls_extension_type_t::post_handshake_auth == _type) &&
@@ -169,32 +171,55 @@ return_t tls_extension::write(tls_direction_t dir, binary_t& bin) {
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
+        stage = "preprocess";
         ret = do_preprocess(dir);
         if (errorcode_t::success != ret) {
             __leave2;
         }
 
         binary_t body;
+        stage = "body";
         ret = do_write_body(dir, body);
         if (errorcode_t::success != ret) {
             __leave2;
         }
+        body_size = body.size();
+
+        stage = "header";
         ret = do_write_header(dir, bin, body);
         if (errorcode_t::success != ret) {
             __leave2;
         }
 
+        stage = "preprocess-final";
         ret = do_preprocess(dir);
         if (errorcode_t::success != ret) {
             __leave2;
         }
 
+        stage = "postprocess";
         ret = do_postprocess(dir);
         if (errorcode_t::success != ret) {
             __leave2;
         }
     }
-    __finally2 {}
+    __finally2 {
+#ifdef DEBUG
+        if ((errorcode_t::success != ret) && istraceable(trace_category_t::trace_category_net)) {
+            tls_advisor* tlsadvisor = tls_advisor::get_instance();
+            const uint8 handshake_type = _hs ? static_cast<uint8>(_hs->get_type()) : 0xff;
+            const std::string handshake_name = _hs ? tlsadvisor->nameof_tls_handshake(_hs->get_type()) : "unknown";
+            auto session = _hs ? _hs->get_session() : nullptr;
+            const char* direction = (from_client == dir) ? "client" : "server";
+            trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_extension, [&](basic_stream& dbs) -> void {
+                dbs.println(ANSI_ESCAPE "1;31m! extension write failed session=%p dir=%s handshake=0x%02x(%s) extension=0x%04x(%s) stage=%s body=%zu error=%s" ANSI_ESCAPE
+                                        "0m",
+                            static_cast<void*>(session), direction, handshake_type, handshake_name.c_str(), static_cast<uint16>(_type),
+                            tlsadvisor->nameof_tls_extension(_type).c_str(), stage, body_size, ret.error_code().c_str());
+            });
+        }
+#endif
+    }
     return ret;
 }
 
@@ -289,6 +314,8 @@ return_t tls_extension::do_write_header(tls_direction_t dir, binary_t& bin, cons
 return_t tls_extension::do_write_body(tls_direction_t dir, binary_t& bin) { return errorcode_t::not_supported; }
 
 tls_handshake* tls_extension::get_handshake() { return _hs; }
+
+void tls_extension::set_handshake(tls_handshake* handshake) { _hs = handshake; }
 
 void tls_extension::set_type(tls_extension_type_t type) { _type = type; }
 

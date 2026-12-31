@@ -17,6 +17,8 @@ void play_yaml_pcap_http3(const char* filename) {
 
     tls_session tlssession(session_type_t::tls);
     tls_session quicsession(session_type_t::quic);
+    // HTTP/3 PCAP fixtures replay captured handshakes; bypass local server ALPN selection.
+    quicsession.get_keyvalue().set(session_conf_replay_pcap, 1);
     sslkeylog->clear();
     sslkeylog->attach(&tlssession);
     sslkeylog->attach(&quicsession);

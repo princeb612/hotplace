@@ -84,23 +84,31 @@ return_t crypto_keychain::load_pem(crypto_key* cryptokey, const char* buffer, si
             EVP_PKEY_ptr pkey_pub(PEM_read_bio_PUBKEY(bio_pub.get(), nullptr, nullptr, nullptr));
             if (pkey_pub.get()) {
                 crypto_key_object key(pkey_pub.get(), std::forward<keydesc>(desc));
-                auto test = cryptokey->add(std::move(key));
+                ret = cryptokey->add(std::move(key));
                 // crypto_key_object owns a separate reference; pkey_pub releases
                 // the reference returned by PEM_read_bio_PUBKEY().
+                if (errorcode_t::success != ret) {
+                    break;
+                }
             } else {
                 break;
             }
         }
 
-        while (1) {
-            EVP_PKEY_ptr pkey_priv(PEM_read_bio_PrivateKey(bio_priv.get(), nullptr, nullptr, nullptr));
-            if (pkey_priv.get()) {
-                crypto_key_object key(pkey_priv.get(), desc);
-                auto test = cryptokey->add(std::move(key));
-                // crypto_key_object owns a separate reference; pkey_priv releases
-                // the reference returned by PEM_read_bio_PrivateKey().
-            } else {
-                break;
+        if (errorcode_t::success == ret) {
+            while (1) {
+                EVP_PKEY_ptr pkey_priv(PEM_read_bio_PrivateKey(bio_priv.get(), nullptr, nullptr, nullptr));
+                if (pkey_priv.get()) {
+                    crypto_key_object key(pkey_priv.get(), desc);
+                    ret = cryptokey->add(std::move(key));
+                    // crypto_key_object owns a separate reference; pkey_priv releases
+                    // the reference returned by PEM_read_bio_PrivateKey().
+                    if (errorcode_t::success != ret) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
             }
         }
         ERR_clear_error();

@@ -12,6 +12,7 @@
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_builder.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_request.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_status.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_verify.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_client_hello.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_client_key_exchange.hpp>
@@ -72,6 +73,9 @@ tls_handshake* tls_handshake_builder::build() {
         case tls_handshake_type_t::certificate: {
             handshake = new tls_handshake_certificate(session);
         } break;
+        case tls_handshake_type_t::certificate_status: {
+            handshake = new tls_handshake_certificate_status(session);
+        } break;
         case tls_handshake_type_t::certificate_request: {
             if (session && session->get_tls_protection().is_kindof_tls1_3()) {
                 handshake = new tls_handshake_certificate_request(session);
@@ -102,7 +106,6 @@ tls_handshake* tls_handshake_builder::build() {
         case tls_handshake_type_t::new_connection_id:
         case tls_handshake_type_t::client_certificate_request:
         case tls_handshake_type_t::certificate_url:
-        case tls_handshake_type_t::certificate_status:
         case tls_handshake_type_t::compressed_certificate:
         default: {
             handshake = new tls_handshake_unknown(hstype, session);

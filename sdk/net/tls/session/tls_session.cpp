@@ -197,6 +197,54 @@ void tls_session::clear_tls13_peer_certificate_chains() {
     _tls13_peer_certificate_chains.clear();
 }
 
+return_t tls_session::set_local_ocsp_response(const binary_t& response) {
+    if (response.size() > 0xffffff) {
+        return errorcode_t::invalid_parameter;
+    }
+    critical_section_guard guard(_ocsp_response_lock);
+    _local_ocsp_response = response;
+    return errorcode_t::success;
+}
+
+binary_t tls_session::get_local_ocsp_response() const {
+    critical_section_guard guard(_ocsp_response_lock);
+    return _local_ocsp_response;
+}
+
+void tls_session::set_peer_ocsp_response(const binary_t& response) {
+    critical_section_guard guard(_ocsp_response_lock);
+    _peer_ocsp_response = response;
+}
+
+binary_t tls_session::get_peer_ocsp_response() const {
+    critical_section_guard guard(_ocsp_response_lock);
+    return _peer_ocsp_response;
+}
+
+void tls_session::set_peer_ocsp_response_validator(std::function<return_t(tls_session*, const binary_t&)> validator) {
+    critical_section_guard guard(_ocsp_response_lock);
+    _peer_ocsp_response_validator = std::move(validator);
+}
+
+bool tls_session::has_peer_ocsp_response_validator() const {
+    critical_section_guard guard(_ocsp_response_lock);
+    return static_cast<bool>(_peer_ocsp_response_validator);
+}
+
+return_t tls_session::validate_peer_ocsp_response() {
+    std::function<return_t(tls_session*, const binary_t&)> validator;
+    binary_t response;
+    {
+        critical_section_guard guard(_ocsp_response_lock);
+        validator = _peer_ocsp_response_validator;
+        response = _peer_ocsp_response;
+    }
+    if (response.empty() || false == static_cast<bool>(validator)) {
+        return errorcode_t::not_supported;
+    }
+    return validator(this, response);
+}
+
 std::shared_ptr<const tls13_server_signature_identity_t> tls_session::get_tls13_server_signature_identity() const {
     critical_section_guard guard(_tls13_server_identity_lock);
     return _tls13_server_identity;
@@ -1134,24 +1182,30 @@ void tls_session::schedule_extension(tls_extension* extension) {
     }
 }
 
-void tls_session::select_into_scheduled_extension(tls_extensions* extensions) {
+void tls_session::select_into_scheduled_extension(tls_extensions* extensions, tls_handshake* handshake) {
     if (extensions) {
         critical_section_guard guard(_lock);
         for (const auto& ext : _extension_list) {
             extensions->add(ext, true);
+            if ((nullptr != handshake) && (errorcode_t::success == extensions->get_returncode())) {
+                ext->set_handshake(handshake);
+            }
             ext->release();
         }
         _extension_list.clear();
     }
 }
 
-void tls_session::select_into_scheduled_extension(tls_extensions* extensions, tls_extension_type_t type) {
+void tls_session::select_into_scheduled_extension(tls_extensions* extensions, tls_extension_type_t type, tls_handshake* handshake) {
     if (extensions) {
         critical_section_guard guard(_lock);
         for (auto iter = _extension_list.begin(); iter != _extension_list.end(); iter++) {
             auto ext = *iter;
             if (ext->get_type() == type) {
-                extensions->add(ext, true);
+                auto ret = extensions->add(ext, true);
+                if ((errorcode_t::success == ret) && (nullptr != handshake)) {
+                    ext->set_handshake(handshake);
+                }
                 ext->release();
 
                 _extension_list.erase(iter);

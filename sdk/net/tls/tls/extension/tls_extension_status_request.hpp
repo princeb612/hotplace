@@ -22,8 +22,9 @@ namespace net {
  * @brief CertificateStatusRequest (OCSP stapling) extension parser.
  *
  * Exposes the certificate status type, responder-ID list bytes, and request
- * extension bytes from the ClientHello request. The current implementation
- * parses this request form only; its body writer returns not_supported.
+ * extension bytes from the ClientHello request. TLS 1.2 uses the RFC 6066
+ * ServerHello acknowledgement and CertificateStatus message; TLS 1.3 carries
+ * the stapled response in the leaf CertificateEntry extension.
  * @example
  *          uint8 status_type = request.get_cert_status_type();
  *          const binary_t& responders = request.get_responderid_info();

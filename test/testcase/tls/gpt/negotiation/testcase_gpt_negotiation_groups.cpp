@@ -5,7 +5,6 @@
  * @desc   TLS 1.2/1.3 supported-group eligibility, PQC preference, and HRR key-share tests.
  */
 
-#include <hotplace/sdk/net/basic/openssl/openssl_tls_context.hpp>
 #include <list>
 
 #include "testcase_gpt_common.hpp"

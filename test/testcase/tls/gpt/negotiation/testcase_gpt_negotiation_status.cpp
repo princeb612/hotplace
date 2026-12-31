@@ -241,6 +241,276 @@ static void test_tls_composer_handshake_wait_timeout() {
     _test_case.assert((errorcode_t::timeout == ret) && (1 == send_calls), __FUNCTION__, "TLS client handshake propagates the ServerHello wait timeout");
 }
 
+static void test_tls_clienthello_ocsp_request_requires_validator_opt_in() {
+    // Scenario: OCSP status_request is emitted only when the client can validate
+    // the peer's stapled response.
+    // Action: serialize a preconfigured request without a validator, then a fresh
+    // ClientHello with a registered validator.
+    // Expected: omit the first request and automatically add the second.
+    _test_case.begin("ClientHello OCSP status_request requires validator opt-in");
+
+    tls_session unvalidated_client;
+    unvalidated_client.set_type(session_type_t::tls);
+    unvalidated_client.get_tls_protection().set_tls_version(tls1_2);
+    auto unvalidated_hello = new tls_handshake_client_hello(&unvalidated_client);
+    unvalidated_hello->add_ciphersuite(0xc02f);
+    unvalidated_hello->get_extensions().add(tls_extension_type_t::status_request, from_client, unvalidated_hello, nullptr);
+    tls_record_handshake unvalidated_record(&unvalidated_client);
+    unvalidated_record << unvalidated_hello;
+    binary_t unvalidated_wire;
+    return_t ret = unvalidated_record.write(from_client, unvalidated_wire);
+    _test_case.test(ret, __FUNCTION__, "serialize ClientHello with a preconfigured status_request but no validator");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    const auto status_request_type = static_cast<uint16>(tls_extension_type_t::status_request);
+    _test_case.assert(false == unvalidated_client.get_tls_protection().get_protection_context().is_client_hello_extension_type_offered(status_request_type), __FUNCTION__,
+                      "omit a preconfigured OCSP request when no peer-response validator is registered");
+
+    tls_session validated_client;
+    validated_client.set_type(session_type_t::tls);
+    validated_client.get_tls_protection().set_tls_version(tls1_2);
+    validated_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    _test_case.assert(validated_client.has_peer_ocsp_response_validator(), __FUNCTION__, "retain the application's validator opt-in");
+    auto validated_hello = new tls_handshake_client_hello(&validated_client);
+    validated_hello->add_ciphersuite(0xc02f);
+    tls_record_handshake validated_record(&validated_client);
+    validated_record << validated_hello;
+    binary_t validated_wire;
+    ret = validated_record.write(from_client, validated_wire);
+    _test_case.test(ret, __FUNCTION__, "automatically serialize status_request when the validator is registered");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(validated_client.get_tls_protection().get_protection_context().is_client_hello_extension_type_offered(status_request_type), __FUNCTION__,
+                      "include the OCSP status_request extension in the emitted ClientHello");
+
+    tls_session request_writer_session;
+    request_writer_session.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    tls_handshake_client_hello request_writer_hello(&request_writer_session);
+    tls_extensions request_writer_extensions;
+    request_writer_extensions.add(new tls_extension_status_request(&request_writer_hello));
+    binary_t request_wire;
+    ret = request_writer_extensions.write(from_client, request_wire);
+    _test_case.test(ret, __FUNCTION__, "serialize a valid status_request body for strict parser coverage");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session request_reader_session;
+    tls_handshake_client_hello request_reader_hello(&request_reader_session);
+    tls_extensions request_reader_extensions;
+    ret = request_reader_extensions.read(&request_reader_hello, from_client, request_wire);
+    _test_case.test(ret, __FUNCTION__, "accept the exact status_request extension encoding");
+
+    binary_t trailing_request_wire = request_wire;
+    if (trailing_request_wire.size() >= 4) {
+        uint16 extension_length = static_cast<uint16>((static_cast<uint16>(trailing_request_wire[2]) << 8) | trailing_request_wire[3]);
+        ++extension_length;
+        trailing_request_wire[2] = static_cast<byte_t>(extension_length >> 8);
+        trailing_request_wire[3] = static_cast<byte_t>(extension_length);
+        trailing_request_wire.push_back(0x00);
+    }
+    tls_session trailing_request_session;
+    tls_handshake_client_hello trailing_request_hello(&trailing_request_session);
+    tls_extensions trailing_request_extensions;
+    ret = trailing_request_extensions.read(&trailing_request_hello, from_client, trailing_request_wire);
+    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject trailing bytes after the status_request responder and request-extension vectors");
+}
+
+static void test_tls12_serverhello_ocsp_acknowledges_only_offered_request() {
+    // Scenario: TLS 1.2 ServerHello may acknowledge OCSP only for a ClientHello
+    // request, and only when the server has a response available to staple.
+    // Action: negotiate once with validator opt-in and once without an OCSP offer.
+    // Expected: emit an empty status_request acknowledgement only in the first case.
+    _test_case.begin("TLS 1.2 ServerHello OCSP acknowledgement follows client offer");
+
+    tls_session client;
+    tls_session server;
+    client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    server.set_local_ocsp_response(binary_t{0x30, 0x00});
+    binary_t wire;
+    return_t ret = test_build_tls12_serverhello(client, server, tls1_2, tls1_2, wire);
+    _test_case.test(ret, __FUNCTION__, "serialize TLS 1.2 ServerHello when the client requested OCSP");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    size_t extensions_offset = 0;
+    bool extensions_present = false;
+    bool offset_valid = test_get_hello_extensions_offset(wire, static_cast<uint8>(tls_handshake_type_t::server_hello), extensions_offset, extensions_present);
+    test_tls_extension_view status_view{};
+    bool status_present = offset_valid && extensions_present &&
+                          test_find_tls_extension(wire, extensions_offset, wire.size(), static_cast<uint16>(tls_extension_type_t::status_request), status_view);
+    _test_case.assert(status_present, __FUNCTION__, "acknowledge the offered OCSP request in TLS 1.2 ServerHello");
+    if (status_present) {
+        _test_case.assert(0 == status_view.extension_length, __FUNCTION__, "encode an empty ServerHello status_request acknowledgement");
+    }
+
+    tls_records client_records;
+    ret = client_records.read(&client, from_server, wire);
+    _test_case.test(ret, __FUNCTION__, "accept the TLS 1.2 status_request acknowledgement on the client");
+
+    tls_session no_response_client;
+    tls_session no_response_server;
+    no_response_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    binary_t no_response_wire;
+    ret = test_build_tls12_serverhello(no_response_client, no_response_server, tls1_2, tls1_2, no_response_wire);
+    _test_case.test(ret, __FUNCTION__, "serialize TLS 1.2 ServerHello when no local OCSP response is configured");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    size_t no_response_extensions_offset = 0;
+    bool no_response_extensions_present = false;
+    bool no_response_offset_valid = test_get_hello_extensions_offset(no_response_wire, static_cast<uint8>(tls_handshake_type_t::server_hello),
+                                                                     no_response_extensions_offset, no_response_extensions_present);
+    test_tls_extension_view no_response_status_view{};
+    bool no_response_status_present = no_response_offset_valid && no_response_extensions_present &&
+                                      test_find_tls_extension(no_response_wire, no_response_extensions_offset, no_response_wire.size(),
+                                                              static_cast<uint16>(tls_extension_type_t::status_request), no_response_status_view);
+    _test_case.assert(false == no_response_status_present, __FUNCTION__, "do not acknowledge OCSP when the server has no response to staple");
+
+    tls_session no_offer_client;
+    tls_session no_offer_server;
+    no_offer_server.set_local_ocsp_response(binary_t{0x30, 0x00});
+    binary_t no_offer_wire;
+    ret = test_build_tls12_serverhello(no_offer_client, no_offer_server, tls1_2, tls1_2, no_offer_wire);
+    _test_case.test(ret, __FUNCTION__, "serialize TLS 1.2 ServerHello without a client OCSP request");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    size_t no_offer_extensions_offset = 0;
+    bool no_offer_extensions_present = false;
+    bool no_offer_offset_valid =
+        test_get_hello_extensions_offset(no_offer_wire, static_cast<uint8>(tls_handshake_type_t::server_hello), no_offer_extensions_offset, no_offer_extensions_present);
+    test_tls_extension_view no_offer_status_view{};
+    bool unsolicited_status_present = no_offer_offset_valid && no_offer_extensions_present &&
+                                      test_find_tls_extension(no_offer_wire, no_offer_extensions_offset, no_offer_wire.size(),
+                                                              static_cast<uint16>(tls_extension_type_t::status_request), no_offer_status_view);
+    _test_case.assert(false == unsolicited_status_present, __FUNCTION__, "do not acknowledge OCSP when the client did not offer status_request");
+}
+
+static void test_tls13_certificate_entry_status_request_codec_and_validator() {
+    // Scenario: TLS 1.3 carries the OCSP response in the leaf CertificateEntry extension.
+    // Action: encode and parse the response, then exercise invalid context and validator paths.
+    // Expected: the application validator accepts the opaque response; malformed or unsolicited
+    // responses are rejected with the appropriate fatal alert.
+    _test_case.begin("TLS 1.3 CertificateEntry status_request uses the application OCSP validator");
+
+    const binary_t response{0x30, 0x00};
+    tls_session server(session_type_t::tls);
+    server.get_tls_protection().set_tls_version(tls1_3);
+    auto& server_offer = server.get_tls_protection().get_protection_context();
+    server_offer.begin_client_hello_extension_offer();
+    server_offer.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::status_request));
+    server.set_local_ocsp_response(response);
+
+    tls_handshake_certificate server_certificate(&server);
+    server_certificate.set_certificate_entry_index(0);
+    tls_extensions outgoing;
+    outgoing.add(new tls_extension_status_request(&server_certificate));
+    binary_t wire;
+    return_t ret = outgoing.write(from_server, wire);
+    _test_case.test(ret, __FUNCTION__, "serialize the OCSP response in a TLS 1.3 leaf CertificateEntry");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert((wire.size() == 10) && (1 == wire[4]) && (0 == wire[5]) && (0 == wire[6]) && (2 == wire[7]) && (response[0] == wire[8]) && (response[1] == wire[9]),
+                      __FUNCTION__, "encode CertificateStatus as status_type, uint24 response length, and OCSPResponse");
+
+    server.set_local_ocsp_response(binary_t(0xfffc, 0x01));
+    tls_extensions oversized_outgoing;
+    oversized_outgoing.add(new tls_extension_status_request(&server_certificate));
+    binary_t oversized_wire;
+    ret = oversized_outgoing.write(from_server, oversized_wire);
+    _test_case.assert(errorcode_t::invalid_parameter == ret, __FUNCTION__, "reject a TLS 1.3 OCSP response that exceeds the uint16 CertificateEntry extension limit");
+    server.set_local_ocsp_response(response);
+
+    tls_session client(session_type_t::tls);
+    client.get_tls_protection().set_tls_version(tls1_3);
+    auto& client_offer = client.get_tls_protection().get_protection_context();
+    client_offer.begin_client_hello_extension_offer();
+    client_offer.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::status_request));
+    size_t validator_calls = 0;
+    client.set_peer_ocsp_response_validator([&](tls_session*, const binary_t& received) -> return_t {
+        ++validator_calls;
+        return received == response ? errorcode_t::success : errorcode_t::bad_format;
+    });
+    tls_handshake_certificate client_certificate(&client);
+    client_certificate.set_certificate_entry_index(0);
+    tls_extensions incoming;
+    ret = incoming.read(&client_certificate, from_server, wire);
+    _test_case.test(ret, __FUNCTION__, "parse and validate the TLS 1.3 leaf CertificateEntry response");
+    _test_case.assert((errorcode_t::success == ret) && (1 == validator_calls) && (response == client.get_peer_ocsp_response()), __FUNCTION__,
+                      "retain the response and invoke the application validator exactly once");
+
+    tls_session non_leaf_client(session_type_t::tls);
+    non_leaf_client.get_tls_protection().set_tls_version(tls1_3);
+    auto& non_leaf_offer = non_leaf_client.get_tls_protection().get_protection_context();
+    non_leaf_offer.begin_client_hello_extension_offer();
+    non_leaf_offer.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::status_request));
+    non_leaf_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    tls_handshake_certificate non_leaf_certificate(&non_leaf_client);
+    non_leaf_certificate.set_certificate_entry_index(1);
+    tls_extensions non_leaf_extensions;
+    ret = non_leaf_extensions.read(&non_leaf_certificate, from_server, wire);
+    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject status_request on a non-leaf CertificateEntry");
+
+    tls_session no_offer_client(session_type_t::tls);
+    no_offer_client.get_tls_protection().set_tls_version(tls1_3);
+    no_offer_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    tls_handshake_certificate no_offer_certificate(&no_offer_client);
+    tls_extensions no_offer_extensions;
+    ret = no_offer_extensions.read(&no_offer_certificate, from_server, wire);
+    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject an unsolicited TLS 1.3 OCSP response");
+
+    tls_session no_validator_client(session_type_t::tls);
+    no_validator_client.get_tls_protection().set_tls_version(tls1_3);
+    auto& no_validator_offer = no_validator_client.get_tls_protection().get_protection_context();
+    no_validator_offer.begin_client_hello_extension_offer();
+    no_validator_offer.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::status_request));
+    tls_handshake_certificate no_validator_certificate(&no_validator_client);
+    tls_extensions no_validator_extensions;
+    ret = no_validator_extensions.read(&no_validator_certificate, from_server, wire);
+    _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject a response when no application validator is registered");
+    bool found_status_alert = false;
+    no_validator_client.get_alert(
+        from_server,
+        [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
+            found_status_alert = (tls_alertlevel_t::fatal == level) && (tls_alertdesc_t::bad_certificate_status_response == desc);
+        },
+        session_alert_peek);
+    _test_case.assert(found_status_alert, __FUNCTION__, "send fatal bad_certificate_status_response without a validator");
+
+    binary_t wrong_status_type = wire;
+    wrong_status_type[4] = 2;
+    tls_session wrong_status_client(session_type_t::tls);
+    wrong_status_client.get_tls_protection().set_tls_version(tls1_3);
+    auto& wrong_status_offer = wrong_status_client.get_tls_protection().get_protection_context();
+    wrong_status_offer.begin_client_hello_extension_offer();
+    wrong_status_offer.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::status_request));
+    wrong_status_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    tls_handshake_certificate wrong_status_certificate(&wrong_status_client);
+    tls_extensions wrong_status_extensions;
+    ret = wrong_status_extensions.read(&wrong_status_certificate, from_server, wrong_status_type);
+    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject a CertificateStatus structure with an unsupported status_type");
+
+    binary_t malformed = wire;
+    if (malformed.size() >= 8) {
+        malformed[7] = 3;  // Declare one more response byte than the extension contains.
+    }
+    tls_session malformed_client(session_type_t::tls);
+    malformed_client.get_tls_protection().set_tls_version(tls1_3);
+    auto& malformed_offer = malformed_client.get_tls_protection().get_protection_context();
+    malformed_offer.begin_client_hello_extension_offer();
+    malformed_offer.add_client_hello_extension_type(static_cast<uint16>(tls_extension_type_t::status_request));
+    malformed_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    tls_handshake_certificate malformed_certificate(&malformed_client);
+    tls_extensions malformed_extensions;
+    ret = malformed_extensions.read(&malformed_certificate, from_server, malformed);
+    _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject a truncated TLS 1.3 OCSP response length");
+}
+
 static void test_tls_session_status_wait_requires_complete_mask() {
     // Scenario under test: TLS session-status wait requires the complete requested status mask.
     // Action: set only ServerHello status and wait for ServerHello plus ServerCert.
@@ -330,12 +600,160 @@ static void test_tls_session_status_hook_propagates_error() {
     _test_case.assert(0 != (session.get_session_status() & session_status_client_hello), __FUNCTION__, "retain the status update before notifying the hook");
 }
 
+static void test_tls12_certificate_status_codec_and_validator() {
+    // Scenario: TLS 1.2 CertificateStatus carries the server's opaque response
+    // and the client delegates its validation to the registered application callback.
+    _test_case.begin("TLS 1.2 CertificateStatus uses the application OCSP validator");
+
+    const binary_t response{0x30, 0x00};
+    tls_session server;
+    tls_session client;
+    client.set_peer_ocsp_response_validator(
+        [&](tls_session*, const binary_t& received) -> return_t { return received == response ? errorcode_t::success : errorcode_t::bad_format; });
+    return_t ret = server.set_local_ocsp_response(response);
+    _test_case.test(ret, __FUNCTION__, "configure the server's opaque OCSP response");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    binary_t server_hello;
+    ret = test_build_tls12_serverhello(client, server, tls1_2, tls1_2, server_hello);
+    _test_case.test(ret, __FUNCTION__, "negotiate TLS 1.2 status_request before CertificateStatus");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    tls_records client_records;
+    ret = client_records.read(&client, from_server, server_hello);
+    _test_case.test(ret, __FUNCTION__, "initialize the client handshake transcript from ServerHello");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    tls_session missing_status_client;
+    tls_session missing_status_server;
+    missing_status_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    missing_status_server.set_local_ocsp_response(response);
+    binary_t missing_status_server_hello;
+    ret = test_build_tls12_serverhello(missing_status_client, missing_status_server, tls1_2, tls1_2, missing_status_server_hello);
+    _test_case.test(ret, __FUNCTION__, "negotiate TLS 1.2 OCSP before checking the next handshake message");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    tls_records missing_status_records;
+    ret = missing_status_records.read(&missing_status_client, from_server, missing_status_server_hello);
+    _test_case.test(ret, __FUNCTION__, "initialize the missing-status client transcript");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    missing_status_client.update_session_status(session_status_server_cert);
+    missing_status_client.get_keyvalue().set(session_tls12_status_response_pending, 1);
+    binary_t certificate_request{static_cast<byte_t>(tls_handshake_type_t::certificate_request), 0, 0, 0};
+    size_t missing_status_pos = 0;
+    auto missing_status = tls_handshake::read(&missing_status_client, from_server, certificate_request.data(), certificate_request.size(), missing_status_pos);
+    _test_case.assert(nullptr != missing_status, __FUNCTION__, "accept the next handshake message when the server omits the optional CertificateStatus");
+    if (nullptr != missing_status) {
+        missing_status->release();
+    }
+
+    server.update_session_status(session_status_server_cert);
+    server.get_keyvalue().set(session_tls12_status_response_pending, 1);
+    tls_handshake_certificate_status outgoing(&server);
+    binary_t wire;
+    ret = outgoing.write(from_server, wire);
+    _test_case.test(ret, __FUNCTION__, "serialize TLS 1.2 CertificateStatus after Certificate");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    size_t late_status_pos = 0;
+    auto late_status = tls_handshake::read(&missing_status_client, from_server, wire.data(), wire.size(), late_status_pos);
+    _test_case.assert(nullptr == late_status, __FUNCTION__, "reject CertificateStatus when it is sent after another handshake message");
+    bool found_late_status_alert = false;
+    missing_status_client.get_alert(
+        from_server,
+        [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
+            found_late_status_alert = (tls_alertlevel_t::fatal == level) && (tls_alertdesc_t::unexpected_message == desc);
+        },
+        session_alert_peek);
+    _test_case.assert(found_late_status_alert, __FUNCTION__, "send fatal unexpected_message for a late CertificateStatus");
+
+    client.update_session_status(session_status_server_cert);
+    client.get_keyvalue().set(session_tls12_status_response_pending, 1);
+    size_t validator_calls = 0;
+    client.set_peer_ocsp_response_validator([&](tls_session*, const binary_t& received) -> return_t {
+        ++validator_calls;
+        return received == response ? errorcode_t::success : errorcode_t::bad_format;
+    });
+    size_t pos = 0;
+    auto accepted = tls_handshake::read(&client, from_server, wire.data(), wire.size(), pos);
+    _test_case.assert((nullptr != accepted) && (1 == validator_calls) && (response == client.get_peer_ocsp_response()), __FUNCTION__,
+                      "retain the response and invoke the application validator exactly once");
+    if (accepted) {
+        accepted->release();
+    }
+    pos = 0;
+    auto duplicate = tls_handshake::read(&client, from_server, wire.data(), wire.size(), pos);
+    _test_case.assert(nullptr == duplicate, __FUNCTION__, "reject a duplicate TLS 1.2 CertificateStatus message");
+    bool found_duplicate_alert = false;
+    client.get_alert(
+        from_server,
+        [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
+            found_duplicate_alert = (tls_alertlevel_t::fatal == level) && (tls_alertdesc_t::unexpected_message == desc);
+        },
+        session_alert_peek);
+    _test_case.assert(found_duplicate_alert, __FUNCTION__, "send fatal unexpected_message for a duplicate CertificateStatus");
+
+    tls_session rejected_server;
+    tls_session rejected_client;
+    rejected_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::success; });
+    rejected_server.set_local_ocsp_response(response);
+    binary_t rejected_server_hello;
+    ret = test_build_tls12_serverhello(rejected_client, rejected_server, tls1_2, tls1_2, rejected_server_hello);
+    _test_case.test(ret, __FUNCTION__, "negotiate a second TLS 1.2 OCSP exchange for rejection coverage");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    tls_records rejected_records;
+    ret = rejected_records.read(&rejected_client, from_server, rejected_server_hello);
+    _test_case.test(ret, __FUNCTION__, "initialize the rejection-path client transcript");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    rejected_server.update_session_status(session_status_server_cert);
+    rejected_server.get_keyvalue().set(session_tls12_status_response_pending, 1);
+    tls_handshake_certificate_status rejected_outgoing(&rejected_server);
+    binary_t rejected_wire;
+    ret = rejected_outgoing.write(from_server, rejected_wire);
+    _test_case.test(ret, __FUNCTION__, "serialize CertificateStatus for rejection coverage");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    rejected_client.update_session_status(session_status_server_cert);
+    rejected_client.get_keyvalue().set(session_tls12_status_response_pending, 1);
+    rejected_client.set_peer_ocsp_response_validator([](tls_session*, const binary_t&) -> return_t { return errorcode_t::bad_format; });
+    pos = 0;
+    auto rejected = tls_handshake::read(&rejected_client, from_server, rejected_wire.data(), rejected_wire.size(), pos);
+    _test_case.assert(nullptr == rejected, __FUNCTION__, "reject a response when the application validator fails");
+    bool found_status_alert = false;
+    rejected_client.get_alert(
+        from_server,
+        [&](tls_alertlevel_t level, tls_alertdesc_t desc) {
+            found_status_alert = (tls_alertlevel_t::fatal == level) && (tls_alertdesc_t::bad_certificate_status_response == desc);
+        },
+        session_alert_peek);
+    _test_case.assert(found_status_alert, __FUNCTION__, "send fatal bad_certificate_status_response when validation fails");
+}
+
 void testcase_gpt_negotiation_status() {
     test_tls_collections_release_rejected_objects();
     test_tls_builder_sticky_errors_block_direct_build();
     test_tls_extensions_merge_preserves_builder_errors();
     test_tls_composer_handshake_send_failure();
     test_tls_composer_handshake_wait_timeout();
+    test_tls_clienthello_ocsp_request_requires_validator_opt_in();
+    test_tls12_serverhello_ocsp_acknowledges_only_offered_request();
+    test_tls12_certificate_status_codec_and_validator();
+    test_tls13_certificate_entry_status_request_codec_and_validator();
     test_tls_session_status_wait_requires_complete_mask();
     test_tls13_fatal_reset_wakes_status_waiter();
     test_tls_session_status_update_apis();

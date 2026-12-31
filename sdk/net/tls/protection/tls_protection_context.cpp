@@ -145,6 +145,7 @@ protection_context& protection_context::add_keyshare_group(tls_group_t group) {
 void protection_context::clear_client_hello_extension_offer() {
     _client_hello_extension_types.clear();
     _client_hello_extension_offer_observed = false;
+    _client_hello_alpn_protocols.clear();
 }
 
 void protection_context::begin_client_hello_extension_offer() {
@@ -162,6 +163,10 @@ bool protection_context::is_client_hello_extension_type_offered(uint16 type) con
 }
 
 bool protection_context::has_client_hello_extension_offer() const { return _client_hello_extension_offer_observed; }
+
+void protection_context::set_client_hello_alpn_protocols(const binary_t& protocols) { _client_hello_alpn_protocols = protocols; }
+
+const binary_t& protection_context::get_client_hello_alpn_protocols() const { return _client_hello_alpn_protocols; }
 
 void protection_context::clear_cipher_suites() { _cipher_suites.clear(); }
 
@@ -260,8 +265,7 @@ void protection_context::for_each_keyshare_groups(std::function<void(tls_group_t
 }
 
 void protection_context::clear() {
-    _client_hello_extension_types.clear();
-    _client_hello_extension_offer_observed = false;
+    clear_client_hello_extension_offer();
     clear_cipher_suites();
     clear_signature_algorithms();
     clear_certificate_signature_algorithms();
@@ -336,9 +340,11 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         // unselected capabilities with the negotiated protection state.
         auto client_hello_extension_types = other._client_hello_extension_types;
         bool client_hello_extension_offer_observed = other._client_hello_extension_offer_observed;
+        auto client_hello_alpn_protocols = other._client_hello_alpn_protocols;
         clear();
         _client_hello_extension_types = std::move(client_hello_extension_types);
         _client_hello_extension_offer_observed = client_hello_extension_offer_observed;
+        _client_hello_alpn_protocols = std::move(client_hello_alpn_protocols);
 
         if (nullptr == session) {
             ret = errorcode_t::invalid_parameter;
@@ -441,7 +447,9 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         {
             for (const auto& cs : other._cipher_suites) {  // request
                 auto hint = tlsadvisor->hintof_cipher_suite(cs);
-                if (hint && (tls_flag_support & hint->flags)) {
+                const bool rfc10015_rsa_suite =
+                    ((session_type_t::tls == session_type) || (session_type_t::dtls == session_type)) && tlsadvisor->is_rfc10015_rsa_cipher_suite(cs);
+                if (hint && (tls_flag_support & hint->flags) && (false == rfc10015_rsa_suite)) {
                     {
                         // enforce minspec~maxspec
                         auto it = specs.find(hint->spec);
@@ -450,6 +458,14 @@ return_t protection_context::select_from(const protection_context& other, tls_se
                         }
                     }
                     if (false == tlsadvisor->test_ciphersuite(cs)) {  // see set_ciphersuites
+                        continue;
+                    }
+
+                    // RFC 9325 §4.2: a TLS 1.2 CBC suite is eligible only when
+                    // the ClientHello offered Encrypt-then-MAC. The ServerHello
+                    // path echoes the extension for an eligible CBC selection.
+                    if ((session_type_t::tls == session->get_type()) && (tls1_2 == hint->spec) && tlsadvisor->is_kindof_cbc(cs) &&
+                        (0 == session->get_keyvalue().get(session_encrypt_then_mac))) {
                         continue;
                     }
 

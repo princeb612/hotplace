@@ -551,6 +551,7 @@ static void test_tls12_server_send_retires_after_malformed_peer_client_hello_loo
     uint64 server_recordno_after_hello_request = 0;
     bool hello_request_received = false;
     bool malformed_client_hello_sent = false;
+    bool server_fatal_alert_received = false;
 
     do {
         return_t ret = server_socket.open(&listen_context, AF_INET, 0);
@@ -696,13 +697,72 @@ static void test_tls12_server_send_retires_after_malformed_peer_client_hello_loo
             break;
         }
 
+        // Consume the bytes that were sent over TCP before injecting them into
+        // the production TLS parser. Leaving the peer ClientHello unread in the
+        // server socket can turn the subsequent Windows close into TCP RST and
+        // obscure whether the fatal Alert itself was delivered.
+        size_t socket_input_offset = 0;
+        while (socket_input_offset < malformed_client_hello_wire.size()) {
+            size_t received = 0;
+            ret = server_socket.naive_tcp_server_socket::read(server_transport, 0, (char*)malformed_client_hello_wire.data() + socket_input_offset,
+                                                              malformed_client_hello_wire.size() - socket_input_offset, &received);
+            if ((errorcode_t::success != ret) || (0 == received)) {
+                break;
+            }
+            socket_input_offset += received;
+        }
+        const bool malformed_client_hello_received = (socket_input_offset == malformed_client_hello_wire.size());
+        _test_case.assert(malformed_client_hello_received, function_name,
+                          "consume the complete malformed ClientHello from the TCP socket (received=%u expected=%u ret=0x%08x)",
+                          static_cast<unsigned>(socket_input_offset), static_cast<unsigned>(malformed_client_hello_wire.size()), static_cast<uint32>(ret));
+        if (false == malformed_client_hello_received) {
+            break;
+        }
+
         size_t input_size = malformed_client_hello_wire.size();
         malformed_read_ret = server_socket.read(server_transport, tls_io_flag_t::read_bio_write, (char*)malformed_client_hello_wire.data(),
                                                 malformed_client_hello_wire.size(), &input_size);
         _test_case.assert(errorcode_t::illegal_parameter == malformed_read_ret, function_name,
                           "surface the RFC 5746 binding mismatch from the production TLS read path (actual return 0x%08x)", static_cast<uint32>(malformed_read_ret));
-        _test_case.assert(1 == test_count_fatal_alert(*server_session, from_client, tls_alertdesc_t::illegal_parameter), function_name,
-                          "queue one fatal illegal_parameter for the malformed ClientHello binding");
+
+        // The production read path now flushes the queued fatal Alert before
+        // returning. Verify the emitted TLS record instead of inspecting the
+        // already-drained session Alert queue.
+        byte_t fatal_alert_header[5] = {};
+        const bool fatal_alert_header_read = read_exact((char*)fatal_alert_header, sizeof(fatal_alert_header));
+        _test_case.assert(fatal_alert_header_read, function_name, "receive the server fatal Alert record over TCP");
+        if (fatal_alert_header_read) {
+            const size_t fatal_alert_size = (static_cast<size_t>(fatal_alert_header[3]) << 8) | static_cast<size_t>(fatal_alert_header[4]);
+            _test_case.assert((0x15 == fatal_alert_header[0]) && (0x03 == fatal_alert_header[1]) && (0x03 == fatal_alert_header[2]) && (0 != fatal_alert_size),
+                              function_name, "emit one non-empty TLS 1.2 Alert record for the malformed ClientHello");
+            if ((0x15 == fatal_alert_header[0]) && (0 != fatal_alert_size)) {
+                binary_t fatal_alert_wire(sizeof(fatal_alert_header) + fatal_alert_size);
+                memcpy(fatal_alert_wire.data(), fatal_alert_header, sizeof(fatal_alert_header));
+                size_t fatal_alert_body_offset = 0;
+                size_t fatal_alert_body_last_read = 0;
+                return_t fatal_alert_body_read_ret = errorcode_t::success;
+                while (fatal_alert_body_offset < fatal_alert_size) {
+                    size_t received = 0;
+                    fatal_alert_body_read_ret = peer_transport.read((char*)fatal_alert_wire.data() + sizeof(fatal_alert_header) + fatal_alert_body_offset,
+                                                                    fatal_alert_size - fatal_alert_body_offset, &received);
+                    fatal_alert_body_last_read = received;
+                    if ((errorcode_t::success != fatal_alert_body_read_ret) && (errorcode_t::more_data != fatal_alert_body_read_ret)) {
+                        break;
+                    }
+                    if (0 == received) {
+                        break;
+                    }
+                    fatal_alert_body_offset += received;
+                }
+                server_fatal_alert_received = (fatal_alert_body_offset == fatal_alert_size);
+                _test_case.assert(server_fatal_alert_received, function_name,
+                                  "receive complete fatal Alert body (header=%02x %02x %02x %02x %02x length=%u received=%u last_read=%u read_ret=0x%08x)",
+                                  static_cast<unsigned>(fatal_alert_header[0]), static_cast<unsigned>(fatal_alert_header[1]),
+                                  static_cast<unsigned>(fatal_alert_header[2]), static_cast<unsigned>(fatal_alert_header[3]),
+                                  static_cast<unsigned>(fatal_alert_header[4]), static_cast<unsigned>(fatal_alert_size), static_cast<unsigned>(fatal_alert_body_offset),
+                                  static_cast<unsigned>(fatal_alert_body_last_read), static_cast<uint32>(fatal_alert_body_read_ret));
+            }
+        }
     } while (false);
 
     if (sender.joinable()) {
@@ -716,9 +776,10 @@ static void test_tls12_server_send_retires_after_malformed_peer_client_hello_loo
         _test_case.assert(errorcode_t::disconnect == server_send_ret, function_name, "wake the waiting application sender with disconnect (actual return 0x%08x)",
                           static_cast<uint32>(server_send_ret));
         _test_case.assert(0 == server_sent, function_name, "report no application bytes sent after the malformed peer handshake");
+        _test_case.assert(server_fatal_alert_received, function_name, "deliver the fatal Alert before retiring the malformed peer handshake");
         if (nullptr != server_session) {
-            _test_case.assert(server_recordno_after_hello_request == server_session->get_recordno(from_server), function_name,
-                              "do not serialize a server application record after the malformed ClientHello");
+            _test_case.assert(server_recordno_after_hello_request + 1 == server_session->get_recordno(from_server), function_name,
+                              "consume exactly one server record number for the fatal Alert and no application record");
         }
     }
 

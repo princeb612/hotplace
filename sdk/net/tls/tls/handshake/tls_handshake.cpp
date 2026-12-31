@@ -112,6 +112,12 @@ return_t tls_handshake::read(tls_direction_t dir, const byte_t* stream, size_t s
     return_t ret = errorcode_t::success;
     __try2 {
         auto session = get_session();
+        if ((from_server == dir) && session->get_tls_protection().is_kindof_tls1_2() && (0 != session->get_keyvalue().get(session_tls12_status_response_pending)) &&
+            (tls_handshake_type_t::certificate_status != get_type())) {
+            // RFC 6066 permits omitting CertificateStatus, but if it is sent
+            // it must be the first handshake message after Certificate.
+            session->get_keyvalue().set(session_tls12_status_response_pending, 0);
+        }
         if ((from_client == dir) && session->get_tls_protection().is_kindof_tls1_3() && (false == session->is_expected_pha_certificate_response_message(get_type()))) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
             // Keep TLS 1.3 one-RTT protection and PHA state until the socket
@@ -217,6 +223,12 @@ return_t tls_handshake::write(tls_direction_t dir, binary_t& bin) {
     return_t ret = errorcode_t::success;
     __try2 {
         auto session = get_session();
+        if ((from_server == dir) && session->get_tls_protection().is_kindof_tls1_2() && (0 != session->get_keyvalue().get(session_tls12_status_response_pending)) &&
+            (tls_handshake_type_t::certificate_status != get_type())) {
+            // CertificateStatus is optional, but cannot be deferred past the
+            // first server handshake message following Certificate.
+            session->get_keyvalue().set(session_tls12_status_response_pending, 0);
+        }
         if ((from_client == dir) && session->get_tls_protection().is_kindof_tls1_3() && (false == session->is_expected_pha_certificate_response_message(get_type()))) {
             session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unexpected_message);
             session->reset_session_status();

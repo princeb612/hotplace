@@ -8,6 +8,7 @@
  * Date         Name                Description
  */
 
+#include <hotplace/sdk/base/nostd/binary.hpp>
 #include <hotplace/sdk/base/nostd/exception.hpp>
 #include <hotplace/sdk/base/stream/basic_stream.hpp>
 #include <hotplace/sdk/base/system/trace.hpp>
@@ -18,6 +19,7 @@
 #include <hotplace/sdk/net/tls/tls/extension/tls_extension_signature_algorithms.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_request.hpp>
+#include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_status.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_certificate_verify.hpp>
 #include <hotplace/sdk/net/tls/tls/handshake/tls_handshake_hello_verify_request.hpp>
 #include <hotplace/sdk/net/tls/tls/record/tls_record.hpp>
@@ -532,15 +534,11 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
                 return builder.get_returncode();
             }
 
-            bool send_attempted = false;
-            auto alert_sender = [&func, &send_attempted](tls_session* current, binary_t& wire) -> return_t {
-                send_attempted = true;
-                return func(current, wire);
-            };
+            auto alert_sender = [&func](tls_session* current, binary_t& wire) -> return_t { return func(current, wire); };
             return_t alert_ret = do_tls_compose(&records, dir, alert_sender);
-            if ((errorcode_t::success != alert_ret) && send_attempted) {
-                // A failed or partial transport write makes the TLS stream
-                // unusable. Do not let the read-side fallback retry this Alert.
+            if (errorcode_t::success != alert_ret) {
+                // Once handshake serialization has failed, an Alert that cannot
+                // itself be serialized or transported leaves no safe recovery.
                 session->mark_terminal();
             }
             return alert_ret;
@@ -606,9 +604,17 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
                 __leave2_trace(ret);
             }
             if (errorcode_t::success != server_hello_ret) {
-                // A failed ServerHello serialization may still be followed by
-                // its queued fatal alert, but never by the ordinary server flight.
-                ret = server_hello_ret;
+                // A local ServerHello serialization failure must not become an
+                // unexplained EOF at the peer. If the failing writer did not
+                // queue a more specific fatal alert, report internal_error.
+                session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                return_t alert_ret = lambda_alert(tls_alertdesc_t::internal_error);
+                if (errorcode_t::success == alert_ret) {
+                    session->get_alert(from_server, [](tls_alertlevel_t, tls_alertdesc_t) {});
+                    ret = errorcode_t::handshake_failure;
+                } else {
+                    ret = alert_ret;
+                }
                 __leave2_trace(ret);
             }
             if (tls_flow_t::hello_retry_request == protection.get_flow()) {
@@ -749,22 +755,24 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
                         return errorcode_t::success;
                     });
             } else {
-                builder  //
-                    .add(&records, tls_content_type_t::handshake, session,
-                         [&](tls_record* record) -> return_t {
-                             record->add(tls_handshake_type_t::certificate, session);
-                             return errorcode_t::success;
-                         })
-                    .add(&records, tls_content_type_t::handshake, session,
-                         [&](tls_record* record) -> return_t {
-                             record->add(tls_handshake_type_t::server_key_exchange, session);
-                             return errorcode_t::success;
-                         })
-                    .add(&records, tls_content_type_t::handshake, session,  //
-                         [&](tls_record* record) -> return_t {
-                             record->add(tls_handshake_type_t::server_hello_done, session);
-                             return errorcode_t::success;
-                         });
+                builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                    record->add(tls_handshake_type_t::certificate, session);
+                    return errorcode_t::success;
+                });
+                if (0 != session->get_keyvalue().get(session_tls12_status_request_acknowledged)) {
+                    builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                        record->add(tls_handshake_type_t::certificate_status, session);
+                        return errorcode_t::success;
+                    });
+                }
+                builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                    record->add(tls_handshake_type_t::server_key_exchange, session);
+                    return errorcode_t::success;
+                });
+                builder.add(&records, tls_content_type_t::handshake, session, [&](tls_record* record) -> return_t {
+                    record->add(tls_handshake_type_t::server_hello_done, session);
+                    return errorcode_t::success;
+                });
             }
 
             // Keep queued alerts until their TLS records have been serialized.
@@ -782,28 +790,57 @@ return_t tls_composer::do_tls_server_handshake_phase1(std::function<return_t(tls
             }
         }
 
-        bool final_send_attempted = false;
-        auto final_sender = [&func, &final_send_attempted](tls_session* current, binary_t& bin) -> return_t {
-            final_send_attempted = true;
-            return func(current, bin);
+        bool transport_write_failed = false;
+        auto final_sender = [&func, &transport_write_failed, &session](tls_session* current, binary_t& bin) -> return_t {
+            return_t send_ret = func(current, bin);
+            if (errorcode_t::success != send_ret) {
+                transport_write_failed = true;
+                session->mark_terminal();
+            }
+            return send_ret;
         };
         ret = builder.get_returncode();
         if (errorcode_t::success == ret) {
-            ret = do_tls_compose(&records, dir, final_sender);
+            if (session_type_t::tls == session_type) {
+                // Serialize records in order so each protected record advances
+                // the correct sequence. Keep the flight in one transport write;
+                // if a later writer fails, flush only the successfully serialized
+                // prefix before sending the fatal Alert with the next sequence.
+                binary_t flight_wire;
+                ret = records.for_each([&](tls_record* record) -> return_t {
+                    binary_t record_wire;
+                    return_t compose_ret = record->write(dir, record_wire);
+                    if (errorcode_t::success == compose_ret) {
+                        binary_append(flight_wire, record_wire);
+                    }
+                    return compose_ret;
+                });
+                if (false == flight_wire.empty()) {
+                    return_t send_ret = final_sender(session, flight_wire);
+                    if (errorcode_t::success != send_ret) {
+                        ret = send_ret;
+                    }
+                }
+            } else {
+                ret = do_tls_compose(&records, dir, final_sender);
+            }
         }
-        if ((errorcode_t::success != ret) && (false == final_send_attempted)) {
-            // Serialization failed before any transport write. If that failure
-            // queued a fatal alert, try to send only that alert.
+        if ((errorcode_t::success != ret) && (false == transport_write_failed) && (false == session->is_terminal())) {
+            // A handshake/extension serialization failure occurred before the
+            // current record reached record protection or transport. Preserve
+            // a specific queued fatal Alert, otherwise report internal_error.
             fatal_alerts.clear();
             session->get_alert(from_server, lambda_has_fatal, session_alert_peek);
-            if (false == fatal_alerts.empty()) {
-                return_t alert_ret = lambda_alert(*fatal_alerts.begin());
-                if (errorcode_t::success == alert_ret) {
-                    session->get_alert(from_server, [](tls_alertlevel_t, tls_alertdesc_t) {});
-                    ret = errorcode_t::handshake_failure;
-                } else {
-                    ret = alert_ret;
-                }
+            if (fatal_alerts.empty()) {
+                session->push_alert(from_server, tls_alertlevel_t::fatal, tls_alertdesc_t::internal_error);
+                fatal_alerts.insert(tls_alertdesc_t::internal_error);
+            }
+            return_t alert_ret = lambda_alert(*fatal_alerts.begin());
+            if (errorcode_t::success == alert_ret) {
+                session->get_alert(from_server, [](tls_alertlevel_t, tls_alertdesc_t) {});
+                ret = errorcode_t::handshake_failure;
+            } else {
+                ret = alert_ret;
             }
         }
     }

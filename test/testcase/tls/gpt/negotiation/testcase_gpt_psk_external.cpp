@@ -99,6 +99,9 @@ static void test_tls13_server_resolves_external_psk() {
         tls_session server;
         client.set_type(session_type_t::tls);
         server.set_type(session_type_t::tls);
+        // This fixture validates external-PSK identity, binder, and SNI/ALPN scope.
+        // Keep server ALPN selection policy independent of those PSK checks.
+        server.get_keyvalue().set(session_conf_no_strict_alpn, 1);
         client.get_tls_protection().set_tls_version(tls1_3);
         client.get_tls_protection().set_cipher_suite(cipher_suite);
 

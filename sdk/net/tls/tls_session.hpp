@@ -24,6 +24,7 @@
 #include <hotplace/sdk/crypto/basic/types.hpp>
 #include <hotplace/sdk/net/basic/trial/secure_prosumer.hpp>
 #include <hotplace/sdk/net/basic/types.hpp>
+#include <hotplace/sdk/net/tls/tls/types.hpp>
 #include <hotplace/sdk/net/tls/tls_protection.hpp>
 #include <hotplace/sdk/net/tls/types.hpp>
 #include <map>
@@ -371,6 +372,7 @@ enum session_conf_t : uint16 {
     session_conf_replay_pcap = 0x1006,                    // Parse captured handshakes without local ephemeral private keys
     session_conf_enable_cert_with_extern_psk = 0x1007,    // RFC 9973: opt in to the TLS 1.3 external-PSK certificate-authentication profile
     session_conf_lightweight_session = 0x1008,            // Retain only secrets required after the handshake
+    session_conf_no_strict_alpn = 0x1009,                 // Do not fail the handshake when no ALPN protocol can be selected
     // status
     session_tls_version = 0x2001,                                              // TLS version
     session_encrypt_then_mac = 0x2002,                                         // TLS 1.2 EtM
@@ -403,6 +405,9 @@ enum session_conf_t : uint16 {
     session_client_cert_with_extern_psk_offered = 0x201D,                      // RFC 9973: type-33 ClientHello offer, retained across HRR
     session_client_cert_with_extern_psk_negotiated = 0x201E,                   // RFC 9973: validated final ServerHello acknowledgement and external-PSK/DHE selection
     session_tls13_main_handshake_client_certificate_present = 0x201F,          // TLS 1.3: main-handshake client Certificate was non-empty
+    session_tls12_status_request_acknowledged = 0x2020,                        // RFC 6066: TLS 1.2 OCSP status_request acknowledged in ServerHello
+    session_tls12_status_response_received = 0x2021,                           // RFC 6066: CertificateStatus received and application-validated
+    session_tls12_status_response_pending = 0x2022,                            // RFC 6066: CertificateStatus is permitted only immediately after Certificate
     // debug
     session_debug_deprecated_ciphersuite = 0x3001,        // to test unsupported cipher suite
     session_debug_unsupported_signature_scheme = 0x3002,  // exact SignatureScheme value to test unsupported scheme handling
@@ -460,6 +465,30 @@ class HOTPLACE_NET_API tls_session {
     std::vector<binary_t> get_tls13_peer_certificate_chain(tls_direction_t dir) const;
     /** Clear peer certificate identities for both handshake directions. */
     void clear_tls13_peer_certificate_chains();
+    /**
+     * @brief Configure the stapled OCSP response sent with this session's server certificate.
+     * @details The application supplies a complete DER-encoded OCSPResponse. An empty
+     *          value clears the configured response. Freshness and certificate matching
+     *          remain the responsibility of the response provider.
+     */
+    return_t set_local_ocsp_response(const binary_t& response);
+    /** Return an owned snapshot of the locally configured OCSP response. */
+    binary_t get_local_ocsp_response() const;
+    /** Retain the peer's opaque DER-encoded OCSP response for application inspection. */
+    void set_peer_ocsp_response(const binary_t& response);
+    /** Return an owned snapshot of the peer's stapled OCSP response. */
+    binary_t get_peer_ocsp_response() const;
+    /**
+     * @brief Register the application's OCSP response validator.
+     * @details The callback must validate signature, responder trust, certificate binding,
+     *          freshness, and the application's revocation policy.
+     */
+    void set_peer_ocsp_response_validator(std::function<return_t(tls_session*, const binary_t&)> validator);
+    /** Return whether an application OCSP response validator is registered. */
+    bool has_peer_ocsp_response_validator() const;
+    /** Invoke the registered validator; returns not_supported when none is registered. */
+    return_t validate_peer_ocsp_response();
+
     /** Return the owning server identity selected for this TLS 1.3 handshake. */
     std::shared_ptr<const tls13_server_signature_identity_t> get_tls13_server_signature_identity() const;
     /** Publish the first selected identity shared by TLS 1.3 Certificate and CertificateVerify. */
@@ -706,10 +735,10 @@ class HOTPLACE_NET_API tls_session {
     void schedule(tls_handshake* handshake);
     void run_scheduled(tls_direction_t dir);
 
-    // Queue extensions for later inclusion in a handshake message.
+    // Queue extensions for later inclusion; transfer rebinds their non-owning parent to the output handshake.
     void schedule_extension(tls_extension* extension);
-    void select_into_scheduled_extension(tls_extensions* extensions);
-    void select_into_scheduled_extension(tls_extensions* extensions, tls_extension_type_t type);
+    void select_into_scheduled_extension(tls_extensions* extensions, tls_handshake* handshake = nullptr);
+    void select_into_scheduled_extension(tls_extensions* extensions, tls_extension_type_t type, tls_handshake* handshake = nullptr);
     void clear_scheduled_extensions();
 
     /**
@@ -762,6 +791,10 @@ class HOTPLACE_NET_API tls_session {
     std::shared_ptr<const tls13_client_signature_identity_t> _tls13_client_identity;
     mutable critical_section _tls13_server_identity_lock;
     std::shared_ptr<const tls13_server_signature_identity_t> _tls13_server_identity;
+    mutable critical_section _ocsp_response_lock;
+    binary_t _local_ocsp_response;
+    binary_t _peer_ocsp_response;
+    std::function<return_t(tls_session*, const binary_t&)> _peer_ocsp_response_validator;
     mutable critical_section _tls13_peer_certificate_chain_lock;
     std::map<tls_direction_t, std::vector<binary_t>> _tls13_peer_certificate_chains;
     critical_section _certificate_request_context_lock;

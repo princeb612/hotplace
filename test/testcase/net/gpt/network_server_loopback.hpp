@@ -202,7 +202,7 @@ static return_t test_network_server_loopback_callback(uint32 type, uint32 data_c
     return errorcode_t::success;
 }
 
-static return_t test_network_server_loopback_select_port(uint16* port) {
+static inline return_t test_network_server_loopback_select_port(uint16* port) {
     if (nullptr == port) {
         return errorcode_t::invalid_parameter;
     }

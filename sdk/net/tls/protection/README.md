@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 3 · Revision 1164                    │
-│ Source base : Revision 1164                  │
+│ Edition 3 · Revision 1165                    │
+│ Source base : Revision 1165                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -60,7 +60,7 @@ handshake offers / selected parameters
   -> Finished verification / directional protection activation
 ~~~
 
-For TLS 1.2 server negotiation, candidate suites are first filtered by local support and version; certificate-authenticated suites additionally require a compatible server signing identity and signature scheme. The server then applies its suite preference without selecting anything absent from the ClientHello: compatible ECDHE AES-256-GCM suites are preferred; otherwise, an offered and compatible ECDHE_RSA_AES128_GCM suite is selected ahead of weaker suites. The equal-strength ECDHE_ECDSA_AES128_GCM suite retains its relative ClientHello order. TLS 1.3 continues to follow the peer's suite order, with its separate external-PSK hash constraint.
+For TLS 1.2 server negotiation, candidate suites are first filtered by local support and version; certificate-authenticated suites additionally require a compatible server signing identity and signature scheme. CBC suites are eligible only when the ClientHello offered Encrypt-then-MAC (EtM); without EtM, CBC candidates are skipped so an eligible AEAD suite can be selected, or negotiation fails if no eligible suite remains. When CBC is selected, the ServerHello echoes EtM and the negotiated record-protection state uses it. The server then applies its suite preference without selecting anything absent from the ClientHello: compatible ECDHE AES-256-GCM suites are preferred; otherwise, an offered and compatible ECDHE_RSA_AES128_GCM suite is selected ahead of weaker suites. The equal-strength ECDHE_ECDSA_AES128_GCM suite retains its relative ClientHello order. TLS 1.3 continues to follow the peer's suite order, with its separate external-PSK hash constraint.
 
 1. **Resolve the negotiated suite.** Protection setup asks `tls_advisor` for the cipher-suite record and related TLS parameters. The suite metadata describes the hash and cipher mapping; it is not an instantiated cryptographic primitive.
 2. **Resolve primitive metadata and backend capability.** The protection calculation path uses `crypto_advisor` to resolve digest/cipher metadata and, where needed, the corresponding backend method. A descriptive hint can exist even when the current OpenSSL build/provider cannot supply an executable method, so the code must treat those results separately.

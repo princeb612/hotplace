@@ -63,7 +63,6 @@ return_t tls_handshake_server_key_exchange::do_preprocess(tls_direction_t dir, t
         auto session = get_session();
         auto& protection = session->get_tls_protection();
         auto session_status = session->get_session_status();
-
         // A TLS 1.2 ServerKeyExchange follows ServerHello. Reject an invalid
         // local serialization request without mutating the session or queuing an alert.
         if (protection.is_kindof_tls1_2() && (0 == (session_status_server_hello & session_status))) {

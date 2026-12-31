@@ -2,7 +2,7 @@
 /**
  * @file   testcase_gpt_negotiation_extensions.cpp
  * @author GPT
- * @desc   TLS 1.2 ClientHello extension-offer capture and ServerHello response validation tests.
+ * @desc   TLS ClientHello extension-offer capture and ALPN server-response validation tests.
  */
 
 #include "testcase_gpt_common.hpp"
@@ -169,10 +169,10 @@ static void test_tls12_serverhello_extension_offer_validation() {
 }
 
 static void test_tls_clienthello_extension_offer_capture() {
-    // Scenario under test: retain the exact extension types from the current ClientHello.
-    // Action: serialize and parse a ClientHello containing known, unknown, and suppressed extensions.
-    // Expected: only wire-present extensions are recorded, SCSV permits renegotiation_info, and selection preserves the offer.
-    _test_case.begin("ClientHello extension offer capture preserves only wire-present extension types");
+    // Scenario under test: retain the exact extension types and ALPN protocol list from the current ClientHello.
+    // Action: serialize and parse a ClientHello containing known, unknown, ALPN, and suppressed extensions.
+    // Expected: only wire-present extensions and ALPN values are retained, SCSV permits renegotiation_info, and selection preserves the offer.
+    _test_case.begin("ClientHello extension offer capture preserves wire-present types and ALPN values");
 
     tls_session client;
     client.set_type(session_type_t::tls);
@@ -180,6 +180,12 @@ static void test_tls_clienthello_extension_offer_capture() {
     auto client_hello = new tls_handshake_client_hello(&client);
     client_hello->add_ciphersuite(0xc02f);
     client_hello->get_extensions().add(tls_extension_type_t::extended_master_secret, from_client, client_hello, nullptr);
+    const binary_t expected_alpn_offer{2, 'h', '2', 1, 'x'};
+    client_hello->get_extensions().add(tls_extension_type_t::application_layer_protocol_negotiation, from_client, client_hello,
+                                       [&](tls_extension* extension) -> return_t {
+                                           static_cast<tls_extension_alpn*>(extension)->set_protocols(expected_alpn_offer);
+                                           return errorcode_t::success;
+                                       });
     client_hello->get_extensions().add(static_cast<tls_extension_type_t>(0xfafa), from_client, client_hello, nullptr);
     // The fixture explicitly suppresses this TLS 1.3-only extension. The one-RTT
     // extension writer must omit it without invoking its TLS 1.3 binder serializer.
@@ -206,6 +212,7 @@ static void test_tls_clienthello_extension_offer_capture() {
     _test_case.assert(client_offer.has_client_hello_extension_offer(), __FUNCTION__, "mark the serialized ClientHello offer as observed");
     _test_case.assert(client_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::extended_master_secret)), __FUNCTION__,
                       "record the emitted known EMS extension");
+    _test_case.assert(client_offer.get_client_hello_alpn_protocols() == expected_alpn_offer, __FUNCTION__, "retain the exact emitted ALPN ProtocolNameList");
     _test_case.assert(client_offer.is_client_hello_extension_type_offered(0xfafa), __FUNCTION__, "record the emitted unknown extension type");
     _test_case.assert(false == client_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::pre_shared_key)), __FUNCTION__,
                       "do not record a configured extension omitted from the serialized ClientHello");
@@ -214,6 +221,8 @@ static void test_tls_clienthello_extension_offer_capture() {
 
     tls_session server;
     server.set_type(session_type_t::tls);
+    server.get_tls_protection().set_tls_version(tls1_2);
+    server.get_keyvalue().set(session_conf_no_strict_alpn, 1);
     tls_records incoming;
     ret = incoming.read(&server, from_client, wire);
     _test_case.test(ret, __FUNCTION__, "parse the serialized ClientHello at the server");
@@ -224,6 +233,7 @@ static void test_tls_clienthello_extension_offer_capture() {
     _test_case.assert(server_offer.has_client_hello_extension_offer(), __FUNCTION__, "mark the received ClientHello offer as observed");
     _test_case.assert(server_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::extended_master_secret)), __FUNCTION__,
                       "record the received known EMS extension");
+    _test_case.assert(server_offer.get_client_hello_alpn_protocols() == expected_alpn_offer, __FUNCTION__, "retain the exact received ALPN ProtocolNameList");
     _test_case.assert(server_offer.is_client_hello_extension_type_offered(0xfafa), __FUNCTION__, "record the received unknown extension type");
     _test_case.assert(false == server_offer.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::pre_shared_key)), __FUNCTION__,
                       "do not record the suppressed PSK extension at the server");
@@ -280,6 +290,7 @@ static void test_tls_clienthello_extension_offer_capture() {
     selection_context.add_client_hello_extension_type(0xfafa);
     selection_context.begin_client_hello_extension_offer();
     selection_context.add_client_hello_extension_type(0xfafb);
+    selection_context.set_client_hello_alpn_protocols(expected_alpn_offer);
     _test_case.assert(false == selection_context.is_client_hello_extension_type_offered(0xfafa), __FUNCTION__,
                       "replace the previous ClientHello offer on a new handshake");
     selection_context.add_cipher_suite(0x1301).add_supported_version(tls1_3);
@@ -290,6 +301,7 @@ static void test_tls_clienthello_extension_offer_capture() {
     _test_case.assert(selection_context.get0_supported_version() == tls1_3, __FUNCTION__, "select the offered TLS 1.3 version");
     _test_case.assert(selection_context.has_client_hello_extension_offer() && selection_context.is_client_hello_extension_type_offered(0xfafb), __FUNCTION__,
                       "preserve the current ClientHello extension offer while select_from clears derived negotiation state");
+    _test_case.assert(selection_context.get_client_hello_alpn_protocols() == expected_alpn_offer, __FUNCTION__, "preserve the ALPN offer across select_from");
 
     selection_context.begin_client_hello_extension_offer();
     selection_context.add_client_hello_extension_type(0xfafc);
@@ -298,9 +310,12 @@ static void test_tls_clienthello_extension_offer_capture() {
                       "clear the previous ClientHello extension offer after a fatal handshake reset");
     _test_case.assert(false == selection_context.is_client_hello_extension_type_offered(0xfafc), __FUNCTION__,
                       "do not expose stale extension types after a fatal handshake reset");
+    _test_case.assert(selection_context.get_client_hello_alpn_protocols().empty(), __FUNCTION__, "clear the ALPN offer after a fatal handshake reset");
 
+    selection_context.set_client_hello_alpn_protocols(expected_alpn_offer);
     selection_context.begin_client_hello_extension_offer();
     _test_case.assert(selection_context.has_client_hello_extension_offer(), __FUNCTION__, "retain the observed marker for a present empty ClientHello extension vector");
+    _test_case.assert(selection_context.get_client_hello_alpn_protocols().empty(), __FUNCTION__, "clear the previous ALPN list when a new ClientHello offer begins");
     _test_case.assert(false == selection_context.is_client_hello_extension_type_offered(0xfafb), __FUNCTION__,
                       "distinguish an observed empty extension offer from an unobserved offer");
 
@@ -354,6 +369,212 @@ static return_t test_build_tls13_signature_algorithms_cert_client_hello(tls_sess
     tls_record_handshake record(&client);
     record << hello;
     return record.write(from_client, wire);
+}
+
+static bool test_mutate_alpn_protocol_name_list(binary_t& wire, uint8 protocol_length) {
+    size_t extension_offset = 0;
+    bool field_present = false;
+    if (false == test_get_hello_extensions_offset(wire, 0x01, extension_offset, field_present) || (false == field_present)) {
+        return false;
+    }
+
+    size_t pos = extension_offset + sizeof(uint16);
+    const size_t end = pos + test_read_u16(wire, extension_offset);
+    while ((pos + 2 * sizeof(uint16)) <= end) {
+        const uint16 type = test_read_u16(wire, pos);
+        const uint16 length = test_read_u16(wire, pos + sizeof(uint16));
+        const size_t body = pos + 2 * sizeof(uint16);
+        if (length > end - body) {
+            return false;
+        }
+        if (static_cast<uint16>(tls_extension_type_t::application_layer_protocol_negotiation) == type) {
+            if (length < 3) {
+                return false;
+            }
+            // Keep the enclosing extension and ProtocolNameList lengths intact.
+            // Mutate only the first ProtocolName length byte in production-generated wire.
+            wire[body + sizeof(uint16)] = protocol_length;
+            return true;
+        }
+        pos = body + length;
+    }
+    return false;
+}
+
+static return_t test_build_alpn_client_hello(tls_version_t version, binary_t& wire) {
+    tls_session client;
+    client.set_type(session_type_t::tls);
+    client.get_tls_protection().set_tls_version(version);
+    auto hello = new tls_handshake_client_hello(&client);
+    hello->add_ciphersuite((tls1_3 == version) ? 0x1301 : 0xc02f);
+    hello->get_extensions().add(tls_extension_type_t::application_layer_protocol_negotiation, from_client, hello, [](tls_extension* extension) -> return_t {
+        static_cast<tls_extension_alpn*>(extension)->set_protocols(binary_t{2, 'h', '2', 1, 'x'});
+        return errorcode_t::success;
+    });
+    tls_record_handshake record(&client);
+    record << hello;
+    return record.write(from_client, wire);
+}
+
+static return_t test_write_client_hello_alpn_offer(tls_session& client, tls_version_t version, const binary_t& offered, bool include_alpn, binary_t& wire) {
+    client.set_type(session_type_t::tls);
+    client.get_tls_protection().set_tls_version(version);
+    auto hello = new tls_handshake_client_hello(&client);
+    hello->add_ciphersuite((tls1_3 == version) ? 0x1301 : 0xc02f);
+    if (include_alpn) {
+        hello->get_extensions().add(tls_extension_type_t::application_layer_protocol_negotiation, from_client, hello, [&](tls_extension* extension) -> return_t {
+            static_cast<tls_extension_alpn*>(extension)->set_protocols(offered);
+            return errorcode_t::success;
+        });
+    }
+    tls_record_handshake record(&client);
+    record << hello;
+    return record.write(from_client, wire);
+}
+
+static return_t test_write_server_alpn_selection(tls_version_t version, const binary_t& selected, binary_t& wire) {
+    tls_session server;
+    server.set_type(session_type_t::tls);
+    server.get_tls_protection().set_tls_version(version);
+
+    tls_handshake* response = nullptr;
+    if (tls1_2 == version) {
+        auto server_hello = new tls_handshake_server_hello(&server);
+        server_hello->set_version(tls1_2);
+        server_hello->set_random(binary_t(32, 0x5a));
+        return_t ret = server_hello->set_cipher_suite(0xc02f);
+        if (errorcode_t::success != ret) {
+            server_hello->release();
+            return ret;
+        }
+        response = server_hello;
+    } else {
+        response = new tls_handshake_encrypted_extensions(&server);
+    }
+
+    response->get_extensions().add(tls_extension_type_t::application_layer_protocol_negotiation, from_server, response, [&](tls_extension* extension) -> return_t {
+        static_cast<tls_extension_alpn*>(extension)->set_protocols(selected);
+        return errorcode_t::success;
+    });
+    return_t ret = response->get_extensions().write(from_server, wire);
+    response->release();
+    return ret;
+}
+
+static void test_tls_client_alpn_selection_validation() {
+    // Scenario: a server acknowledges ALPN with a selected protocol.
+    // Action: parse production-generated ALPN response-extension bytes under the ServerHello (TLS 1.2)
+    //         or EncryptedExtensions (TLS 1.3) handshake context and compare with the ClientHello offer.
+    // Expected: accept exactly one offered protocol; reject malformed, unoffered, unsolicited, or multi-entry selections.
+    const binary_t offered{2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+    const binary_t selected_h2{2, 'h', '2'};
+    const binary_t selected_http11{8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+    const binary_t unoffered{6, 's', 'p', 'd', 'y', '/', '3'};
+    const binary_t multiple_selection{2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
+    const binary_t zero_length_selection{0};
+    const binary_t truncated_selection{5, 'h', '2'};
+
+    const auto run_case = [&](tls_version_t version, const binary_t& client_offer, bool include_alpn, const binary_t& server_selection, bool expected_success,
+                              const char* label) -> void {
+        _test_case.begin(label);
+        tls_session client;
+        binary_t client_hello_wire;
+        return_t ret = test_write_client_hello_alpn_offer(client, version, client_offer, include_alpn, client_hello_wire);
+        _test_case.test(ret, __FUNCTION__, "serialize the client's ClientHello and capture its exact ALPN offer");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        const auto& context = client.get_tls_protection().get_protection_context();
+        _test_case.assert(
+            context.is_client_hello_extension_type_offered(static_cast<uint16>(tls_extension_type_t::application_layer_protocol_negotiation)) == include_alpn,
+            __FUNCTION__, "record whether ALPN was present in the serialized ClientHello");
+        _test_case.assert(context.get_client_hello_alpn_protocols() == (include_alpn ? client_offer : binary_t()), __FUNCTION__,
+                          "retain only the ALPN ProtocolNameList actually offered by this ClientHello");
+
+        binary_t server_response_wire;
+        ret = test_write_server_alpn_selection(version, server_selection, server_response_wire);
+        _test_case.test(ret, __FUNCTION__, "serialize a production ALPN response extension in the correct server handshake context");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        tls_handshake* response = (tls1_2 == version) ? static_cast<tls_handshake*>(new tls_handshake_server_hello(&client))
+                                                      : static_cast<tls_handshake*>(new tls_handshake_encrypted_extensions(&client));
+        auto extension = new tls_extension_alpn(response);
+        size_t pos = 0;
+        ret = extension->read(from_server, server_response_wire.data(), server_response_wire.size(), pos);
+        extension->release();
+        response->release();
+
+        if (expected_success) {
+            _test_case.test(ret, __FUNCTION__, "accept the server's single ALPN selection from the ClientHello offer");
+            _test_case.assert(pos == server_response_wire.size(), __FUNCTION__, "consume the complete ALPN response extension");
+            _test_case.assert(client.get_tls_protection().get_secrets().get(tls_secret_t::alpn) == server_selection, __FUNCTION__,
+                              "publish the selected protocol only after validating the server response");
+        } else {
+            _test_case.assert(errorcode_t::handshake_failure == ret, __FUNCTION__, "reject an ALPN response that is not a single offered protocol");
+            std::set<tls_alertdesc_t> alerts;
+            const size_t count = test_collect_fatal_alerts(client, from_server, alerts);
+            _test_case.assert((1 == count) && (alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::illegal_parameter}), __FUNCTION__,
+                              "queue exactly one fatal illegal_parameter for an invalid server ALPN selection");
+            _test_case.assert(0 == client.get_session_status(), __FUNCTION__, "terminate the handshake after an invalid server ALPN selection");
+            _test_case.assert(client.get_tls_protection().get_secrets().get(tls_secret_t::alpn).empty(), __FUNCTION__, "do not publish an invalid ALPN selection");
+        }
+    };
+
+    for (auto version : {tls1_2, tls1_3}) {
+        run_case(version, offered, true, selected_http11, true,
+                 (tls1_2 == version) ? "TLS 1.2 client accepts a later offered ALPN selection" : "TLS 1.3 client accepts a later offered ALPN selection");
+        run_case(version, selected_h2, true, unoffered, false,
+                 (tls1_2 == version) ? "TLS 1.2 client rejects an unoffered ALPN selection" : "TLS 1.3 client rejects an unoffered ALPN selection");
+        run_case(version, binary_t(), false, selected_h2, false,
+                 (tls1_2 == version) ? "TLS 1.2 client rejects an unsolicited ALPN acknowledgement" : "TLS 1.3 client rejects an unsolicited ALPN acknowledgement");
+        run_case(version, offered, true, multiple_selection, false,
+                 (tls1_2 == version) ? "TLS 1.2 client rejects a multi-entry ALPN server selection" : "TLS 1.3 client rejects a multi-entry ALPN server selection");
+        run_case(version, offered, true, zero_length_selection, false,
+                 (tls1_2 == version) ? "TLS 1.2 client rejects a zero-length server ProtocolName" : "TLS 1.3 client rejects a zero-length server ProtocolName");
+        run_case(version, offered, true, truncated_selection, false,
+                 (tls1_2 == version) ? "TLS 1.2 client rejects a truncated server ProtocolName" : "TLS 1.3 client rejects a truncated server ProtocolName");
+    }
+}
+
+static void test_tls_alpn_malformed_protocol_name_lists() {
+    // Scenario: a peer sends a malformed ALPN ProtocolNameList in ClientHello.
+    // Action: start with production-generated valid wire and mutate only the first ProtocolName length byte.
+    // Expected: reject zero-length and truncated entries with exactly one fatal decode_error.
+    const auto run_case = [](tls_version_t version, uint8 protocol_length, const char* label) -> void {
+        _test_case.begin(label);
+        binary_t wire;
+        return_t ret = test_build_alpn_client_hello(version, wire);
+        _test_case.test(ret, __FUNCTION__, "serialize a valid ClientHello containing a production-generated ALPN extension");
+        if (errorcode_t::success != ret) {
+            return;
+        }
+
+        const bool mutated = test_mutate_alpn_protocol_name_list(wire, protocol_length);
+        _test_case.assert(mutated, __FUNCTION__, "locate the ALPN extension and mutate its first ProtocolName length");
+        if (false == mutated) {
+            return;
+        }
+
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        server.get_tls_protection().set_tls_version(version);
+        tls_records incoming;
+        ret = incoming.read(&server, from_client, wire);
+        _test_case.assert(errorcode_t::bad_format == ret, __FUNCTION__, "reject the malformed ALPN ProtocolNameList");
+        std::set<tls_alertdesc_t> alerts;
+        const size_t count = test_collect_fatal_alerts(server, from_client, alerts);
+        _test_case.assert((1 == count) && (alerts == std::set<tls_alertdesc_t>{tls_alertdesc_t::decode_error}), __FUNCTION__,
+                          "queue exactly one fatal decode_error for the malformed ALPN ProtocolNameList");
+        _test_case.assert(0 == server.get_session_status(), __FUNCTION__, "terminate the handshake after the malformed ALPN list");
+    };
+
+    run_case(tls1_2, 0, "TLS 1.2 ClientHello rejects a zero-length ALPN ProtocolName");
+    run_case(tls1_2, 5, "TLS 1.2 ClientHello rejects a truncated ALPN ProtocolName");
+    run_case(tls1_3, 0, "TLS 1.3 ClientHello rejects a zero-length ALPN ProtocolName");
+    run_case(tls1_3, 5, "TLS 1.3 ClientHello rejects a truncated ALPN ProtocolName");
 }
 
 static void test_tls13_signature_algorithms_cert_malformed_vectors() {
@@ -460,4 +681,6 @@ void testcase_gpt_negotiation_extensions() {
     test_tls_clienthello_extension_offer_capture();
     test_tls13_signature_algorithms_cert_offer_and_policy();
     test_tls13_signature_algorithms_cert_malformed_vectors();
+    test_tls_alpn_malformed_protocol_name_lists();
+    test_tls_client_alpn_selection_validation();
 }

@@ -269,6 +269,16 @@ return_t tls_extensions::write(tls_direction_t dir, binary_t& bin) {
             }
         }
 
+        // status_request is an explicit client opt-in: a preconfigured extension
+        // is not serialized unless the application registered a peer-response validator.
+        if ((from_client == dir) && (nullptr != handshake) && (tls_handshake_type_t::client_hello == handshake->get_type()) &&
+            (tls_extension_type_t::status_request == extension->get_type())) {
+            auto session = handshake->get_session();
+            if (false == session->has_peer_ocsp_response_validator()) {
+                return errorcode_t::success;
+            }
+        }
+
         // A ClientHello without a usable ticket-backed or external PSK must not carry
         // pre_shared_key; early_data remains restricted to ticket-backed 0-RTT. In particular, do not serialize
         // a stale PSK extension after ClientHello preprocessing selected one_rtt.

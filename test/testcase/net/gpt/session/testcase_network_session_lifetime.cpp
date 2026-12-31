@@ -1674,22 +1674,29 @@ static return_t test_network_session_completion_defers_context_retirement() {
 
 void testcase_network_session_lifetime() {
     _test_case.begin("network session lifetime");
+    // Begin with Session registration, failed-adoption rollback, and independent reference leases.
     test_network_session_manager_lookup_lease();
     test_network_session_manager_connected_failure_rollback();
     test_network_session_callback_lease();
-    test_network_session_completion_defers_context_retirement();
+
+    // Advance to manager-wide retirement and completion/callback ordering.
     test_network_session_manager_shutdown_retirement();
-    test_network_session_manager_dtls_peer_unregister();
-    test_network_session_manager_dtls_handshake_failure_rollback();
-    test_network_session_manager_dtls_handshakes_are_peer_concurrent();
+    test_network_session_completion_defers_context_retirement();
 #if defined __linux__
     test_network_session_find_retirement_race();
 #endif
+
+    // DTLS peer lifecycle: unregister, failed-handshake rollback, then concurrent peer handshakes.
+    test_network_session_manager_dtls_peer_unregister();
+    test_network_session_manager_dtls_handshake_failure_rollback();
+    test_network_session_manager_dtls_handshakes_are_peer_concurrent();
+
+    // Shared UDP peer state: configuration, isolation/capacity, failure, expiry, replacement, concurrency.
+    test_network_session_datagram_peer_options_propagation();
     test_network_session_plain_udp_peer_isolation_and_capacity();
+    test_network_session_datagram_peer_failure_isolation();
     test_network_session_plain_udp_expiry_preserves_inflight_peer();
     test_network_session_plain_udp_peer_unregister_inflight_replacement();
     test_network_session_plain_udp_concurrent_consumer_order();
     test_network_session_plain_udp_concurrent_capacity_admission();
-    test_network_session_datagram_peer_failure_isolation();
-    test_network_session_datagram_peer_options_propagation();
 }
