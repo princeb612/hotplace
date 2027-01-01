@@ -21,6 +21,7 @@
 #include <hotplace/sdk/base/syntax.hpp>
 #include <hotplace/sdk/base/trace.hpp>
 #include <hotplace/sdk/base/types.hpp>
+#include <hotplace/sdk/base/xml.hpp>
 
 /* basic */
 #include <hotplace/sdk/base/basic/builtinmemory.hpp>

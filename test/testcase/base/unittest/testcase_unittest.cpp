@@ -8,7 +8,11 @@
  * Date         Name                Description
  */
 
+#include <cstdio>
+#include <fstream>
 #include <hotplace/test/testcase/base/sample.hpp>
+#include <iterator>
+#include <string>
 
 struct timescope_thread_context {
     test_case* tc;
@@ -141,6 +145,56 @@ void test_timescope(test_case& tc) {
               "timescope hierarchy report header");
 }
 
+void test_xml_writer(test_case& tc) {
+    tc.begin("xml_writer");
+
+    const char* filename = "xml-writer-test.xml";
+    xml_writer writer;
+    return_t ret = writer.open(filename);
+    if (errorcode_t::success == ret) {
+        ret = writer.start_element("root");
+    }
+    return_t duplicate_attribute = errorcode_t::success;
+    if (errorcode_t::success == ret) {
+        ret = writer.write_attribute("quoted", "\"<&>'");
+    }
+    if (errorcode_t::success == ret) {
+        duplicate_attribute = writer.write_attribute("quoted", "duplicate");
+    }
+    if (errorcode_t::success == ret) {
+        ret = writer.write_element("text", "A&B <C>");
+    }
+    if (errorcode_t::success == ret) {
+        ret = writer.start_element("nested");
+    }
+    if (errorcode_t::success == ret) {
+        ret = writer.end_element();
+    }
+    if (errorcode_t::success == ret) {
+        ret = writer.end_element();
+    }
+    if (errorcode_t::success == ret) {
+        ret = writer.close();
+    }
+
+    tc.test(ret, __FUNCTION__, "write nested XML with escaped text and attributes");
+
+    std::ifstream file(filename, std::ios::in | std::ios::binary);
+    std::string content;
+    if (file.is_open()) {
+        content.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        file.close();
+    }
+
+    tc.assert(std::string::npos != content.find("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"), __FUNCTION__, "XML declaration");
+    tc.assert(std::string::npos != content.find("quoted=\"&quot;&lt;&amp;&gt;&apos;\""), __FUNCTION__, "attribute escaping");
+    tc.assert(errorcode_t::invalid_parameter == duplicate_attribute, __FUNCTION__, "reject duplicate attributes");
+    tc.assert(std::string::npos != content.find("A&amp;B &lt;C&gt;"), __FUNCTION__, "text escaping");
+    tc.assert(std::string::npos != content.find("<nested/>"), __FUNCTION__, "empty element");
+
+    std::remove(filename);
+}
+
 void test_testcase() {
     const OPTION& option = _cmdline->value();
 
@@ -229,6 +283,7 @@ void test_except() {
 }
 
 void testcase_unittest() {
+    test_xml_writer(_test_case);
     test_testcase();
     test_fail();
     test_trace();
