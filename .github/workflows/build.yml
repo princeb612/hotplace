@@ -41,17 +41,17 @@ jobs:
       run: ctest -C ${{ env.BUILD_TYPE }}
 
     - name: Publish testcase results
-      if: always() && hashFiles('build/test/testcase/**/test-results.xml') != ''
+      if: always() && hashFiles('build/test/testcase/**/report.xml') != ''
       uses: EnricoMi/publish-unit-test-result-action@v2
       with:
-        files: build/test/testcase/**/test-results.xml
+        files: build/test/testcase/**/report.xml
         check_name: Testcase results
         comment_mode: off
 
     - name: Upload testcase XML
-      if: always() && hashFiles('build/test/testcase/**/test-results.xml') != ''
+      if: always() && hashFiles('build/test/testcase/**/report.xml') != ''
       uses: actions/upload-artifact@v4
       with:
-        name: testcase-xml-results
-        path: build/test/testcase/**/test-results.xml
+        name: testcase-xml-reports
+        path: build/test/testcase/**/report.xml
         if-no-files-found: warn

@@ -509,8 +509,8 @@ void test_case::report(uint32 top_count) {
         file.close();
     }
 
-    if (false == export_xml("test-results.xml")) {
-        std::cerr << "[test_case] failed to export test-results.xml" << std::endl;
+    if (false == export_xml("report.xml")) {
+        std::cerr << "[test_case] failed to export report.xml" << std::endl;
     }
 }
 

@@ -40,7 +40,7 @@
     * CBOR
 
 * details
-  * Revision 1168
+  * Revision 1169
   * Revision 1165
     * TLS certificate authentication and negotiation hardening across TLS 1.2/1.3, including certificate-chain construction, signature-policy enforcement, client authentication and request-scoped Post-Handshake Authentication.
     * HTTP authentication and OAuth lifecycle validation covering Authorization field multiplicity, Digest and Bearer validation, PKCE, token refresh/revocation, scope authorization, and client/token cleanup.

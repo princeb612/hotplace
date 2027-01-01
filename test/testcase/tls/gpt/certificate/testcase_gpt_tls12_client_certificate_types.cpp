@@ -82,10 +82,6 @@ static bool test_make_tls12_client_certificate(const X509* base, const EVP_PKEY*
     if (false == static_cast<bool>(certificate)) {
         return false;
     }
-    if ((nullptr != public_key) && (1 != X509_set_pubkey(certificate.get(), const_cast<EVP_PKEY*>(public_key)))) {
-        return false;
-    }
-
     int index = -1;
     while ((index = X509_get_ext_by_NID(certificate.get(), NID_key_usage, -1)) >= 0) {
         X509_EXTENSION* removed = X509_delete_ext(certificate.get(), index);
@@ -99,6 +95,21 @@ static bool test_make_tls12_client_certificate(const X509* base, const EVP_PKEY*
     const int added = X509_add_ext(certificate.get(), extension, -1);
     X509_EXTENSION_free(extension);
     if (1 != added) {
+        return false;
+    }
+
+    // OpenSSL 3.5 does not invalidate the cached TBSCertificate encoding when
+    // X509_add_ext() changes the extension stack. Reapply the public key after
+    // the KeyUsage update so DER serialization includes the modified extension.
+    EVP_PKEY* existing_public_key = nullptr;
+    const EVP_PKEY* key_to_set = public_key;
+    if (nullptr == key_to_set) {
+        existing_public_key = X509_get_pubkey(certificate.get());
+        key_to_set = existing_public_key;
+    }
+    const int public_key_set = (nullptr != key_to_set) ? X509_set_pubkey(certificate.get(), const_cast<EVP_PKEY*>(key_to_set)) : 0;
+    EVP_PKEY_free(existing_public_key);
+    if (1 != public_key_set) {
         return false;
     }
 
