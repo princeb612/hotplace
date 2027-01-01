@@ -97,7 +97,10 @@ class HOTPLACE_NET_API http_response {
     /** @brief Serialize an HTTP/1.x response into a byte stream. */
     http_response& get_response(basic_stream& bs);  // HTTP/1.1
     /** @brief Serialize an HTTP/2 response into its encoded header/body representation. */
+    /** Low-level HTTP/2 frame serialization; use respond() for session flow-control scheduling. */
     http_response& get_response_h2(binary_t& bin);  // HTTP/2
+    /** Serialize HTTP/2 headers separately from the DATA body for flow-controlled sending. */
+    http_response& get_response_h2(binary_t& header_frames, binary_t& body, bool& data_frame);
 
     virtual std::string get_version_str();
 

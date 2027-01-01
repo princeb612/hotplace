@@ -32,12 +32,20 @@ return_t http2_frame_priority::do_read_body(const byte_t* stream, size_t size, s
             __leave2;
         }
 
+        if (5 != get_payload_size()) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
         payload pl;
         pl << new payload_member(uint32(0), true, constexpr_frame_stream_dependency)  //
            << new payload_member(uint8(0), constexpr_frame_weight);
 
         pl.set_reference_value(constexpr_frame_padding, constexpr_frame_pad_length);
-        pl.read(stream, size, pos);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
         uint32 temp = pl.t_value_of<uint32>(constexpr_frame_stream_dependency);
         _exclusive = (temp & 0x80000000) ? true : false;

@@ -81,6 +81,15 @@ return_t http2_frame::set_payload_size(size_t size) {
 
 http2_frame& http2_frame::set_type(h2_frame_t type) {
     _type = type;
+    switch (_type) {
+        case h2_frame_settings:  // RFC 9113 6.5 SETTINGS
+        case h2_frame_ping:      // RFC 9113 6.7 PING
+        case h2_frame_goaway:    // RFC 9113 6.8 GOAWAY
+            _stream_id = 0;
+            break;
+        default:
+            break;
+    }
     return *this;
 }
 
@@ -96,14 +105,17 @@ http2_frame& http2_frame::set_stream_id(uint32 id) {
         case h2_frame_priority:       // RFC 7540 6.3 PRIORITY
         case h2_frame_rst_stream:     // RFC 7540 6.4 RST_STREAM
         case h2_frame_push_promise:   // RFC 7540 6.6 PUSH_PROMISE
-        case h2_frame_goaway:         // RFC 7540 6.8 GOAWAY
         case h2_frame_window_update:  // RFC 7540 6.9 WINDOW_UPDATE affected stream, entire connection (0)
         case h2_frame_continuation:   // RFC 7540 6.10 CONTINUATION
-            _stream_id = id;
+        case h2_frame_altsvc:         // RFC 7838 4.  ALTSVC may be connection- or stream-specific.
+            // RFC 9113 §4.1: senders leave the reserved high bit clear.
+            _stream_id = id & 0x7fffffff;
             break;
-        case h2_frame_settings:  // RFC 7540 6.5 SETTINGS
-        case h2_frame_ping:      // RFC 7540 6.7 PING
-        case h2_frame_altsvc:    // RFC 7838 4.  The ALTSVC HTTP/2 Frame
+        case h2_frame_settings:  // RFC 9113 6.5 SETTINGS
+        case h2_frame_ping:      // RFC 9113 6.7 PING
+        case h2_frame_goaway:    // RFC 9113 6.8 GOAWAY
+            _stream_id = 0;
+            break;
         default:
             break;
     }
@@ -124,7 +136,11 @@ hpack_dynamic_table* http2_frame::get_hpack_dyntable() { return _hpack_dyntable;
 
 return_t http2_frame::read(const byte_t* stream, size_t size, size_t& pos) {
     return_t ret = errorcode_t::success;
-    auto frpos = pos;
+    const auto frpos = pos;
+    const auto payload_size = _payload_size;
+    const auto type = _type;
+    const auto flags = _flags;
+    const auto stream_id = _stream_id;
     __try2 {
         ret = do_read_header(stream, size, pos);
         if (errorcode_t::success != ret) {
@@ -138,6 +154,10 @@ return_t http2_frame::read(const byte_t* stream, size_t size, size_t& pos) {
     __finally2 {
         if (errorcode_t::success != ret) {
             pos = frpos;
+            _payload_size = payload_size;
+            _type = type;
+            _flags = flags;
+            _stream_id = stream_id;
         }
     }
     return ret;
@@ -151,7 +171,7 @@ return_t http2_frame::do_read_header(const byte_t* stream, size_t size, size_t& 
             __leave2;
         }
 
-        if (size < pos + sizeof(http2_frame_header_t)) {
+        if ((pos > size) || (sizeof(http2_frame_header_t) > (size - pos))) {
             ret = errorcode_t::bad_data;
             __leave2;
         }
@@ -162,16 +182,20 @@ return_t http2_frame::do_read_header(const byte_t* stream, size_t size, size_t& 
            << new payload_member(uint8(0), constexpr_frame_flags)      //
            << new payload_member(uint32(0), true, constexpr_frame_stream_identifier);
 
-        pl.read(stream, size, pos);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
         _payload_size = pl.t_value_of<uint32>(constexpr_frame_length);
         _type = pl.t_value_of<uint8>(constexpr_frame_type);
         _flags = pl.t_value_of<uint8>(constexpr_frame_flags);
-        _stream_id = pl.t_value_of<uint32>(constexpr_frame_stream_identifier);
+        // RFC 9113: the reserved high bit of the stream identifier is ignored.
+        _stream_id = pl.t_value_of<uint32>(constexpr_frame_stream_identifier) & 0x7fffffff;
 
         // read() receives exactly one frame (the protocol layer separates
         // coalesced frames). Reject both truncated payloads and trailing bytes.
-        if (_payload_size + pos != size) {
+        if (_payload_size != (size - pos)) {
             ret = errorcode_t::bad_data;
             __leave2;
         }

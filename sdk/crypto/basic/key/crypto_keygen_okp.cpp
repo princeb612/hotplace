@@ -47,16 +47,17 @@ return_t crypto_keygen::add_okp(crypto_key* cryptokey, uint32 nid, keydesc&& des
         }
         // OKP
         ret_openssl = EVP_PKEY_keygen_init(ctx.get());
-        if (ret_openssl < 0) {
+        if (1 != ret_openssl) {
             ret = errorcode_t::internal_error;
-            __leave2;
+            __leave2_trace_openssl(ret);
         }
 
         EVP_PKEY* pk = nullptr;
         ret_openssl = EVP_PKEY_keygen(ctx.get(), &pk);
-        if (ret_openssl < 0) {
+        if ((1 != ret_openssl) || (nullptr == pk)) {
+            EVP_PKEY_free(pk);
             ret = errorcode_t::internal_error;
-            __leave2;
+            __leave2_trace_openssl(ret);
         }
 
         EVP_PKEY_ptr pkey(pk);

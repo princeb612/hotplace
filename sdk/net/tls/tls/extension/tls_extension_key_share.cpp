@@ -93,14 +93,32 @@ return_t tls_extension_key_share::add(tls_group_t group, tls_direction_t dir) {
         auto& protection = session->get_tls_protection();
         auto& keyshare = protection.get_key();
 
+#if defined DEBUG
+        auto trace_failure = [&](const char* stage) -> void {
+            if (istraceable(trace_category_t::trace_category_net)) {
+                trace_debug_event(trace_category_t::trace_category_net, trace_event_t::trace_event_tls_extension, [&](basic_stream& dbs) -> void {
+                    tls_advisor* tlsadvisor = tls_advisor::get_instance();
+                    dbs.println(ANSI_ESCAPE "1;31m! %s failed for key-share group %s (error 0x%08x)" ANSI_ESCAPE "0m", stage, tlsadvisor->nameof_group(group).c_str(),
+                                static_cast<uint32>(ret));
+                });
+            }
+        };
+#endif
+
         crypto_keyexchange keyexchange;
         ret = keyexchange.keygen(group, &keyshare, privkid);
         if (errorcode_t::success != ret) {
+#if defined DEBUG
+            trace_failure("key-exchange keygen/key-share extraction");
+#endif
             __leave2;
         }
         auto pkey = keyshare.find_group(privkid, group);
         ret = keyshare.add((EVP_PKEY*)pkey, pubkid, true);
         if (errorcode_t::success != ret) {
+#if defined DEBUG
+            trace_failure("public-key registration");
+#endif
             __leave2;
         }
 

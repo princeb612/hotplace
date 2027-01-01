@@ -1,10 +1,19 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
  * @file testcase_network_server_worker_lifecycle.cpp
- * @desc Focused Network Server testcase scenarios.
+ * @desc Worker startup, stop/join, signal failure, and Server close races.
  *
- * These scenarios use fresh local fixtures unless a multi-step sequence is
- * itself the behavior under test. No test relies on a preceding testcase.
+ * Scenario progression:
+ *   1. Check critical-section guard try-lock and reacquisition semantics.
+ *   2. Exercise signalwait_threads capacity, ready-worker reaping, and join.
+ *   3. Verify failed stop/signal operations can be retried and remain idempotent.
+ *   4. Verify callback errors and fail-fast policy still reap worker resources.
+ *   5. Inject Producer/Consumer startup and stop failures and retry Server close.
+ *   6. Race close against Producer/Consumer startup and verify admission and
+ *      listener retirement wait for the startup boundary to settle.
+ *
+ * Native Worker startup is deliberately paused by test hooks in race cases;
+ * this makes the ordering deterministic instead of relying on scheduler timing.
  */
 #include <atomic>
 #include <chrono>

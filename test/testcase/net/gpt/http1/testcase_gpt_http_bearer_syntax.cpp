@@ -3,6 +3,17 @@
  * @file   testcase_gpt_http_bearer_syntax.cpp
  * @author GPT
  * @desc   RFC 6750 Bearer syntax, OAuth token-store integration, and challenge scenarios.
+ *
+ * Scenario progression:
+ *   1. Validate the Bearer b64token alphabet, optional padding, and whitespace.
+ *   2. Resolve OAuth-issued tokens and reject expired or revoked credentials.
+ *   3. Preserve the application's resolver policy when it handles Bearer tokens.
+ *   4. Distinguish missing credentials, unknown tokens, and application failures.
+ *   5. Reject repeated Authorization fields before resolver dispatch.
+ *   6. Preserve insufficient_scope and other application challenge responses.
+ *
+ * Each scenario prepares its own request, Session, resolver, and provider so
+ * authentication results do not depend on earlier token or challenge cases.
  */
 
 #include <hotplace/test/testcase/net/sample.hpp>

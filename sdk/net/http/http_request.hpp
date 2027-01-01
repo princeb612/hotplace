@@ -29,7 +29,7 @@ enum http_request_flag_t {
 /**
  * @brief Parsed or caller-composed HTTP request.
  * @details Holds the request method, URI, headers, and body. HTTP/2-specific
- *          HPACK table and stream metadata can be attached when the request is
+ *          HPACK and stream metadata can be attached when the request is
  *          processed as part of an HTTP/2 session.
  * @example
  *          http_request request;

@@ -50,6 +50,46 @@ static bool tls_server_certificate_key_size_is_acceptable(const X509* certificat
 constexpr char constexpr_certificate_extensions[] = "certificate extensions";
 constexpr char constexpr_record_type[] = "record type";
 
+// RFC 10015 Section 2 / Table 5: a TLS 1.2 client certificate must not use
+// fixed-DH or fixed-ECDH authentication. DH public keys are unambiguous. EC
+// certificates use the same SubjectPublicKeyInfo OID for ECDSA and ECDH, so
+// KeyUsage distinguishes an ECDH-only key from a signing-capable ECDSA key.
+// If KeyUsage is absent, X.509 does not restrict the key to key agreement.
+static bool tls12_client_certificate_uses_fixed_dh_type(const X509* certificate) {
+    if (nullptr == certificate) {
+        return false;
+    }
+
+    crypto::EVP_PKEY_ptr public_key(X509_get_pubkey(const_cast<X509*>(certificate)));
+    if (nullptr == public_key.get()) {
+        return false;
+    }
+
+    const crypto_kty_t key_type = crypto::ktyof_evp_pkey(public_key.get());
+    if (kty_dh == key_type) {
+        return true;
+    }
+    if (kty_ec != key_type) {
+        return false;
+    }
+
+    if (X509_get_ext_by_NID(const_cast<X509*>(certificate), NID_key_usage, -1) < 0) {
+        return false;
+    }
+
+    int critical = -1;
+    std::unique_ptr<ASN1_BIT_STRING, decltype(&ASN1_BIT_STRING_free)> key_usage(
+        static_cast<ASN1_BIT_STRING*>(X509_get_ext_d2i(const_cast<X509*>(certificate), NID_key_usage, &critical, nullptr)), ASN1_BIT_STRING_free);
+    if (nullptr == key_usage.get()) {
+        // A present but undecodable KeyUsage extension is not a usable credential.
+        return true;
+    }
+
+    const bool digital_signature = (1 == ASN1_BIT_STRING_get_bit(key_usage.get(), 0));
+    const bool key_agreement = (1 == ASN1_BIT_STRING_get_bit(key_usage.get(), 4));
+    return key_agreement && (false == digital_signature);
+}
+
 static bool is_valid_tls13_peer_certificate(const binary_t& der, bool leaf) {
     if (der.empty()) {
         return false;
@@ -348,6 +388,19 @@ return_t tls_handshake_certificate::do_read_body(tls_direction_t dir, const byte
                 break;
             }
 
+            // Only the leaf client certificate determines ClientCertificateType.
+            // Do not apply this check to intermediates or to server certificates.
+            if ((0 == idx) && (from_client == dir) && protection.is_kindof_tls1_2()) {
+                const unsigned char* cursor = cert.data();
+                crypto::X509_ptr peer_certificate(d2i_X509(nullptr, &cursor, static_cast<long>(cert.size())));
+                if (peer_certificate && (cursor == cert.data() + cert.size()) && tls12_client_certificate_uses_fixed_dh_type(peer_certificate.get())) {
+                    session->push_alert(dir, tls_alertlevel_t::fatal, tls_alertdesc_t::unsupported_certificate);
+                    reset_session_status_on_failure();
+                    ret = errorcode_t::bad_format;
+                    break;
+                }
+            }
+
 #if defined DEBUG
             uint16 extensions_len = 0;
 #endif
@@ -639,6 +692,13 @@ return_t tls_handshake_certificate::do_write_body(tls_direction_t dir, binary_t&
                     certificate_chain.emplace_back(x509);
                 }
             }
+        }
+
+        if ((from_client == dir) && session->get_tls_protection().is_kindof_tls1_2() && (false == certificate_chain.empty()) &&
+            tls12_client_certificate_uses_fixed_dh_type(certificate_chain.front())) {
+            // A local client must not emit a fixed-DH / fixed-ECDH certificate.
+            ret = errorcode_t::not_supported;
+            __leave2;
         }
 
         if (certificate_chain.empty() && ((false == is_tls13) || (from_server == dir))) {

@@ -3,6 +3,16 @@
  * @file   testcase_gpt_http_header_fields.cpp
  * @author GPT
  * @desc   Repeated HTTP field occurrence and field-specific consumption scenarios.
+ *
+ * Scenario progression:
+ *   1. Preserve repeated field occurrences and their wire order.
+ *   2. Distinguish replacement (`add`) from occurrence-preserving (`append`).
+ *   3. Exercise field-specific list combination and singleton consumption.
+ *   4. Verify authentication and protocol consumers use the intended field
+ *      occurrence policy rather than silently collapsing every repeated field.
+ *
+ * The fixtures cover the shared HTTP header abstraction used by HTTP/1.1 and
+ * HTTP/2; protocol-specific framing and pseudo-header rules are tested elsewhere.
  */
 
 #include <hotplace/test/testcase/net/sample.hpp>

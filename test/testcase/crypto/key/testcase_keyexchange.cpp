@@ -229,6 +229,43 @@ void test_keyexchange_mlkem(tls_group_t group) {
     _test_case.assert((errorcode_t::success == ret) && (sharedsecret_alice == sharedsecret_bob), __FUNCTION__, "keyexchange %s compare shared secret", name);
 }
 
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+static void test_hybrid_keyshare_state_is_consistent() {
+    _test_case.begin("hybrid key-share replacement and failure leave consistent key state");
+
+    const auto group = tls_group_t::x25519mlkem768;
+    auto advisor = crypto_advisor::get_instance();
+    const auto hint = advisor->hintof_tls_group(group);
+    _test_case.assert(nullptr != hint, __FUNCTION__, "resolve the hybrid group");
+    if (nullptr == hint) {
+        return;
+    }
+
+    crypto_key key;
+    crypto_keyexchange keyexchange(group);
+    binary_t share;
+    return_t ret = keyexchange.keygen(&key, "hybrid", share);
+    _test_case.test(ret, __FUNCTION__, "generate the initial hybrid key share");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+
+    _test_case.assert(2 == key.size(), __FUNCTION__, "store exactly one key for each hybrid component");
+    ret = keyexchange.keygen(&key, "hybrid", share);
+    _test_case.test(ret, __FUNCTION__, "replace both components when regenerating the same hybrid group");
+    if (errorcode_t::success != ret) {
+        return;
+    }
+    _test_case.assert(2 == key.size(), __FUNCTION__, "do not accumulate duplicate secondary hybrid keys");
+
+    key.remove_nid("hybrid", hint->second.nid);
+    binary_t failed_share{0xAA};
+    ret = keyexchange.keyshare(group, &key, "hybrid", failed_share);
+    _test_case.assert(errorcode_t::success != ret, __FUNCTION__, "reject a hybrid share when its secondary private key is missing");
+    _test_case.assert(failed_share.empty(), __FUNCTION__, "discard the first component when the second component cannot be exported");
+}
+#endif
+
 void test_keyexchange() {
     _test_case.begin("keyexchange");
 
@@ -297,6 +334,7 @@ void test_keyexchange() {
     test_keyexchange_ecdhe(tls_group_t::ffdhe8192);
 
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L
+    test_hybrid_keyshare_state_is_consistent();
     test_keyexchange_mlkem(tls_group_t::mlkem512);
     test_keyexchange_mlkem(tls_group_t::mlkem768);
     test_keyexchange_mlkem(tls_group_t::mlkem1024);

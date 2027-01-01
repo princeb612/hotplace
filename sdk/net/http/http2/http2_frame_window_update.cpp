@@ -22,6 +22,13 @@ http2_frame_window_update::http2_frame_window_update(const http2_frame_window_up
 
 http2_frame_window_update::~http2_frame_window_update() {}
 
+http2_frame_window_update& http2_frame_window_update::set_increment(uint32 increment) {
+    _increment = increment;
+    return *this;
+}
+
+uint32 http2_frame_window_update::get_increment() const { return _increment; }
+
 return_t http2_frame_window_update::do_read_body(const byte_t* stream, size_t size, size_t& pos) {
     return_t ret = errorcode_t::success;
 
@@ -31,12 +38,21 @@ return_t http2_frame_window_update::do_read_body(const byte_t* stream, size_t si
             __leave2;
         }
 
+        if (4 != get_payload_size()) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
         payload pl;
         pl << new payload_member((uint32)0, true, constexpr_frame_window_size_increment);
 
-        pl.read(stream, size, pos);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
-        _increment = pl.t_value_of<uint32>(constexpr_frame_window_size_increment);
+        // RFC 9113 6.9: the reserved high bit is ignored by the receiver.
+        _increment = pl.t_value_of<uint32>(constexpr_frame_window_size_increment) & 0x7fffffff;
     }
     __finally2 {}
     return ret;
@@ -44,6 +60,10 @@ return_t http2_frame_window_update::do_read_body(const byte_t* stream, size_t si
 
 return_t http2_frame_window_update::do_write_body(binary_t& body) {
     return_t ret = errorcode_t::success;
+
+    if ((0 == _increment) || (_increment > 0x7fffffff)) {
+        return errorcode_t::bad_data;
+    }
 
     payload pl;
     pl << new payload_member(_increment, true, constexpr_frame_window_size_increment);

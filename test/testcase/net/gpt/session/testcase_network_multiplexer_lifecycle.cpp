@@ -1,10 +1,22 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
  * @file testcase_network_multiplexer_lifecycle.cpp
- * @desc Focused Network Server testcase scenarios.
+ * @desc Multiplexer callback admission, operation leases, and repeated UDP start.
  *
- * These scenarios use fresh local fixtures unless a multi-step sequence is
- * itself the behavior under test. No test relies on a preceding testcase.
+ * Scenario progression:
+ *   1. On Linux, verify epoll callback registration and concurrent interest/unbind
+ *      operations are serialized without invoking callbacks under the wrong lock.
+ *   2. On Windows, verify a late IOCP Event Loop entry can drain a queued
+ *      completion while shutdown is in progress, but is rejected after drain.
+ *   3. Verify Controller pending-break state is consumed at the intended loop
+ *      boundary and does not leak into a later run.
+ *   4. Verify operation leases keep the Multiplexer context alive until the
+ *      final asynchronous operation releases it.
+ *   5. Verify repeated UDP server start/stop does not retain stale lifecycle state.
+ *
+ * The platform-specific tests exercise epoll and IOCP separately; the shared
+ * lease/controller cases cover the common Multiplexer lifecycle contract.
+ * Each scenario owns its own Multiplexer or Server fixture.
  */
 #include <atomic>
 #include <chrono>

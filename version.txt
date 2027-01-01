@@ -3,6 +3,6 @@
 # working git tag
 set (VERSION_MAJOR 1)
 set (VERSION_MINOR 151)
-set (VERSION_PATCH 19)
+set (VERSION_PATCH 20)
 # working svn revision
-set (VERSION_BUILD 1165)
+set (VERSION_BUILD 1166)

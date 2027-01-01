@@ -2,19 +2,19 @@
 
 ```text
 hotplace source tree
-Edition 2 · Revision 1165
-Source base : Revision 1165
+Edition 2 · Revision 1166
+Source base : Revision 1166
 Documented with GPT-6
-— Network Session, Protocol, server lifecycle, and HTTP/1.x / HTTP/2 test scenarios
+— source structure, implementation & tests
 ```
 
 # Network GPT Testcases
 
 ## 1. Purpose and scope
 
-The `gpt/` testcase tree contains focused regression scenarios for the shared Network Server / Session architecture, platform event lifetimes, and HTTP/1.1 integration. It is arranged as a study path: start with Session and Datagram Peer lifetime, follow the shared stateless Protocol input path and exact-prefix dispatch, examine Send queue ownership, then study direct Multiplexer behavior, Network Server admission and Session retirement, Worker start/stop, retryable close, and platform-specific completion/readiness. HTTP/2 study proceeds from independent HPACK decoder/table tests to basic frame serialization, then connection-scoped directional HPACK state and finally request assembly with Content-Length and trailer semantics. HTTP/1.1 progresses from message framing through legacy header continuation unfolding and semantic body decoding to client/server connection integration.
+The `gpt/` testcase tree contains focused regression scenarios for the shared Network Server / Session architecture, platform event lifetimes, and HTTP/1.1 integration. It is arranged as a study path: start with Session and Datagram Peer lifetime, follow the shared stateless Protocol input path and exact-prefix dispatch, examine Send queue ownership, then study direct Multiplexer behavior, Network Server admission and Session retirement, Worker start/stop, retryable close, and platform-specific completion/readiness. HTTP/2 study proceeds from independent HPACK decoder/table tests to basic frame serialization, then connection-scoped directional HPACK state, connection/stream flow control, and request assembly with Host / :authority consistency, Content-Length, and trailer semantics. HTTP/1.1 progresses from message framing through legacy header continuation unfolding and semantic body decoding to client/server connection integration.
 
-The HTTP test sources are grouped by protocol scope: `http/` contains field-occurrence behavior shared across HTTP/1.1 and HTTP/2; `http1/` contains HTTP/1.x framing, semantics, authentication, and Plain TCP client/server integration; `http2/` contains HTTP/2 request assembly. The existing `session/`, `linux/`, and `windows/` directories retain their Network lifecycle and platform-specific roles.
+The HTTP test sources are grouped by protocol scope: `http/` contains field-occurrence behavior shared across HTTP/1.1 and HTTP/2; `http1/` contains HTTP/1.x framing, semantics, authentication, and Plain TCP client/server integration; `http2/` contains HTTP/2 connection/stream flow control and request assembly, including authority consistency. The existing `session/`, `linux/`, and `windows/` directories retain their Network lifecycle and platform-specific roles.
 
 The Net tree owns transport-neutral Network behavior and Plain TCP fixtures. TLS Adapter send/input assertions, TLS handshake fixtures, and TLS-Accept Worker cleanup/close-retry scenarios belong to the TLS GPT tree. The server selects a Plain, OpenSSL, or Trial adapter behind the shared socket contract; adapter-specific assertions are registered by the TLS testcase target.
 
@@ -32,7 +32,20 @@ The Network target's `sample.cpp` initializes the harness and invokes `testcase_
 8. Windows only: `testcase_network_session_iocp_lifetime()`
 9. Linux only: `testcase_network_epoll_fd_reuse()`
 
-This is a learning progression, not a dependency between test functions. The Session lifetime dispatcher itself progresses from basic manager registration and reference leases, through manager retirement and DTLS peer lifetime, to shared UDP peer configuration, isolation, expiry, replacement, and concurrency; the detailed order is documented below. The HTTP/1.1 groups run in exact dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, `testcase_http_digest_uri_binding()`, `testcase_gpt_http_digest_directives()`, `testcase_gpt_http_digest_replay()`, `testcase_gpt_http_oauth_authorization_code()`, `testcase_gpt_http_oauth_token_response()`, `testcase_gpt_http_oauth_client_authentication()`, `testcase_gpt_http_oauth_refresh_token()`, `testcase_gpt_http_oauth_lifecycle()`, `testcase_gpt_http_oauth_revocation()`, and `testcase_gpt_http_oauth_parameter_multiplicity()`. The HTTP/2 sequence follows the dispatcher: `testcase_gpt_hpack()` (independent HPACK decoder and table contracts), `testcase_http2_frame()` (basic frame compose/read), `testcase_gpt_http2_hpack_state()` (connection-level HPACK direction, peer SETTINGS, and CONTINUATION placement), then `testcase_http2_request_message()` (request assembly).
+This is a learning progression, not a dependency between test functions. The Session lifetime dispatcher itself progresses from basic manager registration and reference leases, through manager retirement and DTLS peer lifetime, to shared UDP peer configuration, isolation, expiry, replacement, and concurrency; the detailed order is documented below. The HTTP/1.1 groups run in exact dispatcher order: `testcase_http1_message_framing()`, `testcase_gpt_http_header_folding()`, `testcase_http1_message_semantics()`, `testcase_gpt_http_header_fields()`, `testcase_gpt_http_authentication()`, `testcase_gpt_http_bearer_syntax()`, `testcase_http1_client_server_loopback()`, `testcase_http_digest_uri_binding()`, `testcase_gpt_http_digest_directives()`, `testcase_gpt_http_digest_replay()`, `testcase_gpt_http_oauth_authorization_code()`, `testcase_gpt_http_oauth_token_response()`, `testcase_gpt_http_oauth_client_authentication()`, `testcase_gpt_http_oauth_refresh_token()`, `testcase_gpt_http_oauth_lifecycle()`, `testcase_gpt_http_oauth_revocation()`, and `testcase_gpt_http_oauth_parameter_multiplicity()`. 
+### HTTP/2 flow-control frame fixtures
+
+The response-window tests construct their HEADERS prefix with a non-empty HPACK `:status: 200` field block encoded through the production HPACK writer. This keeps the frame-reader fixture structurally valid while the assertions focus on connection and stream DATA credit, deferred response fragments, SETTINGS_INITIAL_WINDOW_SIZE deltas, and empty DATA END_STREAM behavior. Do not use an empty HEADERS body as a generic placeholder when a test later parses the serialized response through the production frame reader.
+
+### HTTP/2 malformed frame-body decoding
+
+**Scenario:** a frame's declared payload length is complete, but the body is too short for the fields selected by its frame type or flags.
+
+**Action:** serialize valid PRIORITY, RST_STREAM, GOAWAY, HEADERS, and PUSH_PROMISE frames with production frame writers; apply the smallest mutation to shorten a fixed field or set a conditional HEADERS flag without its required fields; pass the result to the corresponding production frame reader.
+
+**Expected:** the frame reader returns a decode error and restores the caller's input position. At the protocol boundary, malformed HEADERS are rejected before a request is published or stream request-assembly state is created. The test does not duplicate frame encoding or body parsing.
+
+The HTTP/2 sequence follows the dispatcher: `testcase_gpt_hpack()` (independent HPACK decoder and table contracts), `testcase_http2_frame()` (frame compose/read, malformed frame-body decode propagation, SETTINGS bounds, and the server/client ENABLE_PUSH role matrix), `testcase_gpt_http2_hpack_state()` (connection-level directional HPACK state, peer SETTINGS, and CONTINUATION placement), `testcase_gpt_http2_flow_control()` (connection/stream send and receive windows, SETTINGS window deltas, and WINDOW_UPDATE error scope), `testcase_gpt_http2_closed_stream()` (RST_STREAM closure, late-frame handling, connection-level credit, and HPACK synchronization after reset), then `testcase_http2_request_message()` (request assembly, Content-Length, trailer pseudo-header rejection, the required END_STREAM flag on trailing HEADERS, and isolation of trailer Host/Content-Length values from initial request headers).
 
 | Order | Source | Scenarios | Study focus |
 |---|---|---:|---|
@@ -1029,6 +1042,10 @@ The group is implemented in `http1/testcase_gpt_http_bearer_syntax.cpp`, declare
 
 The HTTP/2 request-message regression group is registered after the frame compose/read checks. It tests stream-level request assembly rather than frame serialization alone.
 
+The same group validates request control data before publishing the completed request. The frame-level field-validity cases use production HPACK encoding and mutate only the encoded value octet: NUL and every other CTL octet except HTAB, plus DEL, leading SP, and trailing HTAB are rejected; interior SP/HTAB and `obs-text` octets remain accepted. The method must be a non-empty HTTP token, and the request target must follow HTTP's `absolute-path` plus optional query grammar; malformed percent escapes, fragments, raw whitespace, and characters outside the URI path/query grammar are rejected. Valid percent-encoded octets remain encoded. Asterisk-form `*` is limited to OPTIONS, while ordinary CONNECT requires an explicit authority host and port and omits `:scheme` / `:path`.
+
+The authority boundary parses `:authority` and an optional `Host` independently; userinfo is rejected for http/https :authority and in every Host field; non-http URI schemes retain valid RFC 3986 userinfo syntax. Malformed host / port syntax is rejected. Comparison normalizes case-insensitive registered names, percent-encoded unreserved characters, HTTP port 80, HTTPS port 443, decimal port spelling, and IPv6 address notation. A mismatch or duplicate `Host` produces a stream-local `RST_STREAM / PROTOCOL_ERROR`. These checks do not perform TLS certificate, SNI, listener, or deployment-origin authorization.
+
 ### Scenario / Action / Expected
 
 | Scenario | Action | Expected |
@@ -1043,6 +1060,21 @@ The HTTP/2 request-message regression group is registered after the frame compos
 | Stream isolation | After one stream is reset, complete another stream on the same session | The later stream remains usable |
 | Interleaved streams | Start GET on stream 1 and POST on stream 5, then complete them in reverse order | Request method, URI, headers, and body remain stream-local while HPACK state remains connection-shared and synchronized |
 | Malformed length | Supply a non-decimal Content-Length | The stream is reset with PROTOCOL_ERROR |
+| Host / :authority normalization | Compare host case, percent-encoded unreserved characters, HTTP / HTTPS default-port elision, and equivalent bracketed IPv6 forms and IPvFuture literals | Equivalent authorities are accepted after normalization |
+| HTTP authority source | Omit :authority from ordinary http/https requests, first with Host and then without Host | Host-only is accepted; absence of both Host and :authority is rejected; asterisk-form OPTIONS remains authority-free |
+| URI scheme syntax | Supply a scheme that does not begin with an alphabetic character | The stream is reset with PROTOCOL_ERROR |
+| Method token syntax | Supply a valid extension method token and a method containing a delimiter | The token is accepted; the malformed method is reset with PROTOCOL_ERROR |
+| Request-target path grammar | Supply an absolute path with permitted pchar/query characters, including repeated leading slashes | The request is accepted |
+| Request-target encoding | Supply valid percent escapes and malformed/incomplete escapes | Valid escapes remain encoded; malformed escapes are reset with PROTOCOL_ERROR |
+| Request-target delimiters | Supply a relative path, query-only target, fragment, raw whitespace, backslash, or unescaped brackets | The request is reset with PROTOCOL_ERROR |
+| Host / :authority mismatch | Supply a different host or non-default port in Host | The stream is reset with PROTOCOL_ERROR before request publication |
+| HTTP/HTTPS authority syntax | Supply userinfo, a non-decimal port, or a malformed IPv6 literal | The stream is reset with PROTOCOL_ERROR |
+| Non-HTTP scheme userinfo | Supply valid userinfo in a non-http :authority and a Host value containing only the host | The request is accepted |
+| Host userinfo | Supply userinfo in a Host field | The stream is reset with PROTOCOL_ERROR |
+| Optional Host | Supply :authority without Host | The request remains valid; Host is not required when :authority supplies the target authority |
+| Duplicate Host | Supply more than one Host field | The stream is reset with PROTOCOL_ERROR
+| CONNECT authority | Require an explicit host and port; compare optional Host without a :scheme default port | Matching values are accepted; missing / empty port, userinfo, or a mismatch is rejected
+| Asterisk-form OPTIONS | Use :path `*` without :authority; reject `*` for other methods | Only OPTIONS may use the asterisk-form target, and it carries no :authority
 
 ```text
 Initial HEADERS / CONTINUATION
@@ -1067,6 +1099,19 @@ Initial HEADERS / CONTINUATION
 ```
 
 Each scenario creates a fresh HTTP/2 session and HPACK encoder table. Frames within one scenario share the encoder state required for HPACK continuity. The HPACK dynamic table is connection-scoped, not stream-scoped; the decoder commits each decoded field before processing the next field so dynamic indices remain synchronized within a header block. Diagnostic frame dumps show the compressed fragment without decoding it against the live table, so tracing cannot mutate connection state. The regression group is implemented in `http2/testcase_http2_request_message.cpp` and is registered in `testcase_gpt.cpp`; its thirteen scenarios include interleaved GET/POST stream isolation, shared HPACK-table synchronization, and the diagnostic-state guard. It uses the Network testcase umbrella header and does not claim HTTP/2 response framing or general interoperability coverage.
+
+### Connection and stream flow control (HTTP-IG-03)
+
+The flow-control group follows directional HPACK state and precedes HTTP/2 request-message assembly in the Network GPT dispatcher. It covers six focused scenarios:
+
+- **Response windows:** a response larger than the default 65,535-octet connection and stream windows is split into DATA frames no larger than 16,384 octets. Connection credit alone or stream credit alone cannot bypass the other exhausted window. Later updates resume the pending response without duplicating bytes.
+- **Initial window reduction:** a peer SETTINGS_INITIAL_WINDOW_SIZE decrease applies a signed delta to active stream windows. A negative stream window remains blocked until stream WINDOW_UPDATE restores positive credit; connection credit remains independent.
+- **Initial window increase:** increasing the peer's initial stream window does not increase the connection window. Pending DATA resumes only after connection credit is separately available.
+- **Empty final DATA:** an empty DATA frame carrying END_STREAM is permitted when the connection window has no remaining credit.
+- **Error scope:** zero increments produce connection/stream PROTOCOL_ERROR; connection/stream overflow produces GOAWAY/RST_STREAM FLOW_CONTROL_ERROR; a WINDOW_UPDATE payload whose length is not four octets produces FRAME_SIZE_ERROR.
+- **Receive accounting:** the DATA frame decoder exposes only application bytes after stripping Pad Length and trailing padding, while flow control consumes the complete frame payload (Pad Length, application data, and padding); malformed padding lengths are rejected. A non-final frame returns both connection and stream credit; a final DATA frame returns connection credit only. DATA beyond the remaining connection receive window produces a connection FLOW_CONTROL_ERROR.
+
+The frame codec tests additionally verify that the reserved high bits in both the frame-header stream identifier and WINDOW_UPDATE increment are ignored, zero is decoded for protocol-level error handling but is not serialized by the writer, and malformed payload lengths leave the input cursor unchanged. These tests exercise the HTTP/2 flow-control contract; they do not claim complete stream lifecycle, unknown-stream classification, prioritization, or external-peer interoperability.
 
 ## 22. OAuth authorization redirect validation
 
@@ -1298,7 +1343,7 @@ The scenarios are implemented in `http1/testcase_gpt_http_oauth_revocation.cpp` 
 - [Network SDK](../../../../sdk/net/README.md) — socket, server, TLS, and HTTP architecture.
 - [Network server](../../../../sdk/net/server/README.md) — event, Session, worker, and shutdown orchestration.
 - `test/testcase/net/sample.cpp` — executable Network target entry point and harness initialization; invokes `testcase_gpt()`.
-- `test/testcase/net/testcase_gpt.cpp` — ordered GPT group dispatcher for Session, Protocol, Send, Server lifecycle, Multiplexer lifecycle, Worker, close retry, platform regressions, and HTTP scenarios, including OAuth refresh-token lifecycle, RFC 7009 revocation, and request-parameter multiplicity.
+- `test/testcase/net/testcase_gpt.cpp` — ordered GPT group dispatcher for Session, Protocol, Send, Server lifecycle, Multiplexer lifecycle, Worker, close retry, platform regressions, and HTTP scenarios, including HTTP/2 flow control, request assembly, OAuth refresh-token lifecycle, RFC 7009 revocation, and request-parameter multiplicity.
 - `session/testcase_network_session_lifetime.cpp` — manager leases, DTLS/UDP Peer lifecycle, capacity, expiry, and replacement.
 - `session/testcase_network_session_protocol.cpp` — Network Stream Read Queue, stateless Protocol classification, parser progress, and registry references.
 - `session/testcase_network_session_send.cpp` — Send FIFO, partial progress, Adapter preparation, and Send disposition.
@@ -1313,5 +1358,6 @@ The scenarios are implemented in `http1/testcase_gpt_http_oauth_revocation.cpp` 
 - `http1/testcase_http1_message_framing.cpp`, `http1/testcase_http1_message_semantics.cpp`, and `http1/testcase_http1_client_server_loopback.cpp` — HTTP/1.1 framing, body semantics, and connection integration.
 - `hpack/testcase_gpt_hpack_decoder.cpp` — independent HPACK malformed-input and dynamic-table contract scenarios.
 - `http2/testcase_gpt_http2_hpack_state.cpp` — HTTP/2 connection-scoped HPACK direction and SETTINGS/CONTINUATION scenarios.
+- `http2/testcase_gpt_http2_flow_control.cpp` — HTTP/2 connection/stream flow-control windows, SETTINGS deltas, WINDOW_UPDATE errors, receive-window overflow, and receive/response DATA accounting.
 - `../http/testcase_http2_frame.cpp` — basic HTTP/2 frame serialization examples.
 - `network_session_test_support.hpp`, `network_server_lifecycle_test_support.hpp`, and `network_server_loopback.hpp` — shared test-only access/fixture declarations and TLS-neutral loopback support.

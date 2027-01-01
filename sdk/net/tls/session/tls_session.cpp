@@ -11,6 +11,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#if defined DEBUG
+#include <hotplace/sdk/base/system/datetime.hpp>
+#endif
 #include <hotplace/sdk/crypto/basic/openssl_prng.hpp>
 #include <hotplace/sdk/net/basic/trial/tls_composer.hpp>
 #include <hotplace/sdk/net/tls/dtls_record_arrange.hpp>
@@ -819,6 +823,50 @@ bool tls_session::is_terminal() const { return _terminal.load(std::memory_order_
 return_t tls_session::wait_change_session_status(uint32 status, unsigned msec, bool waitall) {
     return_t ret = errorcode_t::mismatch;
 
+    const bool infinite = ((unsigned)-1 == msec);
+    const auto deadline = infinite ? std::chrono::steady_clock::time_point::max() : std::chrono::steady_clock::now() + std::chrono::milliseconds(msec);
+
+#if defined DEBUG
+    const unsigned notify_msec = _wait_status_notify_msec;
+    const auto notify_hook = _wait_status_hook;
+    struct timespec wait_started = {};
+    struct timespec notify_deadline_ts = {};
+    bool notify_enabled = (notify_msec > 0) && static_cast<bool>(notify_hook) && (errorcode_t::success == time_monotonic(wait_started));
+    if (notify_enabled) {
+        datetime notify_deadline(wait_started);
+        notify_deadline += timespan_t(0, static_cast<int32>(notify_msec / 1000), static_cast<int32>(notify_msec % 1000));
+        notify_enabled = (errorcode_t::success == notify_deadline.gettimespec(&notify_deadline_ts));
+    }
+    bool notified = false;
+
+    auto notify_if_elapsed = [&]() {
+        if (false == notify_enabled || notified) {
+            return;
+        }
+
+        struct timespec current = {};
+        if (errorcode_t::success != time_monotonic(current)) {
+            notify_enabled = false;
+            return;
+        }
+
+        datetime now(current);
+        datetime notify_deadline(notify_deadline_ts);
+        if (now < notify_deadline) {
+            return;
+        }
+
+        struct timespec elapsed = {};
+        unsigned elapsed_msec = notify_msec;
+        if (errorcode_t::success == time_diff(elapsed, wait_started, current)) {
+            const uint64 elapsed_value = static_cast<uint64>(elapsed.tv_sec) * 1000 + (static_cast<uint64>(elapsed.tv_nsec) + 999999) / 1000000;
+            elapsed_msec = static_cast<unsigned>(std::min<uint64>(elapsed_value, std::numeric_limits<unsigned>::max()));
+        }
+        notified = true;
+        notify_hook(this, status, elapsed_msec);
+    };
+#endif
+
     uint32 current_status = 0;
     while (1) {
         if (is_terminal()) {
@@ -833,23 +881,72 @@ return_t tls_session::wait_change_session_status(uint32 status, unsigned msec, b
             break;
         }
 
-        ret = _sem.wait(msec);
+#if defined DEBUG
+        notify_if_elapsed();
+#endif
+
+        unsigned wait_msec = msec;
+        if (false == infinite) {
+            const auto remaining = deadline - std::chrono::steady_clock::now();
+            if (remaining <= std::chrono::steady_clock::duration::zero()) {
+                ret = errorcode_t::timeout;
+                break;
+            }
+            auto remaining_msec = std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
+            if (remaining_msec < remaining) {
+                ++remaining_msec;
+            }
+            wait_msec = static_cast<unsigned>(remaining_msec.count());
+        }
+
+#if defined DEBUG
+        bool notify_slice_wait = false;
+        if (notify_enabled && false == notified) {
+            struct timespec current = {};
+            if (errorcode_t::success == time_monotonic(current)) {
+                struct timespec remaining_notify = {};
+                if (errorcode_t::success == time_diff(remaining_notify, current, notify_deadline_ts)) {
+                    const uint64 notify_remaining_msec =
+                        static_cast<uint64>(remaining_notify.tv_sec) * 1000 + (static_cast<uint64>(remaining_notify.tv_nsec) + 999999) / 1000000;
+                    const unsigned notify_wait_msec = static_cast<unsigned>(std::min<uint64>(notify_remaining_msec, std::numeric_limits<unsigned>::max()));
+                    if (notify_wait_msec < wait_msec) {
+                        wait_msec = notify_wait_msec;
+                        notify_slice_wait = true;
+                    }
+                } else {
+                    notify_enabled = false;
+                }
+            } else {
+                notify_enabled = false;
+            }
+        }
+#endif
+
+        ret = _sem.wait(wait_msec);
         current_status = _status.load(std::memory_order_acquire);
         if (is_terminal()) {
             ret = errorcode_t::disconnect;
             break;
         }
 
+        test = current_status & status;
+        if ((waitall && (status == test)) || (false == waitall && (0 != test))) {
+            ret = errorcode_t::success;
+            break;
+        }
+
+#if defined DEBUG
+        notify_if_elapsed();
+        if ((errorcode_t::timeout == ret) && notify_slice_wait) {
+            ret = errorcode_t::mismatch;
+            continue;
+        }
+#endif
+
         if (0 == current_status) {
             if (errorcode_t::success == ret) {
                 ret = errorcode_t::mismatch;
             }
-            break;
-        }
-
-        test = current_status & status;
-        if ((waitall && (status == test)) || (false == waitall && (0 != test))) {
-            ret = errorcode_t::success;
             break;
         }
 
@@ -868,6 +965,16 @@ return_t tls_session::wait_change_session_status(uint32 status, unsigned msec, b
 #endif
 
     return ret;
+}
+
+void tls_session::set_hook_wait_change_session_status(unsigned notify_msec, std::function<void(tls_session*, uint32, unsigned)> func) {
+#if defined DEBUG
+    _wait_status_notify_msec = notify_msec;
+    _wait_status_hook = func;
+#else
+    (void)notify_msec;
+    (void)func;
+#endif
 }
 
 void tls_session::set_hook_change_session_status(std::function<return_t(tls_session*, uint32)> func) { _change_status_hook = func; }

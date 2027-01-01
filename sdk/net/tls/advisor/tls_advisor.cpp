@@ -218,6 +218,11 @@ bool tls_advisor::is_rfc10015_rsa_cipher_suite(uint16 ciphersuite) {
     return (nullptr != hint) && (nullptr != hint->name_iana) && (0 == std::strncmp(hint->name_iana, "TLS_RSA_", sizeof("TLS_RSA_") - 1));
 }
 
+bool tls_advisor::is_rfc10015_static_ecdh_cipher_suite(uint16 ciphersuite) {
+    const tls_cipher_suite_t* hint = hintof_cipher_suite(ciphersuite);
+    return (nullptr != hint) && (nullptr != hint->name_iana) && (0 == std::strncmp(hint->name_iana, "TLS_ECDH_", sizeof("TLS_ECDH_") - 1));
+}
+
 const tls_cipher_suite_t* tls_advisor::hintof_cipher_suite(const std::string& name) {
     const tls_cipher_suite_t* ret_value = nullptr;
     auto iter = _cipher_suite_names.find(name);

@@ -1,10 +1,21 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
  * @file testcase_network_session_protocol.cpp
- * @desc Stateless Protocol dispatch, parser progress, and protocol registration ownership.
+ * @desc Stateless Protocol dispatch, parser progress, and registration ownership.
  *
- * These scenarios use fresh local fixtures unless a multi-step sequence is
- * itself the behavior under test. No test relies on a preceding testcase.
+ * Scenario progression:
+ *   1. Check the input queue's node-transfer and empty-input contract.
+ *   2. Separate shared Protocol definitions from per-Session protocol state.
+ *   3. Reclassify a Session stream when newly accumulated bytes identify a
+ *      different protocol, and preserve parser progress across partial input.
+ *   4. Verify candidate/registered Protocol references survive concurrent use
+ *      and registration changes.
+ *   5. Verify a failed target can be retried from the original input, while a
+ *      successful target consumes only its prefix and preserves the suffix.
+ *
+ * Protocol definitions are shared and stateless; parser/session state belongs
+ *   to the Session stream. The cases use production dispatch rather than a
+ *   parallel test-only parser implementation.
  */
 #include <atomic>
 #include <chrono>

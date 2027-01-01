@@ -296,6 +296,7 @@ class HOTPLACE_NET_API tls_advisor {
     bool test_ciphersuite(uint16 ciphersuite);
     /** Return true for the RFC 10015 §5.4 Table 4 RSA and RSA_PSK cipher suites. */
     bool is_rfc10015_rsa_cipher_suite(uint16 ciphersuite);
+    bool is_rfc10015_static_ecdh_cipher_suite(uint16 ciphersuite);
 
     /**
      * @brief Configure the locally enabled ALPN protocol list.

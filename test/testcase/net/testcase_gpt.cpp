@@ -42,6 +42,8 @@ void testcase_gpt_http_oauth_parameter_multiplicity();
 void testcase_http2_frame();
 void testcase_gpt_hpack();
 void testcase_gpt_http2_hpack_state();
+void testcase_gpt_http2_flow_control();
+void testcase_gpt_http2_closed_stream();
 void testcase_http2_request_message();
 
 void testcase_gpt() {
@@ -80,5 +82,7 @@ void testcase_gpt() {
     testcase_gpt_hpack();
     testcase_http2_frame();
     testcase_gpt_http2_hpack_state();
+    testcase_gpt_http2_flow_control();
+    testcase_gpt_http2_closed_stream();
     testcase_http2_request_message();
 }

@@ -31,10 +31,18 @@ return_t http2_frame_rst_stream::do_read_body(const byte_t* stream, size_t size,
             __leave2;
         }
 
+        if (sizeof(uint32) != get_payload_size()) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
         payload pl;
         pl << new payload_member((uint32)0, true, constexpr_frame_error_code);
 
-        pl.read(stream, size, pos);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
         _errorcode = pl.t_value_of<uint32>(constexpr_frame_error_code);
     }
@@ -58,6 +66,8 @@ http2_frame_rst_stream& http2_frame_rst_stream::set_errorcode(uint32 errorcode) 
     _errorcode = errorcode;
     return *this;
 }
+
+uint32 http2_frame_rst_stream::get_errorcode() const { return _errorcode; }
 
 void http2_frame_rst_stream::dump(stream_t* s) {
     if (s) {

@@ -3,8 +3,8 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
-│ Edition 2 · Revision 1165                    │
-│ Source base : Revision 1165                  │
+│ Edition 2 · Revision 1166                    │
+│ Source base : Revision 1166                  │
 │ Documented with GPT-6                        │
 │ — testcase inputs, procedures & verification │
 └──────────────────────────────────────────────┘
@@ -21,7 +21,7 @@ The YAML-backed paths use two distinct models:
 - **HPACK:** a compressed header block is input; the decoded header name/value multimap is compared with the vector's expected `keyvalue` map. A shared dynamic table carries state across items.
 - **HTTP/2:** a serialized frame byte sequence is input to a stream/protocol/session consumption path; the testcase checks the returned processing status. This path does not compare a generated response frame or decoded request fields against a YAML expected-value map.
 
-The group also includes tests that do not use these YAML schemas, such as the explicit RFC 7541 known-answer examples, HTTP/2 frame compose/read checks, inbound HTTP/2 request Content-Length/trailer regressions, repeated HTTP field-occurrence and field-specific-consumption regressions, ACL decisions, and QPACK examples.
+The group also includes tests that do not use these YAML schemas, such as the explicit RFC 7541 known-answer examples, HTTP/2 frame compose/read, malformed frame-body decode propagation, HPACK-backed flow-control response fixtures and SETTINGS role/value checks, inbound HTTP/2 request authority, Content-Length, and trailer regressions, repeated HTTP field-occurrence and field-specific-consumption regressions, ACL decisions, and QPACK examples.
 
 ## 2. How
 
@@ -259,4 +259,4 @@ The GPT dispatcher includes 34 independent cases: twelve semantic request cases,
 
 ### HTTP/2 inbound request assembly
 
-The GPT group `testcase_http2_request_message()` exercises request-level semantics after individual frames have been decoded. It covers Content-Length: 0, matching DATA lengths across multiple frames, identical and conflicting repeated Content-Length values, absent and malformed Content-Length, padded DATA accounting, separate trailing HEADERS, short and overlong bodies, and stream-local reset behavior. The expected failure is a stream-scoped RST_STREAM / PROTOCOL_ERROR; malformed requests are not returned to the application. A follow-on stream verifies that a request-length failure does not invalidate unrelated stream assembly. HTTP/2 response status/method framing is tracked separately.
+The GPT group `testcase_http2_request_message()` exercises request-level semantics after individual frames have been decoded. It covers Host / :authority comparison and normalization (case-insensitive host names, scheme-based default-port normalization, percent-encoded unreserved characters, and equivalent IPv6 literals and IPvFuture forms), authority syntax rejection (http/https userinfo, malformed ports and IPv6), non-http scheme userinfo handling, Host userinfo and duplicate Host rejection, CONNECT explicit-port and Host matching/mismatch, asterisk-form OPTIONS authority rules, Host fallback when :authority is absent for ordinary http/https requests, HTTP/2 field-value rejection of CTL/DEL and edge whitespace plus acceptance of interior SP/HTAB and obs-text, URI scheme syntax, Content-Length: 0, matching DATA lengths across multiple frames, identical and conflicting repeated Content-Length values, absent and malformed Content-Length, padded DATA accounting, separate trailing HEADERS, rejection of trailer pseudo-fields and trailing HEADERS without END_STREAM, isolation of trailer Host/Content-Length from initial request fields, short and overlong bodies, and stream-local reset behavior. A mismatch or malformed request produces a stream-scoped RST_STREAM / PROTOCOL_ERROR before application publication. A follow-on stream verifies that a request failure does not invalidate unrelated stream assembly. TLS certificate/SNI identity and deployment-origin authorization are separate concerns; HTTP/2 response status/method framing is tracked separately.

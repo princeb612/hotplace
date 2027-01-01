@@ -4,7 +4,7 @@
 ┌──────────────────────────────────────────────┐
 │ hotplace source tree                         │
 │ Edition 2 · Revision 1107                    │
-│ Source base : Revision 1156                  │
+│ Source base : Revision 1166                  │
 │ Documented with GPT-6                        │
 │ — source structure, implementation & tests   │
 └──────────────────────────────────────────────┘
@@ -113,6 +113,41 @@ sequenceDiagram
     Semantic->>Fields: append normalized occurrence
     Fields-->>Semantic: ordered field values
 ```
+
+
+## HTTP/1.1 response content-coding negotiation
+
+`http_response::get_response()` applies the request's `Accept-Encoding` preferences only to the configured response codings (`deflate` and `gzip`).
+
+```text
+Accept-Encoding field occurrences
+        |
+        v
+get_list_value() combines comma-list values
+        |
+        v
+parse coding token and qvalue
+        |
+        +-- explicit coding entry overrides "*"
+        +-- "*" applies to unlisted configured codings
+        +-- identity is acceptable by default
+        |
+        v
+choose the highest acceptable qvalue
+        |
+        +-- equal qvalue: deflate, then gzip
+        +-- identity wins when its qvalue is higher
+        +-- no acceptable representation: 406 response
+```
+
+- A missing `Accept-Encoding` field prefers identity, as recommended by RFC 2616 §14.3.
+- An empty field value permits only identity.
+- An explicit coding with `q=0` is not selected. A wildcard applies only to codings without an explicit entry.
+- Identity remains acceptable unless `identity;q=0` is present, or `*;q=0` is present without an explicit identity entry.
+- qvalues are parsed as thousandths and accept at most three fractional digits. Malformed list items or qvalues disable compression rather than being treated as a positive preference.
+- The server's `allow_content_encoding()` configuration limits which compression codings are available. When identity and every configured coding are unacceptable, the response composer emits an empty 406 response, following the RFC's SHOULD recommendation.
+- Adding or merging `Vary: Accept-Encoding` is a separate cache-correctness item (HTTP-IG-85). HTTP/2 has a distinct negotiation path (HTTP-IG-61); this section describes HTTP/1.1 only.
+
 
 ## 4. Relationships
 - `http_protocol.hpp/.cpp` — HTTP/1.x implementation of the network protocol abstraction.

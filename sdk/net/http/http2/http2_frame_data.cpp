@@ -31,21 +31,54 @@ return_t http2_frame_data::do_read_body(const byte_t* stream, size_t size, size_
             ret = errorcode_t::invalid_parameter;
             __leave2;
         }
+        binary_t decoded_data;
+        uint8 decoded_padlen = 0;
+        if ((pos > size) || (get_payload_size() > size - pos)) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
 
-        // Pad Length?
-        // conditional (as signified by a "?" in the diagram) and is only present if the PADDED flag is set
-        payload pl;
-        pl << new payload_member(uint8(0), constexpr_frame_pad_length, constexpr_frame_padding)  //
-           << new payload_member(binary_t(), constexpr_frame_data)                               //
-           << new payload_member(binary_t(), constexpr_frame_padding, constexpr_frame_padding);
+        const size_t payload_size = get_payload_size();
+        const bool padded = (get_flags() & h2_flag_t::h2_flag_padded) != 0;
+        if (padded && (0 == payload_size)) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
 
-        auto dopad = (get_flags() & h2_flag_t::h2_flag_padded) ? true : false;
-        pl.set_group(constexpr_frame_padding, dopad).set_reference_value(constexpr_frame_padding, constexpr_frame_pad_length);
+        // A DATA payload is empty only when the PADDED flag is clear.
+        // payload::read() expects at least one member octet, so no parse is needed here.
+        if (payload_size) {
+            payload pl;
+            pl << new payload_member(uint8(0), constexpr_frame_pad_length, constexpr_frame_padding)  //
+               << new payload_member(binary_t(), constexpr_frame_data)                               //
+               << new payload_member(binary_t(), constexpr_frame_padding, constexpr_frame_padding);
+            pl.set_reference_value(constexpr_frame_padding, constexpr_frame_pad_length);
+            pl.set_group(constexpr_frame_padding, padded);
+            pl.set_condition(constexpr_frame_pad_length, [payload_size](payload* fields, payload_member* member) -> void {
+                const size_t pad_length = fields->t_value_of<uint8>(member);
+                if (pad_length <= payload_size - sizeof(uint8)) {
+                    // Reserve DATA before the trailing padding member, preserving wire order.
+                    fields->reserve(constexpr_frame_data, payload_size - sizeof(uint8) - pad_length);
+                }
+            });
 
-        pl.read(stream, size, pos);
+            size_t payload_pos = 0;
+            ret = pl.read(stream + pos, payload_size, payload_pos);
+            if (errorcode_t::success != ret) {
+                ret = errorcode_t::bad_data;
+                __leave2;
+            }
+            if (payload_size != payload_pos) {
+                ret = errorcode_t::bad_data;
+                __leave2;
+            }
 
-        _padlen = pl.t_value_of<uint8>(constexpr_frame_pad_length);
-        pl.get_binary(constexpr_frame_data, _data);
+            decoded_padlen = pl.t_value_of<uint8>(constexpr_frame_pad_length);
+            pl.get_binary(constexpr_frame_data, decoded_data);
+        }
+        _padlen = decoded_padlen;
+        _data.swap(decoded_data);
+        pos += payload_size;
     }
     __finally2 {}
     return ret;
@@ -90,6 +123,8 @@ void http2_frame_data::set_data(const char* data, size_t size) {
         _data.insert(_data.end(), data, data + size);
     }
 }
+
+void http2_frame_data::set_padding(uint8 size) { _padlen = size; }
 
 const binary_t& http2_frame_data::get_data() const { return _data; }
 

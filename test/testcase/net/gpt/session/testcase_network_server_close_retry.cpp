@@ -1,10 +1,18 @@
 /* vim: set tabstop=4 shiftwidth=4 softtabstop=4 expandtab smarttab : */
 /**
  * @file testcase_network_server_close_retry.cpp
- * @desc Focused Network Server testcase scenarios.
+ * @desc Retryable Network Server shutdown and final resource retirement.
  *
- * These scenarios use fresh local fixtures unless a multi-step sequence is
- * itself the behavior under test. No test relies on a preceding testcase.
+ * Scenario progression:
+ *   1. Inject a listener-close failure and retry without losing the handle.
+ *   2. Verify retry does not deliver the same disconnect callback twice.
+ *   3. On Linux, preserve the Session drain set across an interrupted close.
+ *   4. Inject a final Multiplexer-close failure and retry final shutdown.
+ *   5. Verify listener, accepted contexts, protocol, socket, and caller-owned
+ *      references are released in their respective ownership phases.
+ *
+ * Failures are injected through test sockets and lifecycle support state; the
+ * assertions focus on retry boundaries and exactly-once cleanup, not timing.
  */
 #include <atomic>
 #include <chrono>

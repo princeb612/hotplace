@@ -3,6 +3,20 @@
  * @file   testcase_gpt_certificate_request.cpp
  * @author GPT
  * @desc   TLS CertificateRequest signature_algorithms and main-handshake policy tests.
+ *
+ * Scenario progression:
+ *   1. Preserve the independent ClientHello and CertificateRequest signature
+ *      scheme offers and reject malformed extension vectors.
+ *   2. Enforce main-handshake ordering and reject CertificateRequest before
+ *      ServerHello or after the server Certificate.
+ *   3. Apply PSK selection rules: reject selected PSK for certificate
+ *      authentication, while allowing a declined offer and supported type-33
+ *      external-PSK negotiation.
+ *   4. Validate post-handshake authentication offer, direction, and Finished
+ *      state requirements, including TLS 1.2 compatibility boundaries.
+ *
+ * These tests exercise the CertificateRequest message contract. End-to-end
+ * transcript and handshake-flight behavior is covered by handshake-flow tests.
  */
 
 #include "testcase_gpt_common.hpp"

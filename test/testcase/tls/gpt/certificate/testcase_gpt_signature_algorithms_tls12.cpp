@@ -3,6 +3,20 @@
  * @file   testcase_gpt_signature_algorithms_tls12.cpp
  * @author GPT
  * @desc   TLS 1.2 ClientHello signature_algorithms offer and ServerKeyExchange policy tests.
+ *
+ * Scenario progression:
+ *   1. Decode the ClientHello signature_algorithms vector and reject malformed
+ *      pair lengths, empty vectors, truncation, and trailing bytes.
+ *   2. Enforce the peer's offer and the protocol default when selecting the
+ *      ServerKeyExchange signature scheme.
+ *   3. Match RSA, RSA-PSS/RSAE, and RSA-PSS/PSS schemes to compatible key types
+ *      and certificate registrations, including mixed-key registrations.
+ *   4. Ensure the Certificate writer uses the credential matching the selected
+ *      scheme and does not fall through to an unusable first candidate.
+ *   5. Clear stale offer state when a later ClientHello omits the extension.
+ *
+ * The tests separate wire-vector parsing, scheme policy, and credential lookup
+ * so a failure identifies which negotiation boundary was violated.
  */
 
 #include "testcase_gpt_common.hpp"

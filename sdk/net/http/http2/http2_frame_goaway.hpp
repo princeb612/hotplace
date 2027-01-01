@@ -42,6 +42,8 @@ class HOTPLACE_NET_API http2_frame_goaway : public http2_frame {
      * @param[in] errorcode - (uint32) see h2_errorcodes_t
      */
     http2_frame_goaway& set_errorcode(uint32 errorcode);
+    /** @brief Return the decoded connection error code. */
+    uint32 get_errorcode() const;
 
     /** @brief Set optional diagnostic bytes carried after the error code. */
     void set_debug(const binary_t& debug);

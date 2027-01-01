@@ -21,6 +21,7 @@
 #include <hotplace/sdk/net/http/http2/http2_frame_alt_svc.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_data.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_headers.hpp>
+#include <hotplace/sdk/net/http/http2/http2_session.hpp>
 #include <hotplace/sdk/net/http/http_request.hpp>
 #include <hotplace/sdk/net/http/http_resource.hpp>
 #include <hotplace/sdk/net/http/http_response.hpp>
@@ -33,6 +34,187 @@ namespace net {
 
 constexpr char constexpr_deflate[] = "deflate";
 constexpr char constexpr_gzip[] = "gzip";
+
+namespace {
+
+struct http_accept_encoding_t {
+    std::string coding;
+    uint16 quality;
+};
+
+static std::string http_trim_ows(const std::string& value) {
+    size_t begin = 0;
+    size_t end = value.size();
+    while (begin < end && (32 == value[begin] || 9 == value[begin])) {
+        ++begin;
+    }
+    while (end > begin && (32 == value[end - 1] || 9 == value[end - 1])) {
+        --end;
+    }
+    return value.substr(begin, end - begin);
+}
+
+static std::string http_lowercase(const std::string& value) {
+    std::string result = value;
+    for (size_t i = 0; i < result.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(result[i]);
+        if (65 <= ch && ch <= 90) {
+            result[i] = static_cast<char>(ch + 32);
+        }
+    }
+    return result;
+}
+
+static bool http_is_token(const std::string& value) {
+    bool valid = false;
+    if (false == value.empty()) {
+        valid = true;
+        for (size_t i = 0; i < value.size(); ++i) {
+            const unsigned char ch = static_cast<unsigned char>(value[i]);
+            const bool alpha = (65 <= ch && ch <= 90) || (97 <= ch && ch <= 122);
+            const bool digit = (48 <= ch && ch <= 57);
+            const bool punctuation = (33 == ch) || (35 <= ch && ch <= 39) || (42 <= ch && ch <= 43) || (45 <= ch && ch <= 46) || (94 == ch) || (95 == ch) || (96 == ch) ||
+                                     (124 == ch) || (126 == ch);
+            if (false == (alpha || digit || punctuation)) {
+                valid = false;
+                break;
+            }
+        }
+    }
+    return valid;
+}
+
+static bool http_parse_qvalue(const std::string& value, uint16* quality) {
+    bool valid = false;
+    uint16 parsed = 0;
+    if (nullptr != quality && false == value.empty()) {
+        const char integer = value[0];
+        if (('0' == integer || '1' == integer) && 1 == value.size()) {
+            parsed = ('1' == integer) ? 1000 : 0;
+            valid = true;
+        } else if (('0' == integer || '1' == integer) && 2 <= value.size() && '.' == value[1] && value.size() <= 5) {
+            valid = true;
+            uint16 fraction = 0;
+            uint16 scale = 100;
+            for (size_t i = 2; i < value.size(); ++i) {
+                const char digit = value[i];
+                if ('0' > digit || '9' < digit || ('1' == integer && '0' != digit)) {
+                    valid = false;
+                    break;
+                }
+                fraction += static_cast<uint16>(digit - '0') * scale;
+                scale = static_cast<uint16>(scale / 10);
+            }
+            if (valid) {
+                parsed = ('1' == integer) ? 1000 : fraction;
+            }
+        }
+    }
+    if (valid) {
+        *quality = parsed;
+    }
+    return valid;
+}
+
+static bool http_parse_accept_encoding(const http_header& header, bool& wildcard_present, uint16& wildcard_quality, bool& identity_present, uint16& identity_quality,
+                                       std::vector<http_accept_encoding_t>& codings) {
+    bool valid = true;
+    const std::string value = header.get_list_value("Accept-Encoding");
+    if (false == value.empty()) {
+        size_t begin = 0;
+        while (begin <= value.size()) {
+            const size_t comma = value.find(',', begin);
+            const std::string item = http_trim_ows(value.substr(begin, (std::string::npos == comma) ? std::string::npos : comma - begin));
+            if (item.empty()) {
+                valid = false;
+                break;
+            }
+
+            const size_t semicolon = item.find(';');
+            const std::string coding = http_lowercase(http_trim_ows(item.substr(0, semicolon)));
+            if (("*" != coding) && (false == http_is_token(coding))) {
+                valid = false;
+                break;
+            }
+
+            uint16 quality = 1000;
+            if (std::string::npos != semicolon) {
+                const std::string parameter = http_trim_ows(item.substr(semicolon + 1));
+                const size_t equal = parameter.find('=');
+                if (std::string::npos == equal || "q" != http_lowercase(http_trim_ows(parameter.substr(0, equal))) ||
+                    false == http_parse_qvalue(http_trim_ows(parameter.substr(equal + 1)), &quality)) {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if ("*" == coding) {
+                if (wildcard_present) {
+                    wildcard_quality = (quality < wildcard_quality) ? quality : wildcard_quality;
+                } else {
+                    wildcard_present = true;
+                    wildcard_quality = quality;
+                }
+            } else if ("identity" == coding) {
+                if (identity_present) {
+                    identity_quality = (quality < identity_quality) ? quality : identity_quality;
+                } else {
+                    identity_present = true;
+                    identity_quality = quality;
+                }
+            } else {
+                bool found = false;
+                for (auto& entry : codings) {
+                    if (entry.coding == coding) {
+                        entry.quality = (quality < entry.quality) ? quality : entry.quality;
+                        found = true;
+                        break;
+                    }
+                }
+                if (false == found) {
+                    codings.push_back({coding, quality});
+                }
+            }
+
+            if (std::string::npos == comma) {
+                break;
+            }
+            begin = comma + 1;
+        }
+    }
+    return valid;
+}
+
+static uint16 http_content_coding_quality(const std::string& coding, bool wildcard_present, uint16 wildcard_quality, const std::vector<http_accept_encoding_t>& codings) {
+    uint16 quality = wildcard_present ? wildcard_quality : 0;
+    for (const auto& entry : codings) {
+        if (entry.coding == coding) {
+            quality = entry.quality;
+            break;
+        }
+    }
+    return quality;
+}
+
+static bool http_content_encoding_enabled(const std::string& configured, const char* coding) {
+    bool enabled = false;
+    size_t begin = 0;
+    while (begin <= configured.size()) {
+        const size_t comma = configured.find(',', begin);
+        const std::string item = http_lowercase(http_trim_ows(configured.substr(begin, (std::string::npos == comma) ? std::string::npos : comma - begin)));
+        if (item == coding) {
+            enabled = true;
+            break;
+        }
+        if (std::string::npos == comma) {
+            break;
+        }
+        begin = comma + 1;
+    }
+    return enabled;
+}
+
+}  // namespace
 
 http_response::http_response() : _router(nullptr), _request(nullptr), _statuscode(0), _dyntable(nullptr), _version(1), _stream_id(0) { _shared.make_share(this); }
 
@@ -355,9 +537,25 @@ return_t http_response::respond(network_session* session) {
             get_response(bs);
             ret = session->send(bs.data(), bs.size());
         } else if (2 == _version) {
-            binary_t bin;
-            get_response_h2(bin);
-            ret = session->send(bin.data(), bin.size());
+            http_router* router = _router ? _router : (_request ? _request->get_http_router() : nullptr);
+            http_server* server = router ? router->get_http_server() : nullptr;
+            http2_session* h2state =
+                (nullptr != session && nullptr != server) ? static_cast<http2_session*>(session->get_protocol_extstate(&server->get_http2_protocol())) : nullptr;
+            if (nullptr == h2state) {
+                ret = errorcode_t::invalid_parameter;
+                __leave2;
+            }
+
+            binary_t header_frames;
+            binary_t body;
+            binary_t output;
+            bool data_frame = false;
+            get_response_h2(header_frames, body, data_frame);
+            ret = h2state->queue_response(_stream_id, header_frames, body, data_frame, output);
+
+            if ((errorcode_t::success == ret) && (false == output.empty())) {
+                ret = session->send(output.data(), output.size());
+            }
         }
     }
     __finally2 {}
@@ -386,27 +584,26 @@ http_response& http_response::get_response(basic_stream& bs) {
     bs.clear();
 
     if (1 == _version) {
-        std::string accept_encoding;
+        std::string selected_encoding;
         basic_stream method;
         if (_request) {
             // RFC 2616 3.5 Content Codings
             // RFC 2616 14.3 Accept-Encoding
-            accept_encoding = _request->get_http_header().get_list_value("Accept-Encoding");
             method = _request->get_method();
         }
 
         http_resource* resource = http_resource::get_instance();
 
         std::string headers;
-        if (_content_type.size() && content_size()) {
-            // RFC 2616 3.7 Media Types
-            // RFC 2616 14.17 Content-Type
-            get_http_header().add(constexpr_content_type, content_type());
-        }
         get_http_header().add(constexpr_connection, constexpr_keep_alive);
 
         // RFC 2616 5.1.1 Method
         if (0 == strcmp("HEAD", method.c_str())) {
+            if (_content_type.size() && content_size()) {
+                // RFC 2616 3.7 Media Types
+                // RFC 2616 14.17 Content-Type
+                get_http_header().add(constexpr_content_type, content_type());
+            }
             get_http_header().add(constexpr_content_length, "0").get_headers(headers);
             bs << get_version_str() << " " << status_code() << " " << resource->load(status_code()) << "\r\n" << headers << "\r\n";
         } else {
@@ -420,23 +617,78 @@ http_response& http_response::get_response(basic_stream& bs) {
                 }
             }
 
+            bool not_acceptable = false;
+            if (_request && content_size()) {
+                const auto accept_encoding_fields = _request->get_http_header().get_all("Accept-Encoding");
+                const bool has_accept_encoding = false == accept_encoding_fields.empty();
+                bool wildcard_present = false;
+                uint16 wildcard_quality = 0;
+                bool identity_present = false;
+                uint16 identity_quality = 1000;
+                std::vector<http_accept_encoding_t> codings;
+                const bool valid_accept_encoding =
+                    http_parse_accept_encoding(_request->get_http_header(), wildcard_present, wildcard_quality, identity_present, identity_quality, codings);
+
+                if (false == identity_present && wildcard_present && 0 == wildcard_quality) {
+                    identity_quality = 0;
+                }
+
+                if (has_accept_encoding && valid_accept_encoding) {
+                    uint16 best_quality = 0;
+                    if (http_content_encoding_enabled(content_encoding_conf, constexpr_deflate)) {
+                        const uint16 quality = http_content_coding_quality(constexpr_deflate, wildcard_present, wildcard_quality, codings);
+                        if (quality > best_quality) {
+                            best_quality = quality;
+                            selected_encoding = constexpr_deflate;
+                        }
+                    }
+                    if (http_content_encoding_enabled(content_encoding_conf, constexpr_gzip)) {
+                        const uint16 quality = http_content_coding_quality(constexpr_gzip, wildcard_present, wildcard_quality, codings);
+                        if (quality > best_quality) {
+                            best_quality = quality;
+                            selected_encoding = constexpr_gzip;
+                        }
+                    }
+
+                    // Prefer the configured compression coding on an equal qvalue,
+                    // preserving the existing deflate-before-gzip tie order.
+                    if (best_quality < identity_quality) {
+                        selected_encoding.clear();
+                    }
+                    not_acceptable = (0 == best_quality && 0 == identity_quality);
+                }
+            }
+
+            if (not_acceptable) {
+                // RFC 2616 14.3 recommends 406 when no available representation is acceptable.
+                _statuscode = 406;
+                close();
+                selected_encoding.clear();
+            }
+
+            if (_content_type.size() && content_size()) {
+                // RFC 2616 3.7 Media Types
+                // RFC 2616 14.17 Content-Type
+                get_http_header().add(constexpr_content_type, content_type());
+            }
+
             // RFC 2616 3.5 Content Codings
             // RFC 2616 14.11 Content-Encoding
-            if ((std::string::npos != content_encoding_conf.find(constexpr_deflate)) && (std::string::npos != accept_encoding.find(constexpr_deflate))) {
+            if (constexpr_deflate == selected_encoding) {
                 basic_stream encoded;
                 zlib_deflate(zlib_windowbits_t::windowbits_deflate, (byte_t*)content(), content_size(), &encoded);
 
                 get_http_header().add(constexpr_content_encoding, constexpr_deflate).add(constexpr_content_length, format("%zi", encoded.size())).get_headers(headers);
                 bs << get_version_str() << " " << status_code() << " " << resource->load(status_code()) << "\r\n" << headers << "\r\n";
                 bs.write(encoded.data(), encoded.size());
-            } else if ((std::string::npos != content_encoding_conf.find(constexpr_gzip)) && (std::string::npos != accept_encoding.find(constexpr_gzip))) {
+            } else if (constexpr_gzip == selected_encoding) {
                 basic_stream encoded;
                 zlib_deflate(zlib_windowbits_t::windowbits_gzip, (byte_t*)content(), content_size(), &encoded);
 
                 get_http_header().add(constexpr_content_encoding, constexpr_gzip).add(constexpr_content_length, format("%zi", encoded.size())).get_headers(headers);
                 bs << get_version_str() << " " << status_code() << " " << resource->load(status_code()) << "\r\n" << headers << "\r\n";
                 bs.write(encoded.data(), encoded.size());
-            } else /* "identity" */ {
+            } else {
                 get_http_header().add(constexpr_content_length, format("%zi", content_size())).get_headers(headers);
 
                 bs << get_version_str() << " " << status_code() << " " << resource->load(status_code()) << "\r\n" << headers << "\r\n";
@@ -453,39 +705,92 @@ http_response& http_response::get_response(basic_stream& bs) {
     }
     return *this;
 }
-
 http_response& http_response::get_response_h2(binary_t& bin) {
+    binary_t body;
+    bool data_frame = false;
+    get_response_h2(bin, body, data_frame);
+    if (data_frame) {
+        http2_frame_data data;
+        data.set_stream_id(get_stream_id()).set_flags(h2_flag_end_stream);
+        data.set_data(body);
+        data.write(bin);
+    }
+    return *this;
+}
+
+http_response& http_response::get_response_h2(binary_t& bin, binary_t& body, bool& data_frame) {
+    body.clear();
+    data_frame = false;
     if ((2 == _version) && get_hpack_dyntable()) {
-        std::string accept_encoding;
         std::string method;
         if (_request) {
-            accept_encoding = _request->get_http_header().get_list_value("accept-encoding");
             _request->get_http_header().get(":method", method);
         }
 
         std::string encoding;
-        bool header_only = false;
+        bool header_only = (0 == strcmp("HEAD", method.c_str()));
+        bool not_acceptable = false;
+        std::string content_encoding_conf;
+        auto router = get_http_router();
+        auto server = router ? router->get_http_server() : nullptr;
+        if (server) {
+            auto& httpconf = server->get_http_conf();
+            content_encoding_conf = httpconf.get("Content-Encoding");
+        }
 
-        // RFC 2616 5.1.1 Method
-        if (0 == strcmp("HEAD", method.c_str())) {
-            header_only = true;
-        } else if (content_size()) {
-            header_only = false;
+        if (false == header_only && _request && content_size()) {
+            const auto accept_encoding_fields = _request->get_http_header().get_all("accept-encoding");
+            const bool has_accept_encoding = false == accept_encoding_fields.empty();
+            bool wildcard_present = false;
+            uint16 wildcard_quality = 0;
+            bool identity_present = false;
+            uint16 identity_quality = 1000;
+            std::vector<http_accept_encoding_t> codings;
+            const bool valid_accept_encoding =
+                http_parse_accept_encoding(_request->get_http_header(), wildcard_present, wildcard_quality, identity_present, identity_quality, codings);
 
-            // RFC 2616 3.5 Content Codings
-            if (std::string::npos != accept_encoding.find("deflate")) {
-                encoding = "deflate";
-            } else if (std::string::npos != accept_encoding.find("gzip")) {
-                encoding = "gzip";
-            } else /* "identity" */ {
-                // do nothing
+            if (false == identity_present && wildcard_present && 0 == wildcard_quality) {
+                identity_quality = 0;
             }
+
+            if (has_accept_encoding && valid_accept_encoding) {
+                uint16 best_quality = 0;
+                if (http_content_encoding_enabled(content_encoding_conf, constexpr_deflate)) {
+                    const uint16 quality = http_content_coding_quality(constexpr_deflate, wildcard_present, wildcard_quality, codings);
+                    if (quality > best_quality) {
+                        best_quality = quality;
+                        encoding = constexpr_deflate;
+                    }
+                }
+                if (http_content_encoding_enabled(content_encoding_conf, constexpr_gzip)) {
+                    const uint16 quality = http_content_coding_quality(constexpr_gzip, wildcard_present, wildcard_quality, codings);
+                    if (quality > best_quality) {
+                        best_quality = quality;
+                        encoding = constexpr_gzip;
+                    }
+                }
+
+                // Prefer the configured compression coding on an equal qvalue,
+                // preserving the HTTP/1.1 deflate-before-gzip tie order.
+                if (best_quality < identity_quality) {
+                    encoding.clear();
+                }
+                not_acceptable = (0 == best_quality && 0 == identity_quality);
+            }
+        }
+
+        if (not_acceptable) {
+            // RFC 9110 12.5.3 recommends 406 when no available representation is acceptable.
+            _statuscode = 406;
+            close();
+            encoding.clear();
+            header_only = true;
         }
 
         std::string altsvc_fieldvalue;
         hpack_stream hp;
         hp.set_dyntable(get_hpack_dyntable())
-            .set_encode_flags(hpack_wo_indexing | hpack_huffman)  // chrome test
+            .set_encode_flags(hpack_wo_indexing | hpack_huffman)
             .encode_header(":status", format("%i", status_code()).c_str())
             .encode_header("content-type", content_type());
         auto lambda_enc_headder = [&hp, &altsvc_fieldvalue](const std::string& name, const std::string& value) -> void {
@@ -510,28 +815,20 @@ http_response& http_response::get_response_h2(binary_t& bin) {
 
         if (false == header_only) {
             binary_t encoded;
-            if (false == encoding.empty()) {
-                auto router = get_http_router();
-                auto server = router->get_http_server();
-                auto& httpconf = server->get_http_conf();
-                std::string content_encoding_conf = httpconf.get("Content-Encoding");
-
-                if (std::string::npos != content_encoding_conf.find(encoding)) {
-                    // RFC 2616 3.5 Content Codings
-                    if (constexpr_deflate == encoding) {
-                        zlib_deflate(zlib_windowbits_t::windowbits_deflate, (byte_t*)content(), content_size(), encoded);
-                        hp.encode_header("content-encoding", encoding);
-                        data.set_data(encoded);
-                    } else if (constexpr_gzip == encoding) {
-                        zlib_deflate(zlib_windowbits_t::windowbits_gzip, (byte_t*)content(), content_size(), encoded);
-                        hp.encode_header("content-encoding", encoding);
-                        data.set_data(encoded);
-                    }
-                }
+            if ("deflate" == encoding) {
+                zlib_deflate(zlib_windowbits_t::windowbits_deflate, (byte_t*)content(), content_size(), encoded);
+                hp.encode_header("content-encoding", encoding);
+                data.set_data(encoded);
+            } else if ("gzip" == encoding) {
+                zlib_deflate(zlib_windowbits_t::windowbits_gzip, (byte_t*)content(), content_size(), encoded);
+                hp.encode_header("content-encoding", encoding);
+                data.set_data(encoded);
             }
             if (encoded.empty()) {
                 data.set_data(content(), content_size());
             }
+            body = data.get_data();
+            data_frame = true;
         }
 
         auto lambda_debug = [](http2_frame* frame) -> void {
@@ -545,31 +842,18 @@ http_response& http_response::get_response_h2(binary_t& bin) {
 #endif
         };
 
-        // RFC 7838 4.  The ALTSVC HTTP/2 Frame
         if (altsvc_fieldvalue.size()) {
             http2_frame_alt_svc alt_svc;
             alt_svc.set_altsvc(to_binary(altsvc_fieldvalue));
-
             alt_svc.write(bin);
-
             lambda_debug(&alt_svc);
         }
 
-        // HEADERS
         {
-            hp.encode_header("content-length", format("%zi", data.get_data().size()));
+            hp.encode_header("content-length", format("%zi", body.size()));
             headers.set_fragment(hp.get_binary());
-
             headers.write(bin);
-
             lambda_debug(&headers);
-        }
-
-        // DATA
-        if (false == header_only) {
-            data.write(bin);
-
-            lambda_debug(&data);
         }
     }
     return *this;

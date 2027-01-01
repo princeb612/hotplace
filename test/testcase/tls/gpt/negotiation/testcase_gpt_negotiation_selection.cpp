@@ -1255,6 +1255,168 @@ static void test_rfc10015_static_rsa_cipher_suites_are_rejected() {
     }
 }
 
+static void test_rfc10015_static_ecdh_cipher_suites_are_rejected() {
+    // Scenario: RFC 10015 Table 2 static ECDH suites are supplied through the raw numeric offer and selection paths.
+    // Action: serialize TLS 1.2 / DTLS 1.2 ClientHello messages and attempt ServerHello selection, including direct protection-state mutation.
+    // Expected: reject all Table 2 suites even with the diagnostic override; preserve ECDHE_RSA and ECDHE_ECDSA.
+    _test_case.begin("RFC 10015 Table 2 static ECDH cipher suites are not offered or selected");
+
+    static const uint16 table2_cipher_suites[] = {
+        0xc001, 0xc002, 0xc003, 0xc004, 0xc005, 0xc00b, 0xc00c, 0xc00d, 0xc00e, 0xc00f, 0xc015, 0xc016, 0xc017, 0xc018, 0xc019,
+    };
+
+    auto rejects_client_offer = [](session_type_t type, tls_version_t version, uint16 cipher_suite) -> bool {
+        tls_session client;
+        client.set_type(type);
+        client.get_tls_protection().set_tls_version(version);
+
+        auto hello = new tls_handshake_client_hello(&client);
+        hello->add_ciphersuite(cipher_suite);
+        tls_record_handshake record(&client);
+        record << hello;
+
+        binary_t wire;
+        return_t ret = record.write(from_client, wire);
+        return (errorcode_t::bad_request == ret) && wire.empty();
+    };
+
+    auto tlsadvisor = tls_advisor::get_instance();
+    for (const auto cipher_suite : table2_cipher_suites) {
+        _test_case.assert(tlsadvisor->is_rfc10015_static_ecdh_cipher_suite(cipher_suite), __FUNCTION__, "classify RFC 10015 Table 2 suite 0x%04x as static ECDH",
+                          cipher_suite);
+        _test_case.assert(rejects_client_offer(session_type_t::tls, tls1_2, cipher_suite), __FUNCTION__,
+                          "reject every RFC 10015 Table 2 suite from a TLS 1.2 ClientHello");
+        _test_case.assert(rejects_client_offer(session_type_t::dtls, dtls1_2, cipher_suite), __FUNCTION__,
+                          "reject every RFC 10015 Table 2 suite from a DTLS 1.2 ClientHello");
+    }
+
+    auto rejects_mixed_version_offer = [](session_type_t type, tls_version_t high_version, tls_version_t low_version, uint16 cipher_suite) -> bool {
+        tls_session client;
+        client.set_type(type);
+        client.get_tls_protection().set_tls_version(high_version);
+
+        auto hello = new tls_handshake_client_hello(&client);
+        hello->add_ciphersuite(cipher_suite);
+        auto versions = new tls_extension_client_supported_versions(hello);
+        versions->add(high_version).add(low_version);
+        hello->get_extensions().add(versions);
+
+        tls_record_handshake record(&client);
+        record << hello;
+        binary_t wire;
+        return_t ret = record.write(from_client, wire);
+        return (errorcode_t::bad_request == ret) && wire.empty();
+    };
+    _test_case.assert(rejects_mixed_version_offer(session_type_t::tls, tls1_3, tls1_2, 0xc004), __FUNCTION__,
+                      "apply the Table 2 policy when a mixed TLS 1.2 / TLS 1.3 offer can negotiate TLS 1.2");
+    _test_case.assert(rejects_mixed_version_offer(session_type_t::dtls, dtls1_3, dtls1_2, 0xc018), __FUNCTION__,
+                      "apply the Table 2 policy when a mixed DTLS 1.2 / DTLS 1.3 offer can negotiate DTLS 1.2");
+
+    static const uint16 positive_control_cipher_suites[] = {0xc02b, 0xc02f};
+    static const struct {
+        session_type_t type;
+        tls_version_t version;
+    } client_transports[] = {
+        {session_type_t::tls, tls1_2},
+        {session_type_t::dtls, dtls1_2},
+    };
+    for (const auto cipher_suite : positive_control_cipher_suites) {
+        _test_case.assert(false == tlsadvisor->is_rfc10015_static_ecdh_cipher_suite(cipher_suite), __FUNCTION__,
+                          "do not classify ECDHE positive-control suite 0x%04x as static ECDH", cipher_suite);
+        for (const auto& transport : client_transports) {
+            tls_session client;
+            client.set_type(transport.type);
+            client.get_tls_protection().set_tls_version(transport.version);
+            auto hello = new tls_handshake_client_hello(&client);
+            hello->add_ciphersuite(cipher_suite);
+            tls_record_handshake record(&client);
+            record << hello;
+            binary_t wire;
+            return_t ret = record.write(from_client, wire);
+            _test_case.assert(errorcode_t::success == ret && (false == wire.empty()), __FUNCTION__,
+                              "preserve ECDHE_ECDSA / ECDHE_RSA positive controls for TLS 1.2 and DTLS 1.2");
+        }
+    }
+
+    static const struct {
+        session_type_t type;
+        tls_version_t version;
+        const char* transport_name;
+    } server_transports[] = {
+        {session_type_t::tls, tls1_2, "TLS 1.2"},
+        {session_type_t::dtls, dtls1_2, "DTLS 1.2"},
+    };
+
+    for (const auto& transport : server_transports) {
+        for (const auto cipher_suite : table2_cipher_suites) {
+            tls_session server;
+            server.set_type(transport.type);
+            server.get_tls_protection().set_tls_version(transport.version);
+            server.get_keyvalue().set(session_debug_deprecated_ciphersuite, 1);
+
+            auto hello = new tls_handshake_server_hello(&server);
+            return_t ret = hello->set_cipher_suite(cipher_suite);
+            _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__,
+                              "reject Table 2 suite 0x%04x through the numeric %s ServerHello setter despite the diagnostic override", cipher_suite,
+                              transport.transport_name);
+            hello->release();
+
+            auto name_hello = new tls_handshake_server_hello(&server);
+            auto cipher_suite_name = tlsadvisor->nameof_tls_cipher_suite(cipher_suite);
+            ret = name_hello->set_cipher_suite(cipher_suite_name.c_str());
+            _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__,
+                              "reject Table 2 suite 0x%04x through the name-based %s ServerHello setter despite the diagnostic override", cipher_suite,
+                              transport.transport_name);
+            name_hello->release();
+        }
+    }
+
+    {
+        tls_session server;
+        server.set_type(session_type_t::tls);
+        server.get_tls_protection().set_tls_version(tls1_2);
+        server.get_keyvalue().set(session_debug_deprecated_ciphersuite, 1);
+        auto hello = new tls_handshake_server_hello(&server);
+        return_t ret = hello->set_cipher_suite("TLS_ECDH_RSA_WITH_AES_128_CBC_SHA");
+        _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__, "reject static ECDH through the name-based ServerHello setter");
+        hello->release();
+    }
+
+    for (const auto& transport : server_transports) {
+        for (const auto cipher_suite : table2_cipher_suites) {
+            tls_session server;
+            server.set_type(transport.type);
+            auto& protection = server.get_tls_protection();
+            protection.set_tls_version(transport.version);
+            protection.set_cipher_suite(cipher_suite);  // bypass both ServerHello setter overloads
+            server.get_keyvalue().set(session_debug_deprecated_ciphersuite, 1);
+
+            testable_rfc10015_selection_server_hello hello(&server);
+            hello.set_version(transport.version);
+            hello.set_random(binary_t(32, 0x5a));
+            binary_t body;
+            return_t ret = hello.do_write_body(from_server, body);
+            _test_case.assert(errorcode_t::bad_request == ret, __FUNCTION__,
+                              "reject Table 2 suite 0x%04x in the final %s ServerHello writer after direct protection-state mutation", cipher_suite,
+                              transport.transport_name);
+            _test_case.assert(body.empty(), __FUNCTION__, "emit no ServerHello body for a Table 2 suite (%s)", transport.transport_name);
+        }
+    }
+
+    for (const auto cipher_suite : {static_cast<uint16>(0xc02b), static_cast<uint16>(0xc02f)}) {
+        for (const auto& transport : server_transports) {
+            tls_session server;
+            server.set_type(transport.type);
+            server.get_tls_protection().set_tls_version(transport.version);
+            server.get_keyvalue().set(session_debug_deprecated_ciphersuite, 1);
+            auto hello = new tls_handshake_server_hello(&server);
+            return_t ret = hello->set_cipher_suite(cipher_suite);
+            _test_case.assert(errorcode_t::success == ret, __FUNCTION__, "preserve ECDHE_ECDSA / ECDHE_RSA server selection for %s", transport.transport_name);
+            hello->release();
+        }
+    }
+}
+
 static void test_psk_hash_does_not_override_cipher_suite_preference() {
     // Scenario under test: TLS 1.3 PSK hash mismatch does not override cipher-suite preference.
     // Action: negotiate with a verified SHA-256 PSK and SHA-384-first client preference.
@@ -1300,6 +1462,7 @@ void testcase_gpt_negotiation_selection() {
     test_tls12_compression_method_selection();
     test_tls12_serverhello_cipher_suite_selection();
     test_rfc10015_static_rsa_cipher_suites_are_rejected();
+    test_rfc10015_static_ecdh_cipher_suites_are_rejected();
     test_tls_serverhello_scsv_only_offer_cannot_select_suite();
     test_tls12_cipher_suite_selection_checks_signature_algorithms();
     // The default ClientHello promotes the recommended TLS 1.2 suite without changing TLS 1.3 order.

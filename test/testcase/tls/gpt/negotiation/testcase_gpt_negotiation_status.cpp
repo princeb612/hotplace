@@ -241,6 +241,33 @@ static void test_tls_composer_handshake_wait_timeout() {
     _test_case.assert((errorcode_t::timeout == ret) && (1 == send_calls), __FUNCTION__, "TLS client handshake propagates the ServerHello wait timeout");
 }
 
+static void test_tls_composer_stops_when_fatal_arrives_with_stale_server_flight_status() {
+    // Scenario under test: a fatal Alert arrives while the previous handshake status still matches.
+    // Action: publish the complete ServerHello flight status, mark the session terminal, then wake the waiter.
+    // Expected: stop after ClientHello instead of treating stale status bits as a successful handshake transition.
+    _test_case.begin("TLS composer stops when fatal state accompanies stale ServerHello flight status");
+
+    tls_session session(session_type_t::tls);
+    tls_composer composer(&session);
+    composer.set_minver(tls1_3);
+    composer.set_maxver(tls1_3);
+
+    size_t send_calls = 0;
+    return_t ret = composer.handshake(from_client, 1000, [&](tls_session* current, binary_t&) -> return_t {
+        ++send_calls;
+        if (1 == send_calls) {
+            const uint32 stale_server_flight_status = session_status_server_hello | session_status_encrypted_extensions | session_status_server_cert |
+                                                      session_status_server_cert_verified | session_status_server_finished;
+            current->update_session_statuses(stale_server_flight_status);
+            current->mark_terminal();
+        }
+        return errorcode_t::success;
+    });
+
+    _test_case.assert(errorcode_t::disconnect == ret, __FUNCTION__, "propagate the peer fatal state instead of accepting stale handshake status");
+    _test_case.assert(1 == send_calls, __FUNCTION__, "do not compose or send the client handshake flight after the fatal Alert");
+}
+
 static void test_tls_clienthello_ocsp_request_requires_validator_opt_in() {
     // Scenario: OCSP status_request is emitted only when the client can validate
     // the peer's stapled response.
@@ -522,6 +549,101 @@ static void test_tls_session_status_wait_requires_complete_mask() {
     _test_case.assert(errorcode_t::timeout == ret, __FUNCTION__, "session status wait does not accept a partial status mask");
 }
 
+#if defined DEBUG
+static void test_tls_session_status_wait_notifies_after_elapsed_threshold() {
+    // Scenario: a requested handshake status remains unavailable beyond the configured threshold.
+    // Action: wait with an elapsed-time hook configured.
+    // Expected: notify once at the threshold and continue waiting until the original timeout.
+    _test_case.begin("TLS session-status wait notifies once after elapsed threshold");
+
+    tls_session session;
+    std::atomic<unsigned> hook_calls(0);
+    std::atomic<unsigned> hook_elapsed_msec(0);
+    std::atomic<uint32> hook_status(0);
+    session.set_hook_wait_change_session_status(50, [&](tls_session*, uint32 status, unsigned elapsed_msec) {
+        hook_status.store(status);
+        hook_elapsed_msec.store(elapsed_msec);
+        hook_calls.fetch_add(1);
+    });
+
+    const auto started = std::chrono::steady_clock::now();
+    return_t ret = session.wait_change_session_status(session_status_server_finished, 180);
+    const auto elapsed_msec = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+
+    _test_case.assert(errorcode_t::timeout == ret, __FUNCTION__, "continue waiting after the elapsed-time notification");
+    _test_case.assert(1 == hook_calls.load(), __FUNCTION__, "invoke the wait hook exactly once");
+    _test_case.assert(session_status_server_finished == hook_status.load(), __FUNCTION__, "pass the requested status mask to the hook");
+    _test_case.assert(hook_elapsed_msec.load() >= 50, __FUNCTION__, "report the actual accumulated wait duration");
+    _test_case.assert((elapsed_msec >= 150) && (elapsed_msec < 500), __FUNCTION__, "preserve the original wait timeout after notifying (elapsed=%lldms)",
+                      static_cast<long long>(elapsed_msec));
+
+    tls_session short_wait_session;
+    std::atomic<unsigned> short_wait_hook_calls(0);
+    short_wait_session.set_hook_wait_change_session_status(150, [&](tls_session*, uint32, unsigned) { short_wait_hook_calls.fetch_add(1); });
+    ret = short_wait_session.wait_change_session_status(session_status_server_finished, 50);
+    _test_case.assert(errorcode_t::timeout == ret, __FUNCTION__, "return the original timeout when it precedes the notification threshold");
+    _test_case.assert(0 == short_wait_hook_calls.load(), __FUNCTION__, "do not notify when the threshold is not reached");
+}
+#endif
+
+static void test_tls_session_status_wait_uses_one_deadline() {
+    // Scenario under test: unrelated status notifications must not extend one status wait.
+    // Action: notify the session repeatedly while waiting for a different status bit.
+    // Expected: return timeout against the original deadline rather than restarting the full timeout.
+    _test_case.begin("TLS session-status wait keeps one deadline across notifications");
+
+    tls_session session;
+    session.update_session_status(session_status_server_hello);
+
+    std::atomic<bool> wait_started(false);
+    return_t wait_result = errorcode_t::success;
+    std::chrono::steady_clock::duration wait_duration{};
+    std::thread waiter([&]() {
+        wait_started.store(true);
+        const auto started = std::chrono::steady_clock::now();
+        wait_result = session.wait_change_session_status(session_status_server_finished, 100);
+        wait_duration = std::chrono::steady_clock::now() - started;
+    });
+    while (false == wait_started.load()) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    std::thread notifier([&]() {
+        for (size_t i = 0; i < 5; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            session.update_session_status(session_status_server_hello);
+        }
+    });
+
+    notifier.join();
+    waiter.join();
+
+    const auto elapsed_msec = std::chrono::duration_cast<std::chrono::milliseconds>(wait_duration).count();
+    _test_case.assert(errorcode_t::timeout == wait_result, __FUNCTION__, "return timeout when notifications never satisfy the requested status");
+    _test_case.assert(elapsed_msec < 220, __FUNCTION__, "keep the original 100ms deadline despite repeated notifications (elapsed=%lldms)",
+                      static_cast<long long>(elapsed_msec));
+}
+
+static void test_tls13_fatal_terminal_precedes_matching_handshake_status() {
+    // Scenario under test: a fatal Alert arrives while an earlier handshake status is still published.
+    // Action: mark the session terminal, then wait for that already-published status.
+    // Expected: terminal state takes precedence over a matching status and returns disconnect immediately.
+    _test_case.begin("TLS fatal terminal state takes precedence over a matching handshake status");
+
+    tls_session session;
+    session.update_session_status(session_status_server_hello);
+    session.mark_terminal();
+
+    const auto started = std::chrono::steady_clock::now();
+    return_t ret = session.wait_change_session_status(session_status_server_hello, 1000);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+
+    _test_case.assert(errorcode_t::disconnect == ret, __FUNCTION__, "return disconnect even while the previous ServerHello status remains published");
+    _test_case.assert(elapsed < 500, __FUNCTION__, "do not wait for the status timeout after the session becomes terminal (elapsed=%lldms)",
+                      static_cast<long long>(elapsed));
+}
+
 static void test_tls13_fatal_reset_wakes_status_waiter() {
     // Scenario under test: TLS 1.3 fatal reset wakes handshake status waiters.
     // Action: block a waiter on a handshake-status transition, then trigger fatal reset.
@@ -750,11 +872,17 @@ void testcase_gpt_negotiation_status() {
     test_tls_extensions_merge_preserves_builder_errors();
     test_tls_composer_handshake_send_failure();
     test_tls_composer_handshake_wait_timeout();
+    test_tls_composer_stops_when_fatal_arrives_with_stale_server_flight_status();
     test_tls_clienthello_ocsp_request_requires_validator_opt_in();
     test_tls12_serverhello_ocsp_acknowledges_only_offered_request();
     test_tls12_certificate_status_codec_and_validator();
     test_tls13_certificate_entry_status_request_codec_and_validator();
     test_tls_session_status_wait_requires_complete_mask();
+#if defined DEBUG
+    test_tls_session_status_wait_notifies_after_elapsed_threshold();
+#endif
+    test_tls_session_status_wait_uses_one_deadline();
+    test_tls13_fatal_terminal_precedes_matching_handshake_status();
     test_tls13_fatal_reset_wakes_status_waiter();
     test_tls_session_status_update_apis();
     test_tls_session_status_hook_propagates_error();

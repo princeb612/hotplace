@@ -3,6 +3,16 @@
  * @file   testcase_gpt_http_oauth_lifecycle.cpp
  * @author GPT
  * @desc   OAuth 2.0 client-registration, token-expiry, and cleanup lifecycle scenarios.
+ *
+ * Scenario progression:
+ *   1. Remove a client and verify its registration, authorization codes, and
+ *      complete refresh-token family are cleared without affecting another client.
+ *   2. Reject duplicate client registration without corrupting the owner index.
+ *   3. Sweep expired access/refresh tokens while preserving live client state.
+ *   4. Sweep expired authorization codes while retaining unexpired codes.
+ *
+ * Each block owns a fresh credentials store and uses separate client identities
+ * to make cleanup boundaries and surviving state explicit.
  */
 
 #include <hotplace/test/testcase/net/sample.hpp>

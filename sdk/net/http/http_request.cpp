@@ -285,6 +285,8 @@ return_t http_request::close() {
 
 void http_request::set_http_router(http_router* router) { _router = router; }
 
+http_router* http_request::get_http_router() { return _router; }
+
 http_header& http_request::get_http_header() { return _header; }
 
 http_header& http_request::get_trailer_header() { return _trailer; }

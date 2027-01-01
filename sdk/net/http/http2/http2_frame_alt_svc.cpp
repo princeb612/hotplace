@@ -43,10 +43,23 @@ return_t http2_frame_alt_svc::do_read_body(const byte_t* stream, size_t size, si
         // size(altsvc) = _payload_size - sizeof(uint16) - value(origin len)
         pl.set_reference_value(constexpr_frame_origin, constexpr_frame_origin_len);
 
-        pl.read(stream, size, pos);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
-        pl.get_binary(constexpr_frame_origin, _origin);
-        pl.get_binary(constexpr_frame_alt_svc_field_value, _altsvc);
+        if (pos != size) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
+        binary_t decoded_origin;
+        binary_t decoded_altsvc;
+        pl.get_binary(constexpr_frame_origin, decoded_origin);
+        pl.get_binary(constexpr_frame_alt_svc_field_value, decoded_altsvc);
+
+        _origin.swap(decoded_origin);
+        _altsvc.swap(decoded_altsvc);
     }
     __finally2 {}
     return ret;

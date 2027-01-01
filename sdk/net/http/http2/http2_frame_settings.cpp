@@ -8,7 +8,7 @@
  * Date         Name                Description
  */
 
-#include <hotplace/sdk/io/basic/payload.hpp>
+#include <hotplace/sdk/base/stream/binary_stream.hpp>
 #include <hotplace/sdk/net/http/http2/http2_frame_settings.hpp>
 #include <hotplace/sdk/net/http/http2/http2_protocol.hpp>
 #include <hotplace/sdk/net/http/http_resource.hpp>
@@ -50,6 +50,11 @@ return_t http2_frame_settings::do_read_body(const byte_t* stream, size_t size, s
             __leave2;
         }
 
+        // Restrict decoding to this frame's declared payload, not the backing buffer.
+        if ((pos > size) || (get_payload_size() > (size - pos))) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
         // RFC 9113 6.5: SETTINGS payload consists of six-byte parameters.
         // An ACK SETTINGS frame has an empty payload.
         if (get_flags() & h2_flag_ack) {
@@ -62,15 +67,38 @@ return_t http2_frame_settings::do_read_body(const byte_t* stream, size_t size, s
             __leave2;
         }
 
-        while (pos < size) {
-            http2_setting_t* setting = (http2_setting_t*)(stream + pos);
+        // Decode network-order fields through the shared binary stream codec.
+        // Keep the caller cursor and committed settings unchanged until every tuple
+        // has been decoded successfully.
+        binary_stream settings_stream;
+        settings_stream.append(stream + pos, get_payload_size());
 
-            uint16 id = ntoh16(setting->id);
-            uint32 value = ntoh32(setting->value);
-            add(id, value);
-
-            pos += sizeof(http2_setting_t);
+        h2_setting_map_t decoded_settings;
+        size_t settings_pos = 0;
+        while (settings_pos < settings_stream.size()) {
+            uint16 id = 0;
+            uint32 value = 0;
+            ret = settings_stream.read(settings_pos, id);
+            if (errorcode_t::success != ret) {
+                ret = errorcode_t::bad_data;
+                __leave2;
+            }
+            ret = settings_stream.read(settings_pos, value);
+            if (errorcode_t::success != ret) {
+                ret = errorcode_t::bad_data;
+                __leave2;
+            }
+            decoded_settings[id] = value;
         }
+        if (settings_pos != settings_stream.size()) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+        pos += get_payload_size();
+
+        // A successful read replaces this frame's decoded SETTINGS set.
+        // An ACK or an empty SETTINGS frame therefore clears prior contents too.
+        _settings.swap(decoded_settings);
     }
     __finally2 {}
     return ret;

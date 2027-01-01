@@ -71,6 +71,10 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
                 // S->C HVR
                 ret = session->wait_change_session_status(session_status_hello_verify_request, wto);
                 session_status = session->get_session_status();
+                if (session->is_terminal()) {
+                    ret = errorcode_t::disconnect;
+                    __leave2_trace(ret);
+                }
 
                 if (0 == (session_status & session_status_hello_verify_request)) {
                     if (errorcode_t::success == ret) {
@@ -96,8 +100,11 @@ return_t tls_composer::do_tls_client_handshake(unsigned wto, std::function<retur
                 server_hello_wait_status |= completed_status;
             }
             ret = session->wait_change_session_status(server_hello_wait_status, wto, false);
-
             session_status = session->get_session_status();
+            if (session->is_terminal()) {
+                ret = errorcode_t::disconnect;
+                __leave2_trace(ret);
+            }
             if ((errorcode_t::success == ret) && (tls_flow_t::hello_retry_request == protection.get_flow())) {
                 // HRR also sets session_status_server_hello. Consume that
                 // event and retry with ClientHello2; otherwise the client
@@ -164,6 +171,10 @@ return_t tls_composer::do_tls_client_handshake_flight(unsigned wto, bool tls12_r
             }
             ret = session->wait_change_session_status(session_status_prerequisite, wto);
             session_status = session->get_session_status();
+            if (session->is_terminal()) {
+                ret = errorcode_t::disconnect;
+                __leave2_trace(ret);
+            }
 
             if (session_status_prerequisite != (session_status & session_status_prerequisite)) {
                 if (errorcode_t::success == ret) {
@@ -263,6 +274,10 @@ return_t tls_composer::do_tls_client_handshake_flight(unsigned wto, bool tls12_r
             }
             ret = session->wait_change_session_status(session_status_prerequisite, wto);
             session_status = session->get_session_status();
+            if (session->is_terminal()) {
+                ret = errorcode_t::disconnect;
+                __leave2_trace(ret);
+            }
 
             if (session_status_prerequisite != (session_status & session_status_prerequisite)) {
                 if (errorcode_t::success == ret) {
@@ -300,6 +315,10 @@ return_t tls_composer::do_tls_client_handshake_flight(unsigned wto, bool tls12_r
         // wait FIN
         ret = session->wait_change_session_status(session_status_finished, wto);
         session_status = session->get_session_status();
+        if (session->is_terminal()) {
+            ret = errorcode_t::disconnect;
+            __leave2_trace(ret);
+        }
 
         if (0 == (session_status_finished & session_status)) {
             if (errorcode_t::success == ret) {
@@ -384,11 +403,11 @@ return_t tls_composer::do_tls_server_handshake(unsigned wto, std::function<retur
         uint32 session_status = 0;
         do {
             ret = session->wait_change_session_status(first_wait_status, wto, false);
+            session_status = session->get_session_status();
             if (session->is_terminal()) {
                 ret = errorcode_t::disconnect;
                 __leave2;
             }
-            session_status = session->get_session_status();
             // HelloRequest resets the old Finished status and signals the
             // semaphore. Consume that empty-state notification, then continue
             // waiting for ClientHello or the peer's refusal alert.
@@ -406,12 +425,11 @@ return_t tls_composer::do_tls_server_handshake(unsigned wto, std::function<retur
         // Full handshakes send server Finished last; abbreviated handshakes
         // send it before client Finished. Require both bits in either case.
         ret = session->wait_change_session_status(completed_status, wto, true);
+        session_status = session->get_session_status();
         if (session->is_terminal()) {
             ret = errorcode_t::disconnect;
             __leave2;
         }
-
-        session_status = session->get_session_status();
         if (completed_status != (session_status & completed_status)) {
             if (errorcode_t::success == ret) {
                 ret = errorcode_t::handshake_failure;

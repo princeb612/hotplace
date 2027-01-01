@@ -8,6 +8,8 @@
  * HTTP empty response, bounded stall, and successful HTTP exchange.
  */
 
+#include <chrono>
+
 #include "../../../net/gpt/network_server_loopback.hpp"
 #include "testcase_gpt_common.hpp"
 
@@ -386,7 +388,10 @@ static void testcase_http_server_builder_applet_case(uint32 backend_scheme, cons
         client.set_wto(timeout_ms);
 
         http_response* response = nullptr;
+        const std::chrono::steady_clock::time_point request_started = std::chrono::steady_clock::now();
         client.request(url, &response);
+        const uint32 request_elapsed_ms =
+            static_cast<uint32>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - request_started).count());
 
         std::string response_body;
         if ((nullptr != response) && (0 < response->content_size())) {
@@ -404,17 +409,23 @@ static void testcase_http_server_builder_applet_case(uint32 backend_scheme, cons
                 attempt_result = errorcode_t::invalid_parameter;
             }
         }
-        _test_case.test(attempt_result, __FUNCTION__, "%s adapter / OpenSSL client attempt %u/%u (response=%u stage=%u error=0x%08x)", backend_name, i + 1, attempts,
-                        response_valid ? 1 : 0, client_stage, static_cast<uint32>(client_error));
+        _test_case.test(attempt_result, __FUNCTION__, "%s adapter / OpenSSL client attempt %u/%u (response=%u stage=%u error=0x%08x request=%ums)", backend_name, i + 1,
+                        attempts, response_valid ? 1 : 0, client_stage, static_cast<uint32>(client_error), request_elapsed_ms);
 
         if (nullptr != response) {
             response->release();
         }
+        const std::chrono::steady_clock::time_point close_started = std::chrono::steady_clock::now();
         client.close();
+        const uint32 close_elapsed_ms =
+            static_cast<uint32>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - close_started).count());
+        _test_case.assert(true, __FUNCTION__, "%s adapter / OpenSSL client close attempt %u/%u elapsed=%ums", backend_name, i + 1, attempts, close_elapsed_ms);
     }
 
+    const std::chrono::steady_clock::time_point stop_started = std::chrono::steady_clock::now();
     ret = server->stop();
-    _test_case.test(ret, __FUNCTION__, "%s applet-like HTTP/HTTPS server stop", backend_name);
+    const uint32 stop_elapsed_ms = static_cast<uint32>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stop_started).count());
+    _test_case.test(ret, __FUNCTION__, "%s applet-like HTTP/HTTPS server stop elapsed=%ums", backend_name, stop_elapsed_ms);
 
     const uint32 request_count = state.request_count.load();
     const uint32 route_count = state.route_count.load();

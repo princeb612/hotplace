@@ -21,15 +21,20 @@ namespace net {
  * @brief   HTTP/2 WINDOW_UPDATE frame.
  * @details A stream identifier of zero updates the connection-level window; a nonzero
  *          identifier updates that stream's window. The payload contains a 31-bit
- *          increment, which must be nonzero according to RFC 7540.
+ *          increment, which must be nonzero according to RFC 9113.
  * @see
- *          RFC 7540 6.9. WINDOW_UPDATE
+ *          RFC 9113 6.9. WINDOW_UPDATE
  */
 class HOTPLACE_NET_API http2_frame_window_update : public http2_frame {
    public:
     http2_frame_window_update();
     http2_frame_window_update(const http2_frame_window_update& other);
     virtual ~http2_frame_window_update();
+
+    /** Set the 31-bit flow-control increment. Zero is reserved for peer-error tests. */
+    http2_frame_window_update& set_increment(uint32 increment);
+    /** Return the decoded 31-bit flow-control increment. */
+    uint32 get_increment() const;
 
     /** @brief Dump the target stream and flow-control increment. */
     virtual void dump(stream_t* s);

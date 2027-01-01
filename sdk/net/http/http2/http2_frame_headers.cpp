@@ -34,31 +34,55 @@ return_t http2_frame_headers::do_read_body(const byte_t* stream, size_t size, si
             __leave2;
         }
 
+        auto dopad = (get_flags() & h2_flag_t::h2_flag_padded) ? true : false;
+        auto dopriority = (get_flags() & h2_flag_t::h2_flag_priority) ? true : false;
+        const size_t minimum_payload_size = (dopad ? sizeof(uint8) : 0) + (dopriority ? (sizeof(uint32) + sizeof(uint8)) : 0);
+        if (get_payload_size() < minimum_payload_size) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
         payload pl;
         pl << new payload_member(uint8(0), constexpr_frame_pad_length, constexpr_frame_padding)                 //
            << new payload_member(uint32(0), true, constexpr_frame_stream_dependency, constexpr_frame_priority)  //
            << new payload_member(uint8(0), constexpr_frame_weight, constexpr_frame_priority)                    //
            << new payload_member(binary_t(), constexpr_frame_fragment)                                          //
            << new payload_member(binary_t(), constexpr_frame_padding, constexpr_frame_padding);
-
-        auto dopad = (get_flags() & h2_flag_t::h2_flag_padded) ? true : false;
-        auto dopriority = (get_flags() & h2_flag_t::h2_flag_priority) ? true : false;
         pl.set_group(constexpr_frame_padding, dopad)
             .set_group(constexpr_frame_priority, dopriority)
             .set_reference_value(constexpr_frame_padding, constexpr_frame_pad_length);
 
-        pl.read(stream, size, pos);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
+        if (pos != size) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
+        uint8 decoded_padlen = 0;
+        bool decoded_exclusive = false;
+        uint32 decoded_dependency = 0;
+        uint8 decoded_weight = 0;
+        binary_t decoded_fragment;
         if (get_flags() & h2_flag_t::h2_flag_padded) {
-            _padlen = pl.t_value_of<uint8>(constexpr_frame_pad_length);
+            decoded_padlen = pl.t_value_of<uint8>(constexpr_frame_pad_length);
         }
         if (get_flags() & h2_flag_t::h2_flag_priority) {
             uint32 temp = pl.t_value_of<uint32>(constexpr_frame_stream_dependency);
-            _exclusive = (temp & 0x80000000) ? true : false;
-            _dependency = (temp & 0x7fffffff);
-            _weight = pl.t_value_of<uint8>(constexpr_frame_weight);
+            decoded_exclusive = (temp & 0x80000000) ? true : false;
+            decoded_dependency = (temp & 0x7fffffff);
+            decoded_weight = pl.t_value_of<uint8>(constexpr_frame_weight);
         }
-        pl.get_binary(constexpr_frame_fragment, _fragment);
+        pl.get_binary(constexpr_frame_fragment, decoded_fragment);
+
+        _padlen = decoded_padlen;
+        _exclusive = decoded_exclusive;
+        _dependency = decoded_dependency;
+        _weight = decoded_weight;
+        _fragment.swap(decoded_fragment);
     }
     __finally2 {}
     return ret;

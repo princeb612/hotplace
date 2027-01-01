@@ -447,9 +447,10 @@ return_t protection_context::select_from(const protection_context& other, tls_se
         {
             for (const auto& cs : other._cipher_suites) {  // request
                 auto hint = tlsadvisor->hintof_cipher_suite(cs);
-                const bool rfc10015_rsa_suite =
-                    ((session_type_t::tls == session_type) || (session_type_t::dtls == session_type)) && tlsadvisor->is_rfc10015_rsa_cipher_suite(cs);
-                if (hint && (tls_flag_support & hint->flags) && (false == rfc10015_rsa_suite)) {
+                const bool rfc10015_transport = (session_type_t::tls == session_type) || (session_type_t::dtls == session_type);
+                const bool rfc10015_rsa_suite = rfc10015_transport && tlsadvisor->is_rfc10015_rsa_cipher_suite(cs);
+                const bool rfc10015_static_ecdh_suite = rfc10015_transport && tlsadvisor->is_rfc10015_static_ecdh_cipher_suite(cs);
+                if (hint && (tls_flag_support & hint->flags) && (false == rfc10015_rsa_suite) && (false == rfc10015_static_ecdh_suite)) {
                     {
                         // enforce minspec~maxspec
                         auto it = specs.find(hint->spec);

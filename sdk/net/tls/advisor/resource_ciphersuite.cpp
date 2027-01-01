@@ -234,6 +234,7 @@ const tls_cipher_suite_t tls_cipher_suites[] = {
     {0x1306, tls_version_t::draft, 0, /* draft-denis-tls-aegis */ "TLS_AEGIS_256_SHA512"},
     {0x1307, tls_version_t::draft, 0, /* draft-denis-tls-aegis */ "TLS_AEGIS_128L_SHA256"},
     {0x5600, tls_version_t{}, 0, /* RFC 7507 */ "TLS_FALLBACK_SCSV"},
+    // RFC 10015 §2 / Table 2: static ECDH suites are discouraged for TLS 1.2 and DTLS 1.2.
     {0xc001, tls_version_t::tls1_0, 0, /* RFC 8422 */ "TLS_ECDH_ECDSA_WITH_NULL_SHA"},
     {0xc002, tls_version_t::tls1_0, 0, /* RFC 8422 */ "TLS_ECDH_ECDSA_WITH_RC4_128_SHA"},
     {0xc003, tls_version_t::tls1_0, 0, /* RFC 8422 */ "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA"},

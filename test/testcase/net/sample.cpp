@@ -81,6 +81,7 @@ int main(int argc, char** argv) {
         testcase_testvector_hpack();
 
         testcase_http();
+        test_http2_response_content_coding_negotiation();
         testcase_testvector_http2();
 
         // QPACK

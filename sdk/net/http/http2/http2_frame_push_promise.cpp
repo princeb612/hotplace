@@ -42,14 +42,34 @@ return_t http2_frame_push_promise::do_read_body(const byte_t* stream, size_t siz
         auto dopad = (get_flags() & h2_flag_t::h2_flag_padded) ? true : false;
         pl.set_group(constexpr_frame_padding, dopad).set_reference_value(constexpr_frame_padding, constexpr_frame_pad_length);
 
-        pl.read(stream, size, pos);
-
-        if (get_flags() & h2_flag_t::h2_flag_padded) {
-            _padlen = pl.t_value_of<uint8>(constexpr_frame_pad_length);
+        const size_t minimum_payload_size = sizeof(uint32) + ((get_flags() & h2_flag_t::h2_flag_padded) ? sizeof(uint8) : 0);
+        if (get_payload_size() < minimum_payload_size) {
+            ret = errorcode_t::bad_data;
+            __leave2;
         }
 
-        _promised_id = pl.t_value_of<uint32>(constexpr_frame_promised_stream_id);
-        pl.get_binary(constexpr_frame_fragment, _fragment);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
+
+        if (pos != size) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
+        uint8 decoded_padlen = 0;
+        if (get_flags() & h2_flag_t::h2_flag_padded) {
+            decoded_padlen = pl.t_value_of<uint8>(constexpr_frame_pad_length);
+        }
+
+        const uint32 decoded_promised_id = pl.t_value_of<uint32>(constexpr_frame_promised_stream_id) & 0x7fffffff;
+        binary_t decoded_fragment;
+        pl.get_binary(constexpr_frame_fragment, decoded_fragment);
+
+        _padlen = decoded_padlen;
+        _promised_id = decoded_promised_id;
+        _fragment.swap(decoded_fragment);
     }
     __finally2 {}
     return ret;

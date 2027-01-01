@@ -2125,15 +2125,20 @@ return_t tls_handshake_client_hello::do_write_body(tls_direction_t dir, binary_t
         }();
         const bool tls12_transport = (session_type_t::tls == session->get_type()) || (session_type_t::dtls == session->get_type());
         bool deprecated_rsa_suite_offered = false;
+        bool discouraged_static_ecdh_suite_offered = false;
         if (tls12_transport && tls12_version_offered) {
             for (const auto& cs : _cipher_suites) {
                 if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs)) {
                     deprecated_rsa_suite_offered = true;
                     break;
                 }
+                if (tlsadvisor->is_rfc10015_static_ecdh_cipher_suite(cs)) {
+                    discouraged_static_ecdh_suite_offered = true;
+                    break;
+                }
             }
         }
-        if (deprecated_rsa_suite_offered) {
+        if (deprecated_rsa_suite_offered || discouraged_static_ecdh_suite_offered) {
             ret = errorcode_t::bad_request;
             __leave2_trace(ret);
         }

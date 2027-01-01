@@ -44,6 +44,8 @@ class HOTPLACE_NET_API http2_frame_data : public http2_frame {
     void set_data(const binary_t& data);
     /** @brief Set the application-data payload from a byte range. */
     void set_data(const char* data, size_t size);
+    /** @brief Set the number of trailing padding octets (0-255). */
+    void set_padding(uint8 size);
     const binary_t& get_data() const;
 
    protected:

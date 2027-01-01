@@ -3,8 +3,16 @@
  * @file testcase_network_session_send.cpp
  * @desc Network Stream and Session Send FIFO, partial progress, and adapter preparation.
  *
- * These scenarios use fresh local fixtures unless a multi-step sequence is
- * itself the behavior under test. No test relies on a preceding testcase.
+ * Scenario progression:
+ *   1. Continue a Plain TCP send after a partial native write.
+ *   2. On Linux, flush native wire output and verify queued bytes are preserved.
+ *   3. Settle send disposition and retain FIFO order across partial flushes.
+ *   4. Keep asynchronous buffers alive until completion; cover reentrant prepare.
+ *   5. On Windows, verify IOCP send-operation storage survives asynchronous use.
+ *   6. Verify the base socket preparation contract for unchanged Plain TCP bytes.
+ *
+ * The tests distinguish application Stream buffers, wire FIFO entries, and
+ *   native send-operation storage; their lifetimes end at different boundaries.
  */
 #include <atomic>
 #include <chrono>

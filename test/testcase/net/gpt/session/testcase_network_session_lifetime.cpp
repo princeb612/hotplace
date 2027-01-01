@@ -3,8 +3,18 @@
  * @file testcase_network_session_lifetime.cpp
  * @desc Session manager references, retirement, and UDP/DTLS peer lifecycle.
  *
- * These scenarios use fresh local fixtures unless a multi-step sequence is
- * itself the behavior under test. No test relies on a preceding testcase.
+ * Scenario progression:
+ *   1. Establish lookup/callback reference leases and rollback failed adoption.
+ *   2. Retire manager-owned Sessions while completion callbacks still hold leases.
+ *   3. Exercise DTLS peer unregister, failed-handshake rollback, and concurrent
+ *      handshakes for independent peers.
+ *   4. Exercise shared UDP peer configuration, isolation, capacity, and failure.
+ *   5. Expire or replace peers while work is in flight; verify concurrent
+ *      consumer ordering and capacity admission.
+ *
+ * The lifetime diagram below distinguishes object-memory retention from the
+ * permission to continue using a retired Session. A retained reference keeps
+ * the object alive; it does not reopen manager admission.
  */
 #include <atomic>
 #include <chrono>

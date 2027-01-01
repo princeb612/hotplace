@@ -612,6 +612,14 @@ class HOTPLACE_NET_API tls_session {
      * @return `success` when the condition is met, `disconnect` when terminal, or a wait/mismatch error.
      */
     return_t wait_change_session_status(uint32 status, unsigned msec, bool waitall = true);
+    /**
+     * @brief Notify once when a status wait reaches the configured elapsed-time threshold.
+     * @param[in] notify_msec - (unsigned) Threshold in milliseconds; zero disables notification.
+     * @param[in] func - Callback receiving the session, requested status mask, and elapsed milliseconds.
+     * @remarks The callback runs on the waiting thread in Debug builds only; notification does not end or extend the wait.
+     *          Release builds retain the API but ignore this configuration.
+     */
+    void set_hook_wait_change_session_status(unsigned notify_msec, std::function<void(tls_session*, uint32, unsigned)> func);
     void set_hook_change_session_status(std::function<return_t(tls_session*, uint32)> func);
     void set_hook_param(void* param);
     void* get_hook_param();
@@ -832,6 +840,8 @@ class HOTPLACE_NET_API tls_session {
     t_key_value<uint16, uint16> _kv;  // session_conf_t
 
     std::function<return_t(tls_session*, uint32)> _change_status_hook;
+    unsigned _wait_status_notify_msec = 0;
+    std::function<void(tls_session*, uint32, unsigned)> _wait_status_hook;
     void* _hook_param;
 
     /**

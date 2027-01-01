@@ -217,8 +217,9 @@ return_t tls_handshake_server_hello::set_cipher_suite(uint16 cs) {
         }
 
         // RFC 10015 §§2–4: TLS/DTLS 1.2 FFDH/FFDHE and RSA cipher suites
-        // must never be selected, including through the diagnostic override.
-        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs) || is_rfc10015_ffdh_cipher_suite(hint) ||
+        // must never be selected; static ECDH remains discouraged even through
+        // the diagnostic override.
+        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs) || tlsadvisor->is_rfc10015_static_ecdh_cipher_suite(cs) || is_rfc10015_ffdh_cipher_suite(hint) ||
             (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
             ret = errorcode_t::bad_request;
             __leave2;
@@ -267,8 +268,9 @@ return_t tls_handshake_server_hello::set_cipher_suite(const char* cs) {
         }
 
         // RFC 10015 §§2–4: TLS/DTLS 1.2 FFDH/FFDHE and RSA cipher suites
-        // must never be selected, including through the diagnostic override.
-        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(hint->code) || is_rfc10015_ffdh_cipher_suite(hint) ||
+        // must never be selected; static ECDH remains discouraged even through
+        // the diagnostic override.
+        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(hint->code) || tlsadvisor->is_rfc10015_static_ecdh_cipher_suite(hint->code) || is_rfc10015_ffdh_cipher_suite(hint) ||
             (0 == (tls_flag_support & hint->flags) && (0 == session->get_keyvalue().get(session_debug_deprecated_ciphersuite)))) {
             ret = errorcode_t::bad_request;
             __leave2;
@@ -1504,7 +1506,7 @@ return_t tls_handshake_server_hello::do_write_body(tls_direction_t dir, binary_t
         auto cs = get_cipher_suite();
         auto hint = tlsadvisor->hintof_cipher_suite(cs);
         // Defense in depth for callers that set protection state without using set_cipher_suite().
-        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs) || is_rfc10015_ffdh_cipher_suite(hint)) {
+        if (tlsadvisor->is_rfc10015_rsa_cipher_suite(cs) || tlsadvisor->is_rfc10015_static_ecdh_cipher_suite(cs) || is_rfc10015_ffdh_cipher_suite(hint)) {
             ret = errorcode_t::bad_request;
             __leave2;
         }

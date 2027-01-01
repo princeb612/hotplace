@@ -169,6 +169,85 @@ void test_response_compose() {
     _test_case.assert(0 == strcmp(response.content_type(), "text/html"), __FUNCTION__, "Content-Type");
 }
 
+void test_response_accept_encoding() {
+    _test_case.begin("response");
+
+    class testcase_http_server_socket_adapter : public server_socket_adapter {
+       public:
+        testcase_http_server_socket_adapter() = default;
+    };
+
+    http_server_builder builder;
+    builder.set(new testcase_http_server_socket_adapter).enable_ipv4(true).enable_http(false).allow_content_encoding("deflate, gzip");
+    http_server* server = builder.build();
+    _test_case.assert(nullptr != server, __FUNCTION__, "server");
+
+    if (server) {
+        http_request_function_t handler = [](network_session*, http_request*, http_response* response, http_router*) {
+            response->compose(200, "text/plain", "http-content-negotiation");
+        };
+        server->get_http_router().add("/", handler);
+
+        auto verify = [&](const std::vector<std::string>& accept_encoding_fields, const char* expected_encoding, const char* label, int expected_status) -> void {
+            basic_stream request_wire;
+            request_wire << "GET / HTTP/1.1\r\n";
+            for (const auto& field : accept_encoding_fields) {
+                request_wire << "Accept-Encoding: " << field << "\r\n";
+            }
+            request_wire << "\r\n";
+
+            http_request request;
+            return_t ret = request.open(request_wire);
+            _test_case.assert(errorcode_t::success == ret, __FUNCTION__, label);
+
+            http_response response(&request);
+            ret = server->get_http_router().route(nullptr, &request, &response);
+            _test_case.assert(errorcode_t::success == ret, __FUNCTION__, label);
+
+            basic_stream response_wire;
+            response.get_response(response_wire);
+
+            http_response parsed;
+            ret = parsed.open(response_wire);
+            _test_case.assert(errorcode_t::success == ret, __FUNCTION__, label);
+
+            _test_case.assert(expected_status == parsed.status_code(), __FUNCTION__, label);
+
+            std::string content_encoding;
+            parsed.get_http_header().get("Content-Encoding", content_encoding);
+            _test_case.assert(expected_encoding == content_encoding, __FUNCTION__, label);
+
+            std::string body;
+            if (parsed.content_size()) {
+                body.assign(parsed.content(), parsed.content_size());
+            }
+            const std::string expected_body = (406 == expected_status) ? "" : "http-content-negotiation";
+            _test_case.assert(expected_body == body, __FUNCTION__, label);
+        };
+
+        verify({"gzip;q=0, deflate;q=1"}, "deflate", "qvalue excludes gzip", 200);
+        verify({"gzip;q=1, deflate;q=0.2"}, "gzip", "highest qvalue", 200);
+        verify({"gzip, deflate"}, "deflate", "default qvalue and tie order", 200);
+        verify({"gzip;q=0.8, deflate;q=0.8, identity;q=0.8"}, "deflate", "equal qvalue tie order", 200);
+        verify({"gzip;q=0, deflate;q=0"}, "", "qvalue zero selects identity", 200);
+        verify({"gzip;q=0.5"}, "", "implicit identity preference", 200);
+        verify({"gzip;q=0.8, identity;q=0.7"}, "gzip", "explicit identity qvalue", 200);
+        verify({"*;q=1, gzip;q=0"}, "deflate", "wildcard excludes explicit coding override", 200);
+        verify({"*;q=0, identity;q=1"}, "", "explicit identity overrides wildcard", 200);
+        verify({"identity;q=0, gzip;q=0.5"}, "gzip", "identity refusal", 200);
+        verify({"GZIP;Q=1"}, "gzip", "case-insensitive coding and q parameter", 200);
+        verify({""}, "", "empty field allows identity only", 200);
+        verify({}, "", "absent field prefers identity", 200);
+        verify({"gzip;q=1.001"}, "", "invalid qvalue fails closed", 200);
+        verify({"gzip;q=0", "deflate;q=1"}, "deflate", "repeated field lines combine", 200);
+        verify({"gzip;q=0.123, deflate;q=0.124, identity;q=0.1"}, "deflate", "three-digit qvalue precision", 200);
+        verify({"*;q=0"}, "", "wildcard refuses all codings", 406);
+        verify({"identity;q=0, gzip;q=0, deflate;q=0"}, "", "no acceptable representation", 406);
+
+        delete server;
+    }
+}
+
 void test_response_parse() {
     _test_case.begin("response");
     const OPTION& option = _cmdline->value();
@@ -877,6 +956,7 @@ void test_http() {
 
     // response
     test_response_compose();
+    test_response_accept_encoding();
     test_response_parse();
 
     // authenticate

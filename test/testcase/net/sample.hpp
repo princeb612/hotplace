@@ -55,6 +55,7 @@ void testcase_testvector_hpack();
 // HTTP
 void testcase_http();
 void testcase_testvector_http2();
+void test_http2_response_content_coding_negotiation();
 
 // QPACK
 void testcase_capacity();

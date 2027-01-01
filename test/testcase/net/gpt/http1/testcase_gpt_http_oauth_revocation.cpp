@@ -3,6 +3,18 @@
  * @file   testcase_gpt_http_oauth_revocation.cpp
  * @author GPT
  * @desc   RFC 7009 OAuth token revocation endpoint scenarios.
+ *
+ * Scenario progression:
+ *   1. Revoke a refresh token and invalidate its associated access token.
+ *   2. Revoke an access token and invalidate the corresponding token pair.
+ *   3. Return the RFC-required success response for unknown or wrong-client
+ *      tokens without revoking another client's credentials.
+ *   4. Ignore an unsupported token_type_hint while still locating the token.
+ *   5. Reject malformed or duplicate request parameters.
+ *   6. Require confidential-client authentication where applicable.
+ *
+ * Each scenario creates an independent router, credentials store, and request
+ * fixture so token revocation and client-authentication state remain isolated.
  */
 
 #include <hotplace/test/testcase/net/sample.hpp>

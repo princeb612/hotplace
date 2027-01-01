@@ -11,6 +11,7 @@ void testcase_gpt_negotiation();
 void testcase_gpt_certificate();
 void testcase_gpt_extended_master_secret();
 void testcase_gpt_key_exchange();
+void testcase_gpt_client_hello_failure();
 void testcase_gpt_ccs();
 void testcase_gpt_record_sequence();
 void testcase_gpt_handshake_protection();
@@ -61,6 +62,8 @@ void testcase_gpt(test_case& tc) {
     // TLS 1.2 EMS wire validation and ClientKeyExchange key-schedule failure.
     measure("gpt.ems", "dispatch", testcase_gpt_extended_master_secret);
     measure("gpt.key_exchange", "dispatch", testcase_gpt_key_exchange);
+    // Inject a ClientHello extension serialization failure and verify that no wire bytes are emitted.
+    measure("gpt.client_hello_failure", "dispatch", testcase_gpt_client_hello_failure);
 
     // Record-state transitions and protected-record behavior.
     measure("gpt.ccs", "dispatch", testcase_gpt_ccs);

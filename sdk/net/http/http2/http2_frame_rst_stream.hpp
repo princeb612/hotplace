@@ -33,6 +33,8 @@ class HOTPLACE_NET_API http2_frame_rst_stream : public http2_frame {
 
     /** @brief Set the stream error code carried by this RST_STREAM frame. */
     http2_frame_rst_stream& set_errorcode(uint32 errorcode);
+    /** @brief Return the decoded stream error code. */
+    uint32 get_errorcode() const;
     /** @brief Dump the stream identifier and reset error code. */
     virtual void dump(stream_t* s);
 

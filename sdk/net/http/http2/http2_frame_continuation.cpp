@@ -33,9 +33,19 @@ return_t http2_frame_continuation::do_read_body(const byte_t* stream, size_t siz
 
         payload pl;
         pl << new payload_member(binary_t(), constexpr_frame_fragment);
-        pl.read(stream, size, pos);
+        // A zero-length CONTINUATION payload is valid. payload::read()
+        // reports no_data when the cursor is already at the end, so skip
+        // that call and commit an empty fragment instead.
+        if (pos < size) {
+            ret = pl.read(stream, size, pos);
+            if (errorcode_t::success != ret) {
+                __leave2;
+            }
+        }
 
-        pl.get_binary(constexpr_frame_fragment, _fragment);
+        binary_t decoded_fragment;
+        pl.get_binary(constexpr_frame_fragment, decoded_fragment);
+        _fragment.swap(decoded_fragment);
     }
     __finally2 {}
     return ret;

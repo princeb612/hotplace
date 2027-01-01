@@ -13,6 +13,7 @@ void test_tls13_certificate_verify_signature_failure();
 void test_tls13_certificate_verify_rejects_before_server_hello();
 void test_tls12_certificate_verify_requires_client_key_exchange();
 void test_tls12_certificate_verify_signature_policy();
+void test_tls12_client_certificate_fixed_dh_policy();
 void test_tls13_certificate_request_signature_algorithms();
 void test_tls13_certificate_request_rejects_selected_psk_on_read();
 void test_tls13_certificate_request_rejects_selected_psk_on_write();
@@ -31,6 +32,8 @@ void testcase_gpt_certificate() {
     test_tls13_certificate_verify_rejects_before_server_hello();
     test_tls12_certificate_verify_requires_client_key_exchange();
     test_tls12_certificate_verify_signature_policy();
+    // RFC 10015 Table 5 fixed-DH / fixed-ECDH client certificate policy.
+    test_tls12_client_certificate_fixed_dh_policy();
     test_tls13_certificate_verify_signature_failure();
 
     // Server Certificate identity and chain policy are independent of CertificateVerify message validation.

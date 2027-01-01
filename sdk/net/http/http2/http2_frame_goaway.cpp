@@ -33,16 +33,27 @@ return_t http2_frame_goaway::do_read_body(const byte_t* stream, size_t size, siz
             __leave2;
         }
 
+        if (get_payload_size() < (2 * sizeof(uint32))) {
+            ret = errorcode_t::bad_data;
+            __leave2;
+        }
+
         payload pl;
         pl << new payload_member((uint32)0, true, constexpr_frame_last_stream_id)  //
            << new payload_member((uint32)0, true, constexpr_frame_error_code)      //
            << new payload_member(binary_t(), constexpr_frame_debug_data);
 
-        pl.read(stream, size, pos);
+        ret = pl.read(stream, size, pos);
+        if (errorcode_t::success != ret) {
+            __leave2;
+        }
 
-        _last_id = pl.t_value_of<uint32>(constexpr_frame_last_stream_id);
+        binary_t decoded_debug;
+        pl.get_binary(constexpr_frame_debug_data, decoded_debug);
+
+        _last_id = pl.t_value_of<uint32>(constexpr_frame_last_stream_id) & 0x7fffffff;
         _errorcode = pl.t_value_of<uint32>(constexpr_frame_error_code);
-        pl.get_binary(constexpr_frame_debug_data, _debug);
+        _debug.swap(decoded_debug);
     }
     __finally2 {}
     return ret;
@@ -77,6 +88,8 @@ http2_frame_goaway& http2_frame_goaway::set_errorcode(uint32 errorcode) {
     _errorcode = errorcode;
     return *this;
 }
+
+uint32 http2_frame_goaway::get_errorcode() const { return _errorcode; }
 
 void http2_frame_goaway::set_debug(const binary_t& debug) { _debug = debug; }
 

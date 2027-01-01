@@ -112,15 +112,14 @@ return_t crypto_keyexchange::keygen(tls_group_t group, crypto_key* key, const ch
         }
 
         auto nid = hint->first.nid;
-        // auto kty = hint->first.kty;
+        const bool is_hybrid = (tls_flag_hybrid & hint->flags) != 0;
+        const auto hybrid_nid = is_hybrid ? hint->second.nid : 0;
 
-        // replace
-        // auto pkey = key->find_nid(kid, nid);
-        // if (pkey) {
-        //     ret = errorcode_t::already_exist;
-        //     __leave2;
-        // }
+        // Replace every component belonging to this key-exchange group.
         key->remove_nid(kid, nid);
+        if (is_hybrid) {
+            key->remove_nid(kid, hybrid_nid);
+        }
 
         // keygen
         crypto_keychain keychain;
@@ -129,10 +128,15 @@ return_t crypto_keyexchange::keygen(tls_group_t group, crypto_key* key, const ch
             __leave2;
         }
 
-        if (tls_flag_hybrid & hint->flags) {
+        if (is_hybrid) {
             // keygen
-            const auto& hybrid = hint->second;
-            ret = keychain.add(key, hybrid.nid, std::move(keydesc(kid)));
+            ret = keychain.add(key, hybrid_nid, std::move(keydesc(kid)));
+            if (errorcode_t::success != ret) {
+                // Do not leave a partially generated hybrid key pair in the store.
+                key->remove_nid(kid, nid);
+                key->remove_nid(kid, hybrid_nid);
+                __leave2;
+            }
         }
     }
     __finally2 {}
@@ -187,6 +191,7 @@ return_t crypto_keyexchange::keyshare(tls_group_t group, crypto_key* key, const 
             auto hkey = key->find_nid(kid, hybrid.nid);
             ret = key->get_key(hkey, public_key, hshare, bin_privkey, true);
             if (errorcode_t::success != ret) {
+                share.clear();
                 __leave2;
             }
             binary_append(share, hshare);
