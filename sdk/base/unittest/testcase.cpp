@@ -23,7 +23,9 @@
 #include <hotplace/sdk/base/system/thread.hpp>
 #include <hotplace/sdk/base/unittest/testcase.hpp>
 #include <hotplace/sdk/base/unittest/types.hpp>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <vector>
 
 namespace hotplace {
@@ -369,7 +371,35 @@ constexpr char constexpr_result[] = "result";
 constexpr char constexpr_errorcode[] = "errorcode";
 constexpr char constexpr_function[] = "test function";
 constexpr char constexpr_time[] = "time";
+
 constexpr char constexpr_message[] = "message";
+
+static inline void write_xml_escaped(std::ostream& stream, const std::string& value) {
+    for (unsigned char ch : value) {
+        switch (ch) {
+            case '&':
+                stream << "&amp;";
+                break;
+            case '<':
+                stream << "&lt;";
+                break;
+            case '>':
+                stream << "&gt;";
+                break;
+            case '"':
+                stream << "&quot;";
+                break;
+            case '\'':
+                stream << "&apos;";
+                break;
+            default:
+                if ((ch >= 0x20) || ('\t' == ch) || ('\n' == ch) || ('\r' == ch)) {
+                    stream << static_cast<char>(ch);
+                }
+                break;
+        }
+    }
+}
 
 static inline void cprint(t_stream_binder<basic_stream, console_color>& stream, console_color& concolor, console_color_t color1, console_color_t color2,
                           const std::string& message) {
@@ -483,25 +513,31 @@ void test_case::report(uint32 top_count) {
         print_pass(stream);
     }
 
-    critical_section_guard guard(_lock);
+    {
+        critical_section_guard guard(_lock);
 
-    //
-    // print
-    //
+        //
+        // print
+        //
 
-    if (_logger) {
-        _logger->write(stream);
-    } else {
-        std::cout << stream;
+        if (_logger) {
+            _logger->write(stream);
+        } else {
+            std::cout << stream;
+        }
+
+        //
+        // file
+        //
+
+        std::ofstream file(constexpr_report, std::ios::trunc);
+        file << stream.c_str();
+        file.close();
     }
 
-    //
-    // file
-    //
-
-    std::ofstream file(constexpr_report, std::ios::trunc);
-    file << stream.c_str();
-    file.close();
+    if (false == export_xml("test-results.xml")) {
+        std::cerr << "[test_case] failed to export test-results.xml" << std::endl;
+    }
 }
 
 void test_case::compose_summary_line(basic_stream& stream) {
@@ -930,6 +966,107 @@ void test_case::report_testtime(basic_stream& stream, uint32 top_count) {
     }
 
     console_colored_stream << _concolor.turnoff();
+}
+
+bool test_case::export_xml(const char* filename) {
+    if ((nullptr == filename) || ('\0' == filename[0])) {
+        return false;
+    }
+
+    critical_section_guard guard(_lock);
+
+    std::ofstream file(filename, std::ios::out | std::ios::trunc);
+    if (false == file.is_open()) {
+        return false;
+    }
+
+    error_advisor* advisor = error_advisor::get_instance();
+    size_t total_tests = 0;
+    size_t total_failures = 0;
+    size_t total_skipped = 0;
+    double total_time = 0;
+
+    for (const auto& testcase : _test_list) {
+        auto iter = _test_map.find(testcase);
+        if (_test_map.end() == iter) {
+            continue;
+        }
+        const test_status_t& status = iter->second;
+        total_tests += status._test_list.size();
+        total_failures += status._test_stat._count_fail;
+        total_skipped += status._test_stat._count_not_supported;
+        for (const auto& item : status._test_list) {
+            total_time += static_cast<double>(item._time.tv_sec) + static_cast<double>(item._time.tv_nsec) / 1000000000.0;
+        }
+    }
+
+    file << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    file << "<testsuites tests=\"" << total_tests << "\" failures=\"" << total_failures << "\" skipped=\"" << total_skipped << "\" time=\"" << std::fixed
+         << std::setprecision(9) << total_time << "\">\n";
+
+    for (const auto& testcase : _test_list) {
+        auto iter = _test_map.find(testcase);
+        if (_test_map.end() == iter) {
+            continue;
+        }
+
+        const test_status_t& status = iter->second;
+        if (status._test_list.empty()) {
+            continue;
+        }
+
+        size_t suite_tests = status._test_list.size();
+        size_t suite_failures = status._test_stat._count_fail;
+        size_t suite_skipped = status._test_stat._count_not_supported;
+        double suite_time = 0;
+        for (const auto& item : status._test_list) {
+            suite_time += static_cast<double>(item._time.tv_sec) + static_cast<double>(item._time.tv_nsec) / 1000000000.0;
+        }
+
+        file << "  <testsuite name=\"";
+        write_xml_escaped(file, testcase);
+        file << "\" tests=\"" << suite_tests << "\" failures=\"" << suite_failures << "\" skipped=\"" << suite_skipped << "\" time=\"" << std::fixed
+             << std::setprecision(9) << suite_time << "\">\n";
+
+        for (const auto& item : status._test_list) {
+            auto category = advisor->categoryof(item._result);
+            std::string test_name = item._test_function.empty() ? "unnamed" : item._test_function;
+            double elapsed = static_cast<double>(item._time.tv_sec) + static_cast<double>(item._time.tv_nsec) / 1000000000.0;
+
+            file << "    <testcase classname=\"";
+            write_xml_escaped(file, testcase);
+            file << "\" name=\"";
+            write_xml_escaped(file, test_name);
+            file << "\" time=\"" << std::fixed << std::setprecision(9) << elapsed << "\">";
+
+            if (error_category_t::error_category_severe == category) {
+                std::string error_message;
+                advisor->error_message(item._result, error_message);
+                std::ostringstream error_code;
+                error_code << "0x" << std::hex << std::setw(8) << std::setfill('0') << static_cast<uint32>(item._result);
+
+                file << "<failure message=\"";
+                write_xml_escaped(file, error_message);
+                file << "\" type=\"";
+                write_xml_escaped(file, error_code.str());
+                file << "\">";
+                write_xml_escaped(file, item._message);
+                file << "</failure>";
+            } else if (error_category_t::error_category_not_supported == category) {
+                file << "<skipped message=\"";
+                write_xml_escaped(file, item._message);
+                file << "\"/>";
+            }
+
+            file << "</testcase>\n";
+        }
+
+        file << "  </testsuite>\n";
+    }
+
+    file << "</testsuites>\n";
+    file.close();
+    return file.good();
 }
 
 int test_case::result() const { return _total._count_fail > 0 ? EXIT_FAILURE : EXIT_SUCCESS; }

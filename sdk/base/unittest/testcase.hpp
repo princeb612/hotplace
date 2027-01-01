@@ -138,6 +138,7 @@ class HOTPLACE_BASE_API test_case {
      * @param[in] top_count - (uint32 optional) oder by test-time, and list top
      */
     void report(uint32 top_count = -1);
+    bool export_xml(const char* filename);
     void report_timescope(basic_stream& stream);
     /**
      * @brief   result indicator
